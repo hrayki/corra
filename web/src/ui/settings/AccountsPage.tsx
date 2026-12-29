@@ -1,6 +1,7 @@
 import X from 'lucide-solid/icons/x'
 import { For, Match, Show, Switch, createEffect, createSignal } from 'solid-js'
 import { providers } from '../../lib/catalog'
+import { HOSTS, hostKey } from '../../lib/hosts'
 import type { ProviderInfo } from '../../proto/ProviderInfo'
 import type { GithubSignIn } from '../../proto/GithubSignIn'
 import type { Tone } from '../../lib/status'
@@ -151,12 +152,29 @@ function Exa() {
   )
 }
 
-const keyed = (p: ProviderInfo) => (p.credentials.every((c) => c.optional) ? p.credentials.some((c) => hasSecret(c.name)) : p.connected)
+type Keyed = Pick<ProviderInfo, 'name' | 'label' | 'about' | 'keys_url' | 'credentials' | 'connected'> & { rents?: boolean }
+
+const hosts = (): Keyed[] =>
+  HOSTS.flatMap((h) => {
+    const key = hostKey(h)
+    if (!key) return []
+    return {
+      name: h.id,
+      label: h.label,
+      about: 'Rents servers that Corra splits into a machine for each project. Agents can rent one by the hour for heavy work.',
+      keys_url: h.keysUrl,
+      credentials: [key],
+      connected: hasSecret(h.key),
+      rents: true,
+    }
+  })
+
+const keyed = (p: Keyed) => (p.rents ? hasSecret(p.credentials[0].name) : p.connected)
 
 function CloudProviders() {
   const [picked, setPicked] = createSignal<string[]>([])
-  const all = () => providers().filter((p) => p.creates_machines && p.credentials.length > 0)
-  const started = (p: ProviderInfo) => keyed(p) || p.credentials.some((c) => hasSecret(c.name)) || picked().includes(p.name)
+  const all = (): Keyed[] => [...providers().filter((p) => p.creates_machines && p.credentials.some((c) => !c.optional)), ...hosts()]
+  const started = (p: Keyed) => keyed(p) || p.credentials.some((c) => hasSecret(c.name)) || picked().includes(p.name)
   const names = () =>
     all()
       .filter(started)
@@ -195,15 +213,18 @@ function CloudProviders() {
   )
 }
 
-function Provider(props: { p: ProviderInfo; adding: boolean; onRemove: () => void }) {
+function Provider(props: { p: Keyed; adding: boolean; onRemove: () => void }) {
   const [open, setOpen] = createSignal(props.adding)
   const { run, error } = useAction()
   const keys = () => props.p.credentials.filter((c) => hasSecret(c.name))
   const loses = () => {
     const [key, it] = keys().length === 1 ? ['key', 'it'] : ['keys', 'them']
     const gone = `Deletes its ${key} from Corra.`
-    if (props.p.credentials.every((c) => c.optional))
-      return `${gone} Servers you rented keep running and costing money, and Corra can't delete them until you add ${it} again.`
+    if (props.p.rents) {
+      const rented = state.servers.filter((s) => s.rented?.from === props.p.name).length
+      if (!rented) return gone
+      return `${gone} The ${counted(rented, 'server')} rented there ${rented === 1 ? 'keeps' : 'keep'} running and costing money, and Corra can't delete ${rented === 1 ? 'it' : 'them'} until you add ${it} again.`
+    }
     const n = Object.values(state.machines).filter((m) => m.provider === props.p.name && m.status !== 'destroyed').length
     if (!n) return gone
     return `${gone} Corra can't wake, sleep or delete its ${counted(n, 'machine')} until you add ${it} again, and ${n === 1 ? 'it' : 'they'} may keep costing money.`
@@ -243,7 +264,7 @@ function Provider(props: { p: ProviderInfo; adding: boolean; onRemove: () => voi
       <For each={props.p.credentials.map((c) => c.name)}>
         {(name) => (
           <Show when={props.p.credentials.find((c) => c.name === name)}>
-            {(c) => <KeyRow name={name} label={c().label} hint={c().hint} adding={props.adding && !c().optional} />}
+            {(c) => <KeyRow name={name} label={c().label} hint={c().hint} adding={props.adding && (!c().optional || !!props.p.rents)} />}
           </Show>
         )}
       </For>

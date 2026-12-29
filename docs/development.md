@@ -42,7 +42,8 @@ For a local hub:
 
 `CORRA_CHATGPT_ISSUER` and `CORRA_CHATGPT_BACKEND` point the hub's ChatGPT sign-in and Codex usage polling at
 stand-ins for `https://auth.openai.com` and `https://chatgpt.com/backend-api`; `scripts/dev-hub up` passes them on to
-its hub.
+its hub. `CORRA_ADVIN_API`, `CORRA_DIGITALOCEAN_API` and `CORRA_HETZNER_API` do the same for the companies Corra rents
+servers from.
 
 `up` builds what's out of date and starts everything in a new temporary folder, with the app talking only to that hub
 whatever `CORRA_HUB` says. Its Claude is `scripts/dev/fake-claude.ts`, which speaks Claude Code's stream-json, titles

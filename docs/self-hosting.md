@@ -60,8 +60,9 @@ Open the address, sign in with the key, and in Settings add:
 - Claude Code: run `claude setup-token` on any computer with Claude Code and paste the token as `claude.token` in
   Settings › Accounts, or add `anthropic.api_key`.
 - `gemini.api_key`, optional: without it each machine signs in to Antigravity with Google. OpenCode uses it too.
-- Codex: press Continue with ChatGPT in Settings › Accounts and enter the code it shows at `auth.openai.com/codex/device`;
-  Corra finishes on its own. Or paste a `codex.access_token`, or add `openai.api_key` (which OpenCode uses too).
+- Codex: press Continue with ChatGPT in Settings › Accounts and enter the code it shows at
+  `auth.openai.com/codex/device`; Corra finishes on its own. Or paste a `codex.access_token`, or add `openai.api_key`
+  (which OpenCode uses too).
 - A second subscription or key: open the agent in Settings › Accounts and choose Another account. Pick it in the model
   menu, where each account and agent has its own icon.
 - `opencode.api_key` (OpenCode Go and Zen), optional, for OpenCode. Without any key it runs free models.
@@ -71,8 +72,9 @@ Open the address, sign in with the key, and in Settings add:
   hub refreshes the sign-in on its own. It is the hub's only way to GitHub.
 - `modal.token_id` and `modal.token_secret` for Modal machines, `sprites.token` for Sprites, `daytona.api_key` (and
   optionally `daytona.api_url`) for Daytona, `e2b.api_key` (and optionally `e2b.template` and `e2b.domain`) for E2B,
-  `agent37.key` for Agent37 machines and the phone, and `sail.api_key` for Sail. `digitalocean.token` (read and
-  write) and `hetzner.token` (read and write) let Corra rent servers there.
+  `agent37.key` for Agent37 machines and the phone, and `sail.api_key` for Sail. `advin.token` (a team key that may view
+  servers and manage scripts, purchases and billing), `digitalocean.token` (read and write) and `hetzner.token` (read
+  and write) let Corra and agents rent servers there.
 - The env vars your projects need, each saved once with a label and attached to the projects that use it.
 
 An agent that lacks something can ask for it: one of these env vars, a GitHub repo, or a paired computer. A card in its
@@ -107,9 +109,15 @@ itself with `apt` or `dnf`, as on Ubuntu 22.04, Debian 12, Fedora, AlmaLinux 9, 
 newer; elsewhere, install `lxc` and `nftables` first. A server that is itself a container, as some cheap ones are, can't
 be split; pair it as one computer instead.
 
-- **Add a server you have** shows a line to paste on it as root. It works once, within 30 minutes.
-- **Rent a server** makes one at DigitalOcean or Hetzner with your key and connects it in a minute or two. It costs
-  money until you delete it in Corra.
+**Add a server** offers four places:
+
+- **One you have** shows a line to paste on it as root. It works once, within 30 minutes.
+- **Advin Servers**, **DigitalOcean** and **Hetzner** show what they have and what it costs, once you've pasted a key
+  from there, and rent it for you. It connects by itself in a few minutes and costs money until you delete it in Corra.
+
+With such a key, agents can also rent a server by the hour for long, heavy work, without asking you. Each has an end,
+and is deleted then or an hour after its last thread is settled. **Servers agents rent** in the same place sets how many
+can run at once, or none, and the most one may cost.
 
 What already runs on the server keeps running. Agents can reach the internet and their own machine, not the server's own
 services or each other, but all of them share its Linux kernel, so don't use a server that holds something precious. No
@@ -117,7 +125,8 @@ machine can take all the memory: each may use the server's memory less 10 percen
 limits a machine's disk, and Settings warns when the server's disk is nearly full.
 
 Removing a server you added deletes its machines and everything Corra put there except the packages. If it isn't
-connected, run `/usr/local/libexec/corra/corra-runner server leave` on it. Deleting a rented one deletes the server.
+connected, run `/usr/local/libexec/corra/corra-runner server leave` on it. Deleting a rented one deletes the server; if
+the company doesn't do it at once, Corra keeps asking and shows what it said.
 
 ## Projects
 

@@ -4,4 +4,4 @@ import type { NotifyKinds } from "./NotifyKinds";
 import type { SharedAgentSettings } from "./SharedAgentSettings";
 import type { SpeechModel } from "./SpeechModel";
 
-export type HubSettings = { retention_days: number | null, auto_settle_days: number | null, auto_resume: boolean, compact_idle: boolean, compact_over: number, auto_compact_window: AutoCompact, notify: NotifyKinds, agents: SharedAgentSettings, phone: boolean, phone_size: string, idle_minutes: number, max_temporary_machines_per_project: number, max_temporary_machines_total: number, speech_model: SpeechModel, speech_language: string | null, };
+export type HubSettings = { retention_days: number | null, auto_settle_days: number | null, auto_resume: boolean, compact_idle: boolean, compact_over: number, auto_compact_window: AutoCompact, notify: NotifyKinds, agents: SharedAgentSettings, phone: boolean, phone_size: string, idle_minutes: number, max_temporary_machines_per_project: number, max_temporary_machines_total: number, max_rented_servers: number, max_rental_cost: number, speech_model: SpeechModel, speech_language: string | null, };

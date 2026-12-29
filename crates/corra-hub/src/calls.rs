@@ -717,9 +717,10 @@ async fn create_thread(hub: &HubRef, call: AppCall) -> Result<Thread> {
             machine,
             cwd: cwd.map_or(crate::hub::Cwd::Project, crate::hub::Cwd::Picked),
             settings,
-            fresh: fresh
-                .unwrap_or(false)
-                .then_some(crate::hub::Fresh { max_hours }),
+            fresh: fresh.unwrap_or(false).then_some(crate::hub::Fresh {
+                max_hours,
+                server: None,
+            }),
             ..crate::hub::NewThread::new(project, agent)
         },
         input,

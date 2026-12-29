@@ -1,3 +1,5 @@
+mod advin;
+
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -10,14 +12,23 @@ use crate::providers::http::{Api, status_of};
 
 pub const DIGITALOCEAN_KEY: &str = "digitalocean.token";
 pub const HETZNER_KEY: &str = "hetzner.token";
+pub const ADVIN_KEY: &str = "advin.token";
 const TAG: &str = "corra";
 const LEAST_MEMORY_GB: f64 = 2.0;
 const LEAST_DISK_GB: u32 = 40;
+const HOURS_A_MONTH: f64 = 672.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Host {
+    Advin,
     Digitalocean,
     Hetzner,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Returned {
+    Gone,
+    NotYet(String),
 }
 
 pub struct Order {
@@ -28,7 +39,7 @@ pub struct Order {
 }
 
 impl Host {
-    pub const ALL: [Host; 2] = [Host::Digitalocean, Host::Hetzner];
+    pub const ALL: [Host; 3] = [Host::Advin, Host::Digitalocean, Host::Hetzner];
 
     pub fn parse(s: &str) -> Result<Host> {
         Host::ALL
@@ -39,6 +50,7 @@ impl Host {
 
     pub fn id(self) -> &'static str {
         match self {
+            Host::Advin => "advin",
             Host::Digitalocean => "digitalocean",
             Host::Hetzner => "hetzner",
         }
@@ -46,6 +58,7 @@ impl Host {
 
     pub fn label(self) -> &'static str {
         match self {
+            Host::Advin => "Advin Servers",
             Host::Digitalocean => "DigitalOcean",
             Host::Hetzner => "Hetzner",
         }
@@ -53,6 +66,7 @@ impl Host {
 
     pub fn key(self) -> &'static str {
         match self {
+            Host::Advin => ADVIN_KEY,
             Host::Digitalocean => DIGITALOCEAN_KEY,
             Host::Hetzner => HETZNER_KEY,
         }
@@ -98,6 +112,7 @@ impl Host {
 
     pub async fn verify(self, hub: &Hub, key: &str) -> Result<()> {
         let path = match self {
+            Host::Advin => "/servers/orders",
             Host::Digitalocean => "/sizes?per_page=1",
             Host::Hetzner => "/locations",
         };
@@ -116,6 +131,11 @@ impl Host {
 
     pub async fn offers(self, hub: &Hub) -> Result<ServerOffers> {
         let mut offers = match self {
+            Host::Advin => advin::offers(
+                &self
+                    .call(hub, Method::GET, "/servers/catalog", None)
+                    .await?,
+            ),
             Host::Digitalocean => digitalocean_offers(
                 &self
                     .call(hub, Method::GET, "/regions?per_page=200", None)
@@ -143,89 +163,118 @@ impl Host {
         Ok(offers)
     }
 
-    fn keys_path(self) -> &'static str {
+    pub async fn rent(self, hub: &Hub, order: &Order) -> Result<String> {
         match self {
-            Host::Digitalocean => "/account/keys",
-            Host::Hetzner => "/ssh_keys",
+            Host::Advin => advin::rent(hub, order).await,
+            Host::Digitalocean => DIGITALOCEAN.rent(self, hub, order).await,
+            Host::Hetzner => HETZNER.rent(self, hub, order).await,
         }
     }
 
-    async fn saved_keys(self, hub: &Hub) -> Result<Vec<Value>> {
-        let path = format!("{}?per_page=50", self.keys_path());
-        let saved = self.call(hub, Method::GET, &path, None).await?;
+    pub async fn joined(self, hub: &Hub, rental: &str) -> Result<()> {
+        match self {
+            Host::Advin => advin::joined(hub, rental).await,
+            Host::Digitalocean | Host::Hetzner => Ok(()),
+        }
+    }
+
+    pub async fn trouble(self, hub: &Hub, rental: &str) -> Result<Option<String>> {
+        match self {
+            Host::Advin => advin::trouble(hub, rental).await,
+            Host::Digitalocean | Host::Hetzner => Ok(None),
+        }
+    }
+
+    pub async fn give_back(self, hub: &Hub, rental: &str) -> Result<Returned> {
+        match self {
+            Host::Advin => advin::give_back(hub, rental).await,
+            Host::Digitalocean => DIGITALOCEAN.give_back(self, hub, rental).await,
+            Host::Hetzner => HETZNER.give_back(self, hub, rental).await,
+        }
+    }
+}
+
+struct Cloud {
+    keys: &'static str,
+    servers: &'static str,
+    made: &'static str,
+    body: fn(&Order) -> Value,
+}
+
+const DIGITALOCEAN: Cloud = Cloud {
+    keys: "/account/keys",
+    servers: "/droplets",
+    made: "droplet",
+    body: |o| {
+        json!({
+            "name": o.name, "region": o.region, "size": o.plan,
+            "image": "debian-13-x64", "user_data": o.boot, "tags": [TAG],
+        })
+    },
+};
+
+const HETZNER: Cloud = Cloud {
+    keys: "/ssh_keys",
+    servers: "/servers",
+    made: "server",
+    body: |o| {
+        json!({
+            "name": o.name, "location": o.region, "server_type": o.plan,
+            "image": "debian-13", "user_data": o.boot, "labels": { TAG: "server" },
+        })
+    },
+};
+
+impl Cloud {
+    async fn saved_keys(&self, host: Host, hub: &Hub) -> Result<Vec<Value>> {
+        let path = format!("{}?per_page=50", self.keys);
+        let saved = host.call(hub, Method::GET, &path, None).await?;
         Ok(list(&saved, "ssh_keys")
             .iter()
             .map(|k| k["id"].clone())
             .collect())
     }
 
-    async fn placeholder_key(self, hub: &Hub) -> Result<Value> {
+    async fn placeholder_key(&self, host: Host, hub: &Hub) -> Result<Value> {
         let body = json!({ "name": "corra-placeholder", "public_key": key_nobody_holds() });
-        let made = self
-            .call(hub, Method::POST, self.keys_path(), Some(body))
-            .await?;
+        let made = host.call(hub, Method::POST, self.keys, Some(body)).await?;
         Ok(made["ssh_key"]["id"].clone())
     }
 
-    pub async fn rent(self, hub: &Hub, order: &Order) -> Result<String> {
-        let mut keys = self.saved_keys(hub).await?;
+    async fn rent(&self, host: Host, hub: &Hub, order: &Order) -> Result<String> {
+        let mut keys = self.saved_keys(host, hub).await?;
         let placeholder = match keys.is_empty() {
-            true => Some(self.placeholder_key(hub).await?),
+            true => Some(self.placeholder_key(host, hub).await?),
             false => None,
         };
         keys.extend(placeholder.clone());
-        let made = self.order(hub, order, keys).await;
+        let mut body = (self.body)(order);
+        body["ssh_keys"] = json!(keys);
+        let made = host.call(hub, Method::POST, self.servers, Some(body)).await;
         if let Some(id) = placeholder {
-            let path = format!("{}/{id}", self.keys_path());
-            if let Err(e) = self.call(hub, Method::DELETE, &path, None).await {
+            let path = format!("{}/{id}", self.keys);
+            if let Err(e) = host.call(hub, Method::DELETE, &path, None).await {
                 tracing::warn!(
                     "couldn't delete the placeholder SSH key at {}: {e:#}",
-                    self.label()
+                    host.label()
                 );
             }
         }
-        let made = made?;
+        let made = &made?[self.made]["id"];
         made.as_u64()
             .map(|n| n.to_string())
             .or_else(|| made.as_str().filter(|s| !s.is_empty()).map(String::from))
-            .with_context(|| format!("{} made a server without an id: {made}", self.label()))
+            .with_context(|| format!("{} made a server without an id: {made}", host.label()))
     }
 
-    async fn order(self, hub: &Hub, order: &Order, keys: Vec<Value>) -> Result<Value> {
-        let (path, body, made) = match self {
-            Host::Digitalocean => (
-                "/droplets",
-                json!({
-                    "name": order.name, "region": order.region, "size": order.plan,
-                    "image": "debian-13-x64", "user_data": order.boot, "tags": [TAG],
-                    "ssh_keys": keys,
-                }),
-                "droplet",
-            ),
-            Host::Hetzner => (
-                "/servers",
-                json!({
-                    "name": order.name, "location": order.region, "server_type": order.plan,
-                    "image": "debian-13", "user_data": order.boot, "labels": { TAG: "server" },
-                    "ssh_keys": keys,
-                }),
-                "server",
-            ),
-        };
-        Ok(self.call(hub, Method::POST, path, Some(body)).await?[made]["id"].clone())
-    }
-
-    pub async fn give_back(self, hub: &Hub, id: &str) -> Result<()> {
+    async fn give_back(&self, host: Host, hub: &Hub, id: &str) -> Result<Returned> {
         if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
-            bail!("{id} isn't a {} server", self.label());
+            bail!("{id} isn't a {} server", host.label());
         }
-        let path = match self {
-            Host::Digitalocean => format!("/droplets/{id}"),
-            Host::Hetzner => format!("/servers/{id}"),
-        };
-        match self.call(hub, Method::DELETE, &path, None).await {
-            Ok(_) => Ok(()),
-            Err(e) if status_of(&e) == Some(404) => Ok(()),
+        let path = format!("{}/{id}", self.servers);
+        match host.call(hub, Method::DELETE, &path, None).await {
+            Ok(_) => Ok(Returned::Gone),
+            Err(e) if status_of(&e) == Some(404) => Ok(Returned::Gone),
             Err(e) => Err(e),
         }
     }
@@ -272,10 +321,12 @@ fn digitalocean_offers(regions: &Value, sizes: &Value) -> ServerOffers {
             .filter(|s| s["available"] == true && s["gpu_info"].is_null())
             .map(|s| ServerPlan {
                 id: text(&s["slug"]),
+                name: text(&s["slug"]),
                 cpus: s["vcpus"].as_u64().unwrap_or(0) as u32,
                 memory_gb: s["memory"].as_f64().unwrap_or(0.0) / 1024.0,
                 disk_gb: s["disk"].as_u64().unwrap_or(0) as u32,
                 monthly: s["price_monthly"].as_f64().unwrap_or(0.0),
+                hourly: s["price_hourly"].as_f64().unwrap_or(0.0),
                 currency: "USD".into(),
                 shared: s["slug"].as_str().is_some_and(|s| s.starts_with("s-")),
                 regions: texts(&s["regions"]),
@@ -295,28 +346,30 @@ fn hetzner_offers(locations: &Value, types: &Value) -> ServerOffers {
             .filter(|l| l["available"] == true && l["deprecation"].is_null())
             .filter_map(|l| l["name"].as_str())
             .collect();
-        let mut by_price: Vec<(f64, Vec<String>)> = vec![];
+        let net = |p: &Value| p["net"].as_str().and_then(|n| n.parse::<f64>().ok());
+        let mut by_price: Vec<(f64, f64, Vec<String>)> = vec![];
         for p in list(t, "prices") {
-            let (Some(at), Some(price)) = (
+            let (Some(at), Some(monthly), Some(hourly)) = (
                 p["location"].as_str().filter(|l| open.contains(l)),
-                p["price_monthly"]["net"]
-                    .as_str()
-                    .and_then(|n| n.parse::<f64>().ok()),
+                net(&p["price_monthly"]),
+                net(&p["price_hourly"]),
             ) else {
                 continue;
             };
-            match by_price.iter_mut().find(|(known, _)| *known == price) {
-                Some((_, regions)) => regions.push(at.into()),
-                None => by_price.push((price, vec![at.into()])),
+            match by_price.iter_mut().find(|(known, _, _)| *known == monthly) {
+                Some((_, _, regions)) => regions.push(at.into()),
+                None => by_price.push((monthly, hourly, vec![at.into()])),
             }
         }
-        for (monthly, regions) in by_price {
+        for (monthly, hourly, regions) in by_price {
             plans.push(ServerPlan {
                 id: text(&t["name"]),
+                name: text(&t["name"]).to_uppercase(),
                 cpus: t["cores"].as_u64().unwrap_or(0) as u32,
                 memory_gb: t["memory"].as_f64().unwrap_or(0.0),
                 disk_gb: t["disk"].as_u64().unwrap_or(0) as u32,
                 monthly,
+                hourly,
                 currency: "EUR".into(),
                 shared: t["cpu_type"] == "shared",
                 regions,
@@ -347,17 +400,17 @@ mod tests {
         let types = json!({ "server_types": [
             { "name": "cx33", "cores": 4, "memory": 8, "disk": 80, "cpu_type": "shared", "architecture": "x86",
               "prices": [
-                { "location": "fsn1", "price_monthly": { "net": "5.4900", "gross": "6.53" } },
-                { "location": "hel1", "price_monthly": { "net": "5.4900", "gross": "6.53" } },
-                { "location": "ash", "price_monthly": { "net": "9.9900", "gross": "9.99" } },
-                { "location": "nbg1", "price_monthly": { "net": "5.4900", "gross": "6.53" } } ],
+                { "location": "fsn1", "price_hourly": { "net": "0.0088" }, "price_monthly": { "net": "5.4900", "gross": "6.53" } },
+                { "location": "hel1", "price_hourly": { "net": "0.0088" }, "price_monthly": { "net": "5.4900", "gross": "6.53" } },
+                { "location": "ash", "price_hourly": { "net": "0.0160" }, "price_monthly": { "net": "9.9900", "gross": "9.99" } },
+                { "location": "nbg1", "price_hourly": { "net": "0.0088" }, "price_monthly": { "net": "5.4900", "gross": "6.53" } } ],
               "locations": [
                 { "name": "fsn1", "available": true, "deprecation": null },
                 { "name": "hel1", "available": false, "deprecation": null },
                 { "name": "ash", "available": true, "deprecation": null },
                 { "name": "nbg1", "available": true, "deprecation": { "announced": "2026-01-01" } } ] },
             { "name": "cax21", "cores": 4, "memory": 8, "disk": 80, "cpu_type": "shared", "architecture": "arm",
-              "prices": [{ "location": "fsn1", "price_monthly": { "net": "6", "gross": "7" } }],
+              "prices": [{ "location": "fsn1", "price_hourly": { "net": "0.0096" }, "price_monthly": { "net": "6", "gross": "7" } }],
               "locations": [{ "name": "fsn1", "available": true, "deprecation": null }] },
         ]});
         let got = hetzner_offers(

@@ -208,6 +208,7 @@ mod all {
     mod push;
     mod queue;
     mod reminders;
+    mod rentals;
     mod restart;
     mod retention;
     mod runtime_context;

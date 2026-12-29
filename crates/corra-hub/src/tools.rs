@@ -121,11 +121,11 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
                 },
                 "project": { "type": "string", "description": "The project's name. Defaults to this thread's project." },
                 "agent": { "type": "string", "enum": crate::manage::agent_names(), "description": "Which agent runs the new thread. Defaults to this thread's agent." },
-                "on": { "type": "string", "description": "A machine's name. Defaults to this machine in this project, else the project's usual machine." },
+                "on": { "type": "string", "description": "A machine's name. Defaults to this machine in this project, else the project's usual machine. With workspace fresh, a rented server's name." },
                 "model": { "type": "string" },
                 "effort": { "type": "string", "enum": corra_proto::settings::EFFORTS },
-                "workspace": { "type": "string", "enum": ["folder", "worktree", "fresh"], "description": "folder (default): your folder on this machine in this project, else the project's folder. worktree: a git worktree of each repo in your folder on a new branch from the last commit, or from its upstream when your branch is only behind it, on this machine. fresh: a temporary cloud machine, deleted when the thread is settled or its time limit ends." },
-                "max_hours": { "type": "integer", "description": "A fresh machine's time limit, 1 to 24. Defaults to 4." },
+                "workspace": { "type": "string", "enum": ["folder", "worktree", "fresh"], "description": "folder (default): your folder on this machine in this project, else the project's folder. worktree: a git worktree of each repo in your folder on a new branch from the last commit, or from its upstream when your branch is only behind it, on this machine. fresh: a temporary cloud machine, deleted when the thread is settled or its time limit ends; with on, its own machine on that rented server." },
+                "max_hours": { "type": "integer", "description": "A fresh machine's time limit, 1 to 24. Defaults to 4, or on a rented server to that server's end." },
                 "under_me": { "type": "boolean", "description": "True to nest the new threads under this thread, collapsed." },
                 "wake": { "type": "string", "enum": ["each", "all", "never"], "description": "each (default for one): hear from each whenever it ends a turn, fails or waits on the user. all (default for several): hear once when all have ended, or early on an error. never." }
             }),
@@ -358,6 +358,7 @@ pub async fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
         defs.push(crate::access::def());
         defs.extend(crate::own::defs());
     }
+    defs.extend(crate::renting::defs(hub).await);
     defs.extend(crate::phone::defs(hub));
     defs
 }
@@ -424,6 +425,7 @@ pub async fn call_routed(
     }
     if !(TOOL_ACTIONS.contains(&action)
         || action.starts_with("exa.")
+        || crate::renting::is_tool(action)
         || p.trusted && crate::manage::is_manage(action)
         || !p.trusted && (action == ACCESS_REQUEST || crate::own::is_tool(action)))
     {
@@ -443,6 +445,9 @@ pub async fn call_routed(
     }
     if crate::own::is_tool(action) {
         return crate::own::run(hub, &t, machine, p, action, &input).await;
+    }
+    if crate::renting::is_tool(action) {
+        return crate::renting::run(hub, &t, &p, action, &input).await;
     }
     if action.starts_with("threads.") {
         return crate::manage::run_thread_tool(hub, &t, &p, action, &input).await;

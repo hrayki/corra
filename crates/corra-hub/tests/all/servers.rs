@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-type Ws =
+pub(crate) type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn serve(dir: &std::path::Path) -> (HubRef, String) {
+pub(crate) async fn serve(dir: &std::path::Path) -> (HubRef, String) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let built = corra_hub::build(corra_hub::Options {
@@ -35,7 +35,7 @@ async fn serve(dir: &std::path::Path) -> (HubRef, String) {
     (hub, base)
 }
 
-fn code_in(text: &str) -> String {
+pub(crate) fn code_in(text: &str) -> String {
     let at = text.find("/server/").unwrap() + "/server/".len();
     text[at..]
         .chars()
@@ -43,7 +43,7 @@ fn code_in(text: &str) -> String {
         .collect()
 }
 
-async fn join(base: &str, code: &str) -> reqwest::Response {
+pub(crate) async fn join(base: &str, code: &str) -> reqwest::Response {
     reqwest::Client::new()
         .post(format!("{base}/server/join"))
         .json(&json!({ "code": code, "name": "box" }))
@@ -52,7 +52,7 @@ async fn join(base: &str, code: &str) -> reqwest::Response {
         .unwrap()
 }
 
-async fn dial(base: &str, token: &str) -> Ws {
+pub(crate) async fn dial(base: &str, token: &str) -> Ws {
     let mut req = format!("{}/server", base.replace("http://", "ws://"))
         .into_client_request()
         .unwrap();
@@ -96,7 +96,7 @@ async fn hear(ws: &mut Ws) -> HubToServer {
     .expect("the hub said nothing")
 }
 
-async fn work(ws: &mut Ws) -> (u64, ServerWork) {
+pub(crate) async fn work(ws: &mut Ws) -> (u64, ServerWork) {
     loop {
         match hear(ws).await {
             HubToServer::Work {
@@ -109,7 +109,7 @@ async fn work(ws: &mut Ws) -> (u64, ServerWork) {
     }
 }
 
-async fn answer(ws: &mut Ws, id: u64, said: Result<&str, &str>) {
+pub(crate) async fn answer(ws: &mut Ws, id: u64, said: Result<&str, &str>) {
     let msg = ServerToHub::Done {
         id,
         out: said.ok().map(String::from),
@@ -134,7 +134,7 @@ async fn joined(hub: &HubRef, base: &str) -> (ServerId, Ws) {
     (hub.servers().await[0].id, ws)
 }
 
-async fn until<F: Future<Output = bool>>(ready: impl Fn() -> F) {
+pub(crate) async fn until<F: Future<Output = bool>>(ready: impl Fn() -> F) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while !ready().await {
             tokio::task::yield_now().await;
@@ -282,17 +282,17 @@ async fn a_server_that_goes_silent_is_let_go_before_its_work_times_out() {
     );
 }
 
-type Orders = Arc<Mutex<Vec<Value>>>;
+pub(crate) type Orders = Arc<Mutex<Vec<Value>>>;
 
-async fn cloud() -> (String, Orders, Arc<Mutex<Vec<String>>>) {
+pub(crate) async fn cloud() -> (String, Orders, Arc<Mutex<Vec<String>>>) {
     let orders = Orders::default();
     let deleted = Arc::new(Mutex::new(vec![]));
     let (gone, keys) = (deleted.clone(), deleted.clone());
     let app = Router::new()
         .route("/regions", get(|| async { Json(json!({ "regions": [{ "slug": "ams3", "name": "Amsterdam 3", "available": true }] })) }))
         .route("/sizes", get(|| async { Json(json!({ "sizes": [
-            { "slug": "s-1vcpu-1gb", "vcpus": 1, "memory": 1024, "disk": 25, "price_monthly": 6.0, "available": true, "regions": ["ams3"] },
-            { "slug": "s-4vcpu-8gb", "vcpus": 4, "memory": 8192, "disk": 160, "price_monthly": 48.0, "available": true, "regions": ["ams3"] },
+            { "slug": "s-1vcpu-1gb", "vcpus": 1, "memory": 1024, "disk": 25, "price_monthly": 6.0, "price_hourly": 0.009, "available": true, "regions": ["ams3"] },
+            { "slug": "s-4vcpu-8gb", "vcpus": 4, "memory": 8192, "disk": 160, "price_monthly": 48.0, "price_hourly": 0.0714, "available": true, "regions": ["ams3"] },
         ] })) }))
         .route("/account/keys", get(|| async { Json(json!({ "ssh_keys": [] })) })
             .post(|Json(k): Json<Value>| async move {

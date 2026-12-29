@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::MachineId;
+use crate::{MachineId, ThreadId};
 
 pub const SERVER_PROVIDER: &str = "server";
 
@@ -28,7 +28,18 @@ pub struct Rented {
     pub region: String,
     pub plan: String,
     pub monthly: f64,
+    pub hourly: f64,
     pub currency: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct AgentRental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub thread: Option<ThreadId>,
+    pub ends_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -48,6 +59,12 @@ pub struct Server {
     pub rented: Option<Rented>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
+    pub by_agent: Option<AgentRental>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub leaving: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub problem: Option<String>,
 }
 
@@ -56,10 +73,12 @@ pub struct Server {
 #[cfg_attr(feature = "ts", ts(export))]
 pub struct ServerPlan {
     pub id: String,
+    pub name: String,
     pub cpus: u32,
     pub memory_gb: f64,
     pub disk_gb: u32,
     pub monthly: f64,
+    pub hourly: f64,
     pub currency: String,
     pub shared: bool,
     pub regions: Vec<String>,

@@ -271,7 +271,8 @@ mode as careful as the thread's. A new thread uses the same menu.
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
 deleted, or its time limit runs out. Settings › Machines limits temporary machines to 3 per project and 6 in total by
-default (each 1 to 100), and a start that would go over either fails.
+default (each 1 to 100), and a start that would go over either fails. An agent can also put such a machine on a server
+it rented, as [below](#a-server-split-into-machines).
 
 A thread stays on the machine it was placed on: its next message wakes that machine, and never runs anywhere else while
 the machine exists. A machine is gone only once it was deleted or its provider says so: one whose wake failed and that
@@ -339,8 +340,26 @@ differs from any other provider. The provider `server` offers each server as a k
 
 The pasted line runs `/server/<code>`, which is `corra-hub/src/server.sh`. It downloads the runner and runs
 `corra-runner server join`, which checks the server, installs LXC and only then uses the code up, so a line that failed
-can be pasted again. A rented server gets the same line as its first-boot script. The hub adds an SSH key nobody holds
-when the account has none, since DigitalOcean would otherwise email a root password.
+can be pasted again. A rented server gets the same line as its first-boot script. At DigitalOcean and Hetzner the hub
+adds an SSH key nobody holds when the account has none, since DigitalOcean would otherwise email a root password. What's
+particular to each company is in `crates/corra-hub/src/rent.rs` and `rent/`.
+
+**Giving one back.** Deleting a rented server marks it as leaving and removes its machines at once. The hub then asks
+the company to delete it, every 30 seconds for ten minutes and every ten minutes after that, and forgets it only once
+the company says it's gone. An Advin order that failed can still turn into a server hours later, so the hub keeps
+looking for three days and cancels it when it comes. Until then the server stays in Settings with the last answer, and
+someone can have Corra forget it.
+
+**Servers agents rent.** With a key saved for a company and "Servers agents rent" above zero, every thread has
+`servers.rent`, `servers.list` and `servers.change` (`renting.rs`, `hub/rentals.rs`), and none of them asks the user. An
+agent says what it needs and for how many hours, at most 14 days. The hub asks every company it has a key for, takes the
+cheapest plan that fits, counting a euro as a dollar, and refuses one that would cost more than the limit in Settings.
+The thread is woken when the server has connected. When an order fails, or the server hasn't connected within 8 minutes,
+that one is given back and the next cheapest company gets the order; when none is left the thread is told so. A thread
+started with `workspace` fresh and the server's name in `on` gets a temporary machine on it, which doesn't count toward
+the limit on temporary machines. The server is given back when its time is up, or an hour after the last open thread on
+it is settled. An hour before the end, or a quarter of the whole time when that's shorter, the thread that rented it is
+told which threads have work that isn't pushed, and those threads get a notice and a notification.
 
 ### The phone
 

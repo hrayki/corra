@@ -97,6 +97,11 @@ pub async fn spawn(hub: Arc<Hub>) {
         hub.keep_sign_ins_fresh().await;
     });
     once(&hub, soon, |hub| async move { hub.redeliver_left().await });
+    every(&hub, soon, Duration::from_secs(30), |hub| async move {
+        if let Err(e) = hub.tend_servers().await {
+            tracing::warn!("couldn't look after the rented servers: {e:#}");
+        }
+    });
     every(&hub, soon, Duration::from_secs(3600), |hub| async move {
         if let Err(e) = crate::bills::read_new(&hub, now_ms()).await {
             tracing::info!("couldn't read what the machines were billed: {e:#}");

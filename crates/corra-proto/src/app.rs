@@ -611,6 +611,10 @@ pub struct HubSettings {
     pub max_temporary_machines_per_project: u32,
     #[serde(default = "default_max_temporary_machines_total")]
     pub max_temporary_machines_total: u32,
+    #[serde(default = "default_max_rented_servers")]
+    pub max_rented_servers: u32,
+    #[serde(default = "default_max_rental_cost")]
+    pub max_rental_cost: u32,
     #[serde(default)]
     pub speech_model: SpeechModel,
     #[serde(default)]
@@ -792,6 +796,8 @@ impl Default for HubSettings {
             idle_minutes: DEFAULT_IDLE_MINUTES,
             max_temporary_machines_per_project: DEFAULT_MAX_TEMPORARY_MACHINES_PER_PROJECT,
             max_temporary_machines_total: DEFAULT_MAX_TEMPORARY_MACHINES_TOTAL,
+            max_rented_servers: DEFAULT_MAX_RENTED_SERVERS,
+            max_rental_cost: DEFAULT_MAX_RENTAL_COST,
             speech_model: SpeechModel::default(),
             speech_language: None,
         }
@@ -839,6 +845,8 @@ pub enum SettingChange {
     IdleMinutes(u32),
     MaxTemporaryMachinesPerProject(u32),
     MaxTemporaryMachinesTotal(u32),
+    MaxRentedServers(u32),
+    MaxRentalCost(u32),
     SpeechModel(SpeechModel),
     SpeechLanguage(Option<String>),
 }
@@ -849,6 +857,10 @@ pub const MAX_IDLE_MINUTES: u32 = 24 * 60;
 pub const DEFAULT_MAX_TEMPORARY_MACHINES_PER_PROJECT: u32 = 3;
 pub const DEFAULT_MAX_TEMPORARY_MACHINES_TOTAL: u32 = 6;
 pub const MAX_TEMPORARY_MACHINES: u32 = 100;
+pub const DEFAULT_MAX_RENTED_SERVERS: u32 = 2;
+pub const MAX_RENTED_SERVERS: u32 = 10;
+pub const DEFAULT_MAX_RENTAL_COST: u32 = 50;
+pub const MAX_RENTAL_COST: u32 = 10_000;
 
 fn default_idle_minutes() -> u32 {
     DEFAULT_IDLE_MINUTES
@@ -860,6 +872,14 @@ fn default_max_temporary_machines_per_project() -> u32 {
 
 fn default_max_temporary_machines_total() -> u32 {
     DEFAULT_MAX_TEMPORARY_MACHINES_TOTAL
+}
+
+fn default_max_rented_servers() -> u32 {
+    DEFAULT_MAX_RENTED_SERVERS
+}
+
+fn default_max_rental_cost() -> u32 {
+    DEFAULT_MAX_RENTAL_COST
 }
 
 fn temporary_machine_limit(what: &str, n: u32) -> Result<u32, String> {
@@ -973,6 +993,18 @@ impl HubSettings {
             SettingChange::MaxTemporaryMachinesTotal(n) => {
                 self.max_temporary_machines_total = temporary_machine_limit("in total", n)?;
             }
+            SettingChange::MaxRentedServers(n) if n > MAX_RENTED_SERVERS => {
+                return Err(format!(
+                    "agents rent at most {MAX_RENTED_SERVERS} servers at once"
+                ));
+            }
+            SettingChange::MaxRentedServers(n) => self.max_rented_servers = n,
+            SettingChange::MaxRentalCost(n) if !(1..=MAX_RENTAL_COST).contains(&n) => {
+                return Err(format!(
+                    "the most a rented server may cost is between 1 and {MAX_RENTAL_COST}"
+                ));
+            }
+            SettingChange::MaxRentalCost(n) => self.max_rental_cost = n,
             SettingChange::SpeechModel(model) => self.speech_model = model,
             SettingChange::SpeechLanguage(Some(l)) if !SPEECH_LANGUAGES.contains(&l.as_str()) => {
                 return Err(format!("dictation doesn't know the language {l}"));

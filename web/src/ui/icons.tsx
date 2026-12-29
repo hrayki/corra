@@ -252,7 +252,45 @@ export function SailIcon(props: MarkProps) {
   )
 }
 
-export type Provider = 'modal' | 'agent37' | 'daytona' | 'e2b' | 'sprites' | 'sail' | 'existing'
+export function AdvinIcon(props: MarkProps) {
+  const size = () => `${props.size ?? 15}px`
+  return (
+    <span
+      aria-hidden="true"
+      class={`inline-block shrink-0 ${props.class ?? ''}`}
+      style={{
+        width: size(),
+        height: size(),
+        background: props.mono ? 'currentColor' : INK,
+        mask: 'url(/advin.png) center / contain no-repeat',
+      }}
+    />
+  )
+}
+
+const DIGITALOCEAN =
+  'M12.04 0C5.408-.02.005 5.37.005 11.992h4.638c0-4.923 4.882-8.731 10.064-6.855a6.95 6.95 0 014.147 4.148c1.889 5.177-1.924 10.055-6.84 10.064v-4.61H7.391v4.623h4.61V24c7.86 0 13.967-7.588 11.397-15.83-1.115-3.59-3.985-6.446-7.575-7.575A12.8 12.8 0 0012.039 0zM7.39 19.362H3.828v3.564H7.39zm-3.563 0v-2.978H.85v2.978z'
+
+export function DigitalOceanIcon(props: MarkProps) {
+  return (
+    <Mark {...props} viewBox="0 0 24 24">
+      <path d={DIGITALOCEAN} fill={props.mono ? 'currentColor' : '#0080FF'} />
+    </Mark>
+  )
+}
+
+const HETZNER =
+  'M0 0v24h24V0H0zm4.602 4.025h2.244c.509 0 .716.215.716.717v5.64h8.883v-5.64c0-.509.215-.717.717-.717h2.229c.5 0 .71.23.724.717v14.516c0 .509-.215.717-.717.717h-2.23c-.51 0-.717-.215-.717-.717v-5.735H7.562v5.735c0 .516-.215.717-.716.717H4.602c-.51 0-.717-.208-.717-.717V4.742c0-.509.207-.717.717-.717z'
+
+export function HetznerIcon(props: MarkProps) {
+  return (
+    <Mark {...props} viewBox="0 0 24 24">
+      <path d={HETZNER} fill={props.mono ? 'currentColor' : '#D50C2D'} />
+    </Mark>
+  )
+}
+
+export type Provider = 'modal' | 'agent37' | 'daytona' | 'e2b' | 'sprites' | 'sail' | 'advin' | 'digitalocean' | 'hetzner' | 'existing'
 
 const BRAND_ICONS: Record<Exclude<Provider, 'existing'>, (props: MarkProps) => JSX.Element> = {
   modal: ModalIcon,
@@ -261,6 +299,9 @@ const BRAND_ICONS: Record<Exclude<Provider, 'existing'>, (props: MarkProps) => J
   daytona: DaytonaIcon,
   e2b: E2BIcon,
   sail: SailIcon,
+  advin: AdvinIcon,
+  digitalocean: DigitalOceanIcon,
+  hetzner: HetznerIcon,
 }
 
 const HUES = [255, 160, 45, 305, 205, 15, 335, 185, 275, 145]

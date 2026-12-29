@@ -61,6 +61,8 @@ function settings(): HubSettings {
     idle_minutes: 15,
     max_temporary_machines_per_project: 3,
     max_temporary_machines_total: 6,
+    max_rented_servers: 2,
+    max_rental_cost: 50,
     speech_model: 'nano',
     speech_language: null,
     agents: {

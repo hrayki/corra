@@ -198,6 +198,7 @@ const MIGRATIONS: &[Migration] = &[
     dictation,
     queue_for_this_turn,
     turns_threads_started_in,
+    servers_agents_rent,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2315,6 +2316,33 @@ fn access_grants(tx: &Transaction) -> Result<()> {
          ) WITHOUT ROWID;
          CREATE INDEX hub_notes_by_thread ON hub_notes(thread, state);
          ALTER TABLE hub ADD COLUMN access_ends INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    Ok(())
+}
+
+fn servers_agents_rent(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE servers ADD COLUMN leaving_at INTEGER;
+         ALTER TABLE servers ADD COLUMN leaving_why TEXT;
+         UPDATE servers
+            SET rented = json_set(rented, '$.hourly', json_extract(rented, '$.monthly') / 672.0)
+          WHERE rented IS NOT NULL;
+         CREATE TABLE agent_rentals (
+             server TEXT PRIMARY KEY REFERENCES servers(id) ON DELETE CASCADE,
+             project TEXT NOT NULL,
+             thread TEXT REFERENCES threads(id) ON DELETE SET NULL,
+             cpus INTEGER NOT NULL,
+             memory_gb REAL NOT NULL,
+             disk_gb INTEGER NOT NULL,
+             tried TEXT NOT NULL,
+             ordered_at INTEGER NOT NULL,
+             ends_at INTEGER NOT NULL,
+             stage TEXT NOT NULL CHECK (stage IN ('ordered', 'ready', 'ending')),
+             quiet_since INTEGER
+         ) WITHOUT ROWID;
+         CREATE INDEX agent_rentals_by_thread ON agent_rentals(thread);
+         ALTER TABLE settings ADD COLUMN max_rented_servers INTEGER NOT NULL DEFAULT 2;
+         ALTER TABLE settings ADD COLUMN max_rental_cost INTEGER NOT NULL DEFAULT 50;",
     )?;
     Ok(())
 }

@@ -84,7 +84,7 @@ resume and fork and on every turn: `auto_review` in Auto review and `user` in ev
 | Daytona | its disk | see their page | you pick it | [daytona.io](https://www.daytona.io/pricing) |
 | E2B | its disk and running programs | see their page | set by its template | [e2b.dev](https://e2b.dev/pricing) |
 | Agent37 | its disk and running programs | the whole size while awake, only the disk asleep | you pick it | [agent37.com](https://www.agent37.com/) |
-| Your own server, or one Corra rents for you | its disk and running programs | the server, asleep or not | shared by all its machines | [DigitalOcean](https://www.digitalocean.com/pricing/droplets), [Hetzner](https://www.hetzner.com/cloud) |
+| Your own server, or one Corra rents for you | its disk and running programs | the server, asleep or not | shared by all its machines | [DigitalOcean](https://www.digitalocean.com/pricing/droplets), [Hetzner](https://www.hetzner.com/cloud), [Advin Servers](https://advinservers.com) |
 | Your own Linux computer | Corra never puts it to sleep | nothing | what it has | |
 
 A project's page picks its provider and size, and can change them later. The rest of this section is how each works.
@@ -96,10 +96,10 @@ A project's page picks its provider and size, and can change them later. The res
   boot and can't write through a link, so before a machine sleeps the helper turns that file back into a plain one.
 - **Sprites** (Fly.io): supported, on Sprites 2. An organization that used Sprites before December 2026 has to turn on
   Sprites 2 in its settings on fly.io first; Corra says so when it gets a sprite of the old version. Sprites 2 runs in
-  Virginia only, and Fly's Free plan allows 3 sprites in all. A sprite has 8 CPUs, 8 GB of memory and 100 GB of disk,
-  so Corra offers no sizes. The runner runs as a sprite service. Corra turns the sprite's own sleep off, since it would
-  come 30 seconds after the last command and an outgoing WebSocket doesn't count. Asleep, a sprite is suspended with
-  its memory, so programs carry on when it wakes; when Fly can't keep the memory, it starts from its disk.
+  Virginia only, and Fly's Free plan allows 3 sprites in all. A sprite has 8 CPUs, 8 GB of memory and 100 GB of disk, so
+  Corra offers no sizes. The runner runs as a sprite service. Corra turns the sprite's own sleep off, since it would
+  come 30 seconds after the last command and an outgoing WebSocket doesn't count. Asleep, a sprite is suspended with its
+  memory, so programs carry on when it wakes; when Fly can't keep the memory, it starts from its disk.
 - **Daytona**: supported, on its current API at `api.daytona.com`, or the address in `daytona.api_url`. Corra builds its
   base image there once, as a named image, and makes persistent sandboxes from it that boot with the project's CPUs and
   memory (a Daytona core is two CPUs). Its API can't resize a sandbox or set its disk, so a new size applies to the next
@@ -138,12 +138,14 @@ A project's page picks its provider and size, and can change them later. The res
   Sail pauses every machine, and Corra keeps them asleep until there is some.
 - **Your servers**: supported. Corra splits a Linux server into a machine for each project with the LXC that the
   server's own package manager installs. All of them share its CPU, memory and disk, so one that works alone gets
-  everything. Add one you have with a line to paste, or rent one at DigitalOcean or Hetzner with your own key there, as
-  in [self-hosting.md](self-hosting.md#a-server-split-into-machines). Docker and systemd work inside a machine; KVM
-  doesn't. Asleep, a machine is frozen and its memory goes to swap where there is some, so programs carry on when it
-  wakes; a server that restarts starts its machines from their disks. A rented server costs the same whether its
-  machines sleep or not, until you delete it. Corra keeps no copy of a machine's disk, so what isn't pushed is lost with
-  the server. How it works is in [architecture.md](architecture.md#a-server-split-into-machines).
+  everything. Add one you have with a line to paste, or rent one at Advin Servers, DigitalOcean or Hetzner with your own
+  key there, as in [self-hosting.md](self-hosting.md#a-server-split-into-machines). Agents can rent one by the hour too,
+  for heavy work, within the limits in Settings › Machines. Docker and systemd work inside a machine; KVM doesn't.
+  Asleep, a machine is frozen and its memory goes to swap where there is some, so programs carry on when it wakes; a
+  server that restarts starts its machines from their disks. A rented server costs the same whether its machines sleep
+  or not, until you delete it. Advin Servers' orders sometimes fail or come hours late; Corra cancels what still comes.
+  Its key has to be a team's, for a team billed by the hour. Corra keeps no copy of a machine's disk, so what isn't
+  pushed is lost with the server. How it works is in [architecture.md](architecture.md#a-server-split-into-machines).
 - **Paired machine**: supported. Any Linux computer running the runner, paired with a one-time code as in
   [self-hosting.md](self-hosting.md#a-machine-of-your-own). Pairing gives it a project named after it, with its folder
   at `~`, and agents use that computer's own logins by default. The hub never starts or stops it, and removing it in

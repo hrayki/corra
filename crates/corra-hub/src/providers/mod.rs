@@ -22,7 +22,7 @@ use corra_proto::*;
 use rusqlite::OptionalExtension;
 
 use crate::db::{Db, NewMachine};
-use crate::hub::{EphemeralMachine, Hub, hash_token, new_token};
+use crate::hub::{EphemeralMachine, Fresh, Hub, hash_token, new_token};
 
 pub const BASE_DOCKERFILE: &str = include_str!("../../../../machines/base.Dockerfile");
 
@@ -481,8 +481,17 @@ impl<K: std::hash::Hash + Eq + Copy + Send + 'static> OneAtATime<K> {
     }
 }
 
+struct Place {
+    provider: String,
+    kind: String,
+    size: String,
+    disk_gb: Option<u32>,
+    expires_at: i64,
+}
+
 pub fn counts_toward_temporary_limit(m: &Machine) -> bool {
     m.ephemeral
+        && m.provider != SERVER_PROVIDER
         && !matches!(
             m.status,
             MachineStatus::Destroyed | MachineStatus::Destroying | MachineStatus::Failed
@@ -1348,25 +1357,49 @@ impl Providers {
         Ok(())
     }
 
-    pub(crate) async fn reserve_ephemeral_held(
-        &self,
-        hub: &Hub,
-        p: &Project,
-        thread: ThreadId,
-        max_hours: Option<u32>,
-    ) -> Result<Machine> {
+    async fn temporary_place(&self, hub: &Hub, p: &Project, fresh: Fresh) -> Result<Place> {
+        let hours = match fresh.max_hours {
+            Some(h) if !(1..=24).contains(&h) => bail!("max_hours must be between 1 and 24"),
+            h => h,
+        };
+        let within = |hours: u32| now_ms() + i64::from(hours) * 3600 * 1000;
+        if let Some(server) = fresh.server {
+            let ends = hub
+                .rental_ends(server)
+                .await?
+                .ok_or_else(|| anyhow!("that server was given back"))?;
+            return Ok(Place {
+                provider: SERVER_PROVIDER.into(),
+                kind: server.to_string(),
+                size: usual_size(None),
+                disk_gb: None,
+                expires_at: hours.map_or(ends, |h| within(h).min(ends)),
+            });
+        }
         let provider = self
             .get(&p.provider)
             .ok_or_else(|| anyhow!("unknown provider {}", p.provider))?;
         if !provider.creates_machines() {
             bail!("project {} doesn't run on cloud machines", p.name);
         }
-        let hours = max_hours.unwrap_or(4);
-        if !(1..=24).contains(&hours) {
-            bail!("max_hours must be between 1 and 24");
-        }
-        let kind = self.kind_name(&p.provider, p.kind.as_deref());
         self.ensure_temporary_room(hub, p, 1).await?;
+        Ok(Place {
+            provider: p.provider.clone(),
+            kind: self.kind_name(&p.provider, p.kind.as_deref()),
+            size: p.size.clone(),
+            disk_gb: p.disk_gb,
+            expires_at: within(hours.unwrap_or(4)),
+        })
+    }
+
+    pub(crate) async fn reserve_ephemeral_held(
+        &self,
+        hub: &Hub,
+        p: &Project,
+        thread: ThreadId,
+        fresh: Fresh,
+    ) -> Result<Machine> {
+        let place = self.temporary_place(hub, p, fresh).await?;
         let m = hub
             .db()
             .insert_machine(NewMachine {
@@ -1375,26 +1408,22 @@ impl Providers {
                     p.name,
                     &new_id().simple().to_string()[26..]
                 ),
-                provider: p.provider.clone(),
+                provider: place.provider,
                 project: Some(p.id),
-                size: p.size.clone(),
-                disk_gb: p.disk_gb,
+                size: place.size,
+                disk_gb: place.disk_gb,
                 token_hash: hash_token(&new_token("cm")),
                 provider_ref: None,
                 status: MachineStatus::Creating,
-                kind: Some(kind),
+                kind: Some(place.kind),
             })
             .await?;
-        let now = now_ms();
-        hub.set_ephemeral(
-            m.id,
-            &EphemeralMachine {
-                thread,
-                expires_at: now + i64::from(hours) * 3600 * 1000,
-            },
-        )
-        .await?;
-        hub.db().set_machine_starting(m.id, now).await?;
+        let temporary = EphemeralMachine {
+            thread,
+            expires_at: place.expires_at,
+        };
+        hub.set_ephemeral(m.id, &temporary).await?;
+        hub.db().set_machine_starting(m.id, now_ms()).await?;
         hub.publish_machine(m.id).await;
         Ok(m)
     }
@@ -1404,12 +1433,10 @@ impl Providers {
         hub: &Hub,
         p: &Project,
         thread: ThreadId,
-        max_hours: Option<u32>,
+        fresh: Fresh,
     ) -> Result<(Machine, tokio::sync::MutexGuard<'_, ()>)> {
         let guard = self.ephemeral_lock.lock().await;
-        let m = self
-            .reserve_ephemeral_held(hub, p, thread, max_hours)
-            .await?;
+        let m = self.reserve_ephemeral_held(hub, p, thread, fresh).await?;
         Ok((m, guard))
     }
 

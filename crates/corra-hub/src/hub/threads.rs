@@ -46,6 +46,7 @@ pub enum Cwd {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Fresh {
     pub max_hours: Option<u32>,
+    pub server: Option<ServerId>,
 }
 
 pub struct NewThread {
@@ -653,15 +654,12 @@ impl Hub {
                 let (m, guard) = if locked {
                     (
                         self.providers
-                            .reserve_ephemeral_held(self, p, t.id, f.max_hours)
+                            .reserve_ephemeral_held(self, p, t.id, f)
                             .await?,
                         None,
                     )
                 } else {
-                    let (m, guard) = self
-                        .providers
-                        .reserve_ephemeral(self, p, t.id, f.max_hours)
-                        .await?;
+                    let (m, guard) = self.providers.reserve_ephemeral(self, p, t.id, f).await?;
                     (m, Some(guard))
                 };
                 t.machine = Some(m.id);

@@ -23,7 +23,7 @@ impl Servers {
     pub fn offer(&self, servers: &[Server]) {
         *self.kinds.write().unwrap() = servers
             .iter()
-            .filter(|s| s.joined)
+            .filter(|s| s.joined && !s.leaving && s.by_agent.is_none())
             .map(|s| KindInfo {
                 name: s.id.to_string(),
                 label: s.name.clone(),
@@ -138,6 +138,13 @@ impl Provider for Servers {
             about: "A server of your own, split into a separate machine for each project. Add one under Settings › Machines.",
             keys_url: None,
             credentials: &[
+                Credential {
+                    name: rent::ADVIN_KEY,
+                    label: "Advin Servers key",
+                    hint: "Only to rent servers from here. A team key that may view servers and manage scripts, purchases and billing, for a team billed by the hour.",
+                    optional: true,
+                    check: None,
+                },
                 Credential {
                     name: rent::DIGITALOCEAN_KEY,
                     label: "DigitalOcean key",

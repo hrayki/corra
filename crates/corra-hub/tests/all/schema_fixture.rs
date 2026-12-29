@@ -603,6 +603,8 @@ async fn make_the_schema_fixture() {
         corra_proto::app::SettingChange::IdleMinutes(20),
         corra_proto::app::SettingChange::MaxTemporaryMachinesPerProject(4),
         corra_proto::app::SettingChange::MaxTemporaryMachinesTotal(9),
+        corra_proto::app::SettingChange::MaxRentedServers(3),
+        corra_proto::app::SettingChange::MaxRentalCost(80),
     ] {
         hub.change_setting(change).await.unwrap();
     }
@@ -681,9 +683,22 @@ async fn make_the_schema_fixture() {
            VALUES ('01a00000-0000-7000-8000-000000000001', 'Studio', 'hash', 1, 1764000000000, ?1, ?2, ?3)",
         [
             json!({ "os": "Debian GNU/Linux 13 (trixie)", "cpus": 4, "memory_mb": 7947, "disk_mb": 161059, "disk_free_mb": 140039 }).to_string(),
-            json!({ "from": "digitalocean", "label": "DigitalOcean", "region": "Amsterdam 3", "plan": "s-4vcpu-8gb", "monthly": 48.0, "currency": "USD" }).to_string(),
+            json!({ "from": "digitalocean", "label": "DigitalOcean", "region": "Amsterdam 3", "plan": "s-4vcpu-8gb", "monthly": 48.0, "hourly": 0.0714, "currency": "USD" }).to_string(),
             "7".to_string(),
         ],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO servers (id, name, joined, created_at, rented, rental, leaving_at, leaving_why)
+           VALUES ('01a00000-0000-7000-8000-000000000002', 'Swarm', 0, 1764000000001, ?1, '8', 1764000000002, 'still deleting it')",
+        [json!({ "from": "hetzner", "label": "Hetzner", "region": "Falkenstein, DE", "plan": "CPX42", "monthly": 70.0, "hourly": 0.1122, "currency": "EUR" }).to_string()],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO agent_rentals (server, project, thread, cpus, memory_gb, disk_gb, tried, ordered_at, ends_at, stage, quiet_since)
+         SELECT '01a00000-0000-7000-8000-000000000001', project, id, 4, 8.0, 80, '[\"digitalocean\"]', 1764000000000, 1764100000000, 'ready', 1764000000500
+           FROM threads ORDER BY id LIMIT 1",
+        [],
     )
     .unwrap();
     c.execute("VACUUM INTO ?1", [out.to_string_lossy().to_string()])
@@ -709,6 +724,17 @@ async fn an_older_database_gets_the_limits_and_disks_it_had_no_columns_for() {
 }
 
 #[tokio::test]
+async fn a_server_rented_before_hourly_prices_gets_one() {
+    let dir = fixture_of("corra-v83.db");
+    let hub = migrate(dir.path()).await;
+    let servers = hub.servers().await;
+    let rented = servers[0].rented.as_ref().unwrap();
+    assert_eq!(rented.monthly, 48.0);
+    assert!((rented.hourly - 0.071_428).abs() < 1e-5);
+    assert!(servers[0].by_agent.is_none());
+}
+
+#[tokio::test]
 async fn everything_the_current_fixture_stores_still_opens() {
     let dir = fixture_of(&format!("corra-v{SCHEMA_VERSION}.db"));
     let hub = migrate(dir.path()).await;
@@ -730,12 +756,18 @@ async fn everything_the_current_fixture_stores_still_opens() {
     let servers = hub.servers().await;
     assert_eq!(servers[0].name, "Studio");
     assert_eq!(servers[0].facts.as_ref().unwrap().cpus, 4);
-    assert_eq!(servers[0].rented.as_ref().unwrap().monthly, 48.0);
+    assert_eq!(servers[0].rented.as_ref().unwrap().hourly, 0.0714);
+    assert_eq!(servers[0].by_agent.as_ref().unwrap().ends_at, 1764100000000);
+    assert!(servers[1].leaving);
+    let rentals = hub.rentals().await.unwrap();
+    assert_eq!((rentals.len(), rentals[0].wanted.needs.cpus), (1, 4));
 
     let settings = hub.settings();
     assert_eq!(settings.idle_minutes, 20);
     assert_eq!(settings.max_temporary_machines_per_project, 4);
     assert_eq!(settings.max_temporary_machines_total, 9);
+    assert_eq!(settings.max_rented_servers, 3);
+    assert_eq!(settings.max_rental_cost, 80);
 
     let p = hub.db().project_by_name("fixture-disk").await.unwrap();
     let p = p.unwrap();

@@ -160,7 +160,10 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     let t1 = hub
         .create_thread(
             corra_hub::hub::NewThread {
-                fresh: Some(corra_hub::hub::Fresh { max_hours: Some(2) }),
+                fresh: Some(corra_hub::hub::Fresh {
+                    max_hours: Some(2),
+                    server: None,
+                }),
                 ..corra_hub::hub::NewThread::new(p.id, AgentKind::Claude)
             },
             vec![InputPart::Text { text: "one".into() }],
@@ -183,7 +186,10 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     let t2 = hub
         .create_thread(
             corra_hub::hub::NewThread {
-                fresh: Some(corra_hub::hub::Fresh { max_hours: Some(4) }),
+                fresh: Some(corra_hub::hub::Fresh {
+                    max_hours: Some(4),
+                    server: None,
+                }),
                 ..corra_hub::hub::NewThread::new(p.id, AgentKind::Claude)
             },
             vec![InputPart::Text { text: "two".into() }],
@@ -193,7 +199,10 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     let t3 = hub
         .create_thread(
             corra_hub::hub::NewThread {
-                fresh: Some(corra_hub::hub::Fresh { max_hours: Some(4) }),
+                fresh: Some(corra_hub::hub::Fresh {
+                    max_hours: Some(4),
+                    server: None,
+                }),
                 ..corra_hub::hub::NewThread::new(p.id, AgentKind::Claude)
             },
             vec![InputPart::Text {
@@ -210,7 +219,10 @@ async fn fresh_machine_threads_stay_isolated_enforce_caps_wake_and_retire() {
     let over_cap = hub
         .create_thread(
             corra_hub::hub::NewThread {
-                fresh: Some(corra_hub::hub::Fresh { max_hours: Some(4) }),
+                fresh: Some(corra_hub::hub::Fresh {
+                    max_hours: Some(4),
+                    server: None,
+                }),
                 ..corra_hub::hub::NewThread::new(p.id, AgentKind::Claude)
             },
             vec![InputPart::Text {
@@ -948,7 +960,10 @@ async fn a_fresh_machine_no_thread_took_is_dropped() {
     let id = new_id();
     let make = || corra_hub::hub::NewThread {
         id,
-        fresh: Some(corra_hub::hub::Fresh { max_hours: None }),
+        fresh: Some(corra_hub::hub::Fresh {
+            max_hours: None,
+            server: None,
+        }),
         ..corra_hub::hub::NewThread::new(alpha.id, AgentKind::Claude)
     };
     r.hub.add_thread(make(), &[]).await.unwrap();
@@ -1017,7 +1032,10 @@ async fn add_ephemeral(
 async fn fresh_thread(hub: Arc<Hub>, project: ProjectId) -> anyhow::Result<Thread> {
     hub.create_thread(
         corra_hub::hub::NewThread {
-            fresh: Some(corra_hub::hub::Fresh { max_hours: Some(1) }),
+            fresh: Some(corra_hub::hub::Fresh {
+                max_hours: Some(1),
+                server: None,
+            }),
             ..corra_hub::hub::NewThread::new(project, AgentKind::Claude)
         },
         vec![InputPart::Text {

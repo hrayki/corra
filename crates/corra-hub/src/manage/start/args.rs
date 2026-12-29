@@ -188,9 +188,6 @@ pub fn start(input: &Value) -> Result<Start> {
         bail!("max_hours is for a fresh machine; set workspace to fresh or leave it out");
     }
     let on = text(obj, "on")?;
-    if on.is_some() && workspace == Workspace::Fresh {
-        bail!("a fresh thread gets its own machine, so leave on out");
-    }
     let wake = match text(obj, "wake")?.as_deref() {
         None if threads.len() > 1 => Wake::All,
         None | Some("each") => Wake::Each,
@@ -225,7 +222,6 @@ mod tests {
             json!({ "threads": many }),
             json!({ "threads": [{ "prompt": "x", "on": "box" }] }),
             json!({ "prompt": "x", "role": "api" }),
-            json!({ "prompt": "x", "workspace": "fresh", "on": "box" }),
             json!({ "prompt": "x", "max_hours": 3 }),
             json!({ "prompt": "x", "workspace": "fresh", "max_hours": 30 }),
         ] {

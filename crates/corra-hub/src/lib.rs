@@ -32,6 +32,7 @@ pub mod pricing;
 pub mod providers;
 pub mod reminders;
 pub mod rent;
+pub mod renting;
 pub mod schedule;
 pub mod schema;
 pub mod search;

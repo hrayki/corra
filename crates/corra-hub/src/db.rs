@@ -48,7 +48,7 @@ pub struct Db {
 fn read_settings(c: &Connection) -> Result<HubSettings> {
     let skills = skill_list(c)?;
     Ok(c.query_row(
-        "SELECT retention_days, auto_settle_days, auto_resume, compact_idle, compact_over, auto_compact_window, notify_needs, notify_done, notify_failed, agent_rules, git_name, git_email, agent_memory, ai_attribution, agent_telemetry, phone, phone_size, idle_minutes, max_temporary_machines_per_project, max_temporary_machines_total, speech_model, speech_language FROM settings WHERE id = 1",
+        "SELECT retention_days, auto_settle_days, auto_resume, compact_idle, compact_over, auto_compact_window, notify_needs, notify_done, notify_failed, agent_rules, git_name, git_email, agent_memory, ai_attribution, agent_telemetry, phone, phone_size, idle_minutes, max_temporary_machines_per_project, max_temporary_machines_total, speech_model, speech_language, max_rented_servers, max_rental_cost FROM settings WHERE id = 1",
         [],
         |r| {
             Ok(HubSettings {
@@ -81,6 +81,8 @@ fn read_settings(c: &Connection) -> Result<HubSettings> {
                 max_temporary_machines_total: r.get(19)?,
                 speech_model: SpeechModel::named(&r.get::<_, String>(20)?).unwrap_or_default(),
                 speech_language: r.get(21)?,
+                max_rented_servers: r.get(22)?,
+                max_rental_cost: r.get(23)?,
             })
         },
     )?)
@@ -377,7 +379,7 @@ impl Db {
             let mut next = settings.read().unwrap().clone();
             next.change(change).map_err(anyhow::Error::msg)?;
             tx.execute(
-                "UPDATE settings SET retention_days = ?1, auto_settle_days = ?2, auto_resume = ?3, compact_idle = ?4, compact_over = ?5, auto_compact_window = ?6, notify_needs = ?7, notify_done = ?8, notify_failed = ?9, agent_rules = ?10, git_name = ?11, git_email = ?12, agent_memory = ?13, ai_attribution = ?14, agent_telemetry = ?15, phone = ?16, phone_size = ?17, idle_minutes = ?18, max_temporary_machines_per_project = ?19, max_temporary_machines_total = ?20, speech_model = ?21, speech_language = ?22 WHERE id = 1",
+                "UPDATE settings SET retention_days = ?1, auto_settle_days = ?2, auto_resume = ?3, compact_idle = ?4, compact_over = ?5, auto_compact_window = ?6, notify_needs = ?7, notify_done = ?8, notify_failed = ?9, agent_rules = ?10, git_name = ?11, git_email = ?12, agent_memory = ?13, ai_attribution = ?14, agent_telemetry = ?15, phone = ?16, phone_size = ?17, idle_minutes = ?18, max_temporary_machines_per_project = ?19, max_temporary_machines_total = ?20, speech_model = ?21, speech_language = ?22, max_rented_servers = ?23, max_rental_cost = ?24 WHERE id = 1",
                 params![
                     next.retention_days,
                     next.auto_settle_days,
@@ -400,7 +402,9 @@ impl Db {
                     next.max_temporary_machines_per_project,
                     next.max_temporary_machines_total,
                     next.speech_model.as_str(),
-                    next.speech_language
+                    next.speech_language,
+                    next.max_rented_servers,
+                    next.max_rental_cost
                 ],
             )?;
             anyhow::Ok(next)

@@ -20,8 +20,9 @@ import { href } from '../../lib/route'
 import { replaceRoute, route } from '../../lib/nav'
 import { useAction } from '../../lib/action'
 import type { HubSettings } from '../../proto/HubSettings'
+import { HOSTS } from '../../lib/hosts'
 import { Servers } from './Servers'
-import { LinkBtn, code, counted, listed, panelText, wholeNumber, withCurrent } from './shared'
+import { LinkBtn, code, counted, hasSecret, listed, panelText, wholeNumber, withCurrent } from './shared'
 
 type Entry =
   | { kind: 'project'; key: string; name: string; project: Project; machine?: Machine }
@@ -360,6 +361,41 @@ function Running(props: { settings: HubSettings }) {
             'total',
           )}
         </Setting>
+        <Show when={HOSTS.some((h) => hasSecret(h.key))}>
+          <Setting
+            name="Servers agents rent"
+            about="An agent can rent a server by the hour for long, heavy work, without asking. Each is deleted when its time is up, or an hour after its last thread is settled. At Hetzner the limit is in euros."
+          >
+            <Pick<number>
+              label="Servers agents rent at once"
+              shown={props.settings.max_rented_servers ? `${props.settings.max_rented_servers} at once` : 'Off'}
+              choices={[
+                { label: 'Off', value: 0 },
+                ...withCurrent([1, 2, 3, 5], props.settings.max_rented_servers).map((n) => ({ label: `${n} at once`, value: n })),
+              ]}
+              save={(n) => updateSettings({ max_rented_servers: n })}
+              onError={setError}
+            />
+            <Show when={props.settings.max_rented_servers}>
+              <Pick<number>
+                label="The most one server may cost"
+                shown={`up to $${props.settings.max_rental_cost} each`}
+                choices={withCurrent([10, 25, 50, 100, 200], props.settings.max_rental_cost).map((n) => ({
+                  label: `up to $${n} each`,
+                  value: n,
+                }))}
+                other={{
+                  unit: 'dollars each',
+                  start: String(props.settings.max_rental_cost),
+                  read: (raw) => wholeNumber(raw, 1, 10_000),
+                  wrong: 'A whole amount from 1 to 10,000.',
+                }}
+                save={(n) => updateSettings({ max_rental_cost: n })}
+                onError={setError}
+              />
+            </Show>
+          </Setting>
+        </Show>
       </Card>
       <Problem text={error()} />
     </section>

@@ -8,6 +8,7 @@ use corra_proto::settings;
 use corra_proto::*;
 use serde_json::{Value, json};
 
+use crate::hub::rentals::Stage;
 use crate::hub::{Approved, Cwd, Fresh, HubRef, Landing, NewThread};
 use args::{Wake, Workspace};
 
@@ -35,6 +36,16 @@ async fn named(hub: &HubRef, name: &str) -> Result<MachineId> {
         );
     }
     Ok(m.id)
+}
+
+async fn rented(hub: &HubRef, from: &Project, name: &str) -> Result<ServerId> {
+    let (rental, server) = crate::renting::find(hub, from, name).await.map_err(|e| {
+        anyhow!("{e:#}. A fresh thread gets its own machine, so leave on out for one in the cloud")
+    })?;
+    if rental.stage == Stage::Ordered || !server.connected {
+        bail!("{} isn't ready yet; you're woken when it is", server.name);
+    }
+    Ok(server.id)
 }
 
 async fn settings_for(
@@ -72,6 +83,7 @@ async fn settings_for(
 struct Placed {
     project: Project,
     on: Option<MachineId>,
+    server: Option<ServerId>,
     shares_folder: bool,
     approved: Option<Approved>,
     access: Option<String>,
@@ -82,7 +94,13 @@ async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start)
         Some(name) => super::find_project(hub, name).await?,
         None => from.clone(),
     };
+    let fresh = req.workspace == Workspace::Fresh;
+    let server = match &req.on {
+        Some(name) if fresh => Some(rented(hub, from, name).await?),
+        _ => None,
+    };
     let on = match &req.on {
+        Some(_) if fresh => None,
         Some(name) => Some(named(hub, name).await?),
         None if p.id == caller.project => caller.machine,
         None => None,
@@ -112,6 +130,7 @@ async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start)
         shares_folder: target == caller.machine && p.id == caller.project,
         project: p,
         on,
+        server,
         access: approved.access.clone(),
         approved: (!from.trusted).then_some(approved),
     })
@@ -146,6 +165,7 @@ struct StartBatch<'a> {
     project: &'a Project,
     req: &'a args::Start,
     on: Option<MachineId>,
+    server: Option<ServerId>,
     shares_folder: bool,
     locked: bool,
     access: Option<&'a str>,
@@ -161,6 +181,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         project: p,
         req: &req,
         on: placed.on,
+        server: placed.server,
         shares_folder: placed.shares_folder,
         locked,
         access: placed.access.as_deref(),
@@ -173,9 +194,11 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     let (out, ready) = if locked {
         hub.providers()
             .with_temporary_lock(|| async {
-                hub.providers()
-                    .ensure_temporary_room(hub, p, req.threads.len())
-                    .await?;
+                if placed.server.is_none() {
+                    hub.providers()
+                        .ensure_temporary_room(hub, p, req.threads.len())
+                        .await?;
+                }
                 start_many(hub, caller, &batch).await
             })
             .await?
@@ -278,6 +301,7 @@ async fn start_one(
         Workspace::Fresh => {
             n.fresh = Some(Fresh {
                 max_hours: batch.req.max_hours,
+                server: batch.server,
             })
         }
         Workspace::Folder => {

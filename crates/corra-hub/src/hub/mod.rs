@@ -11,6 +11,7 @@ mod moving;
 mod news;
 pub(crate) mod notes;
 mod projects;
+pub mod rentals;
 mod requests;
 mod runner;
 mod search;
