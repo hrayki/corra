@@ -143,7 +143,17 @@ export function takeRestored(thread: string): DraftRestore | null {
   return cur
 }
 
-export async function stopThread(thread: string) {
+const stopping = new Map<string, Promise<void>>()
+
+export function stopThread(thread: string): Promise<void> {
+  const already = stopping.get(thread)
+  if (already) return already
+  const stop = interrupt(thread).finally(() => stopping.delete(thread))
+  stopping.set(thread, stop)
+  return stop
+}
+
+async function interrupt(thread: string) {
   stopped.set(thread, { after: eventsOf(thread).at(-1)?.seq ?? 0, ended: false })
   const stop = crypto.randomUUID()
   const { unsent } = await call({ op: 'interrupt', thread, turn: model.turnToStop(state, thread), stop })

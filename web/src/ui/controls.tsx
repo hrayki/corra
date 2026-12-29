@@ -15,20 +15,27 @@ type BtnProps = {
   disabled?: boolean
   title?: string
   class?: string
-  onClick?: (e: MouseEvent) => void
+  onClick?: (e: MouseEvent) => unknown
   children: JSX.Element
 }
 
 export function Btn(props: BtnProps) {
   const kind = () => props.kind ?? 'plain'
+  const [waiting, setWaiting] = createSignal(false)
+  const press = (e: MouseEvent) => {
+    const doing = props.onClick?.(e)
+    if (!(doing instanceof Promise)) return
+    setWaiting(true)
+    void doing.finally(() => setWaiting(false))
+  }
   return (
     <button
       data-ui="button"
       type={props.type ?? 'button'}
       title={props.title}
-      disabled={props.disabled}
+      disabled={props.disabled || waiting()}
       data-free={props.free ? '' : undefined}
-      onClick={props.onClick}
+      onClick={press}
       class={`relative tap inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap transition-colors duration-100 disabled:opacity-40 ${
         props.small ? 'h-7 px-2.5 text-[12.5px]' : 'h-8 px-3 text-[13px]'
       } ${props.class ?? ''}`}

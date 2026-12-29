@@ -44,7 +44,7 @@ export function ProjectPage(props: { id: string }) {
     (a) => call({ op: 'project_setup_log', project: a.project }),
     { again: () => [p()?.trusted, p()?.env.join(',')] },
   )
-  const { run, busy, error } = useAction()
+  const { run, runEach, busy, error } = useAction()
   const iconAction = useAction()
   let iconInput: HTMLInputElement | undefined
 
@@ -52,7 +52,7 @@ export function ProjectPage(props: { id: string }) {
     await call({ op: 'update_project', project: props.id, ...fields })
     void runtime.ask()
   }
-  const update = (fields: Fields) => run(() => send(fields))
+  const update = (fields: Fields) => runEach(() => send(fields))
   const keepProject = (project: Project) => setState(produce((s) => putProject(s, project)))
   const changeIcon = async (file: File) => {
     let png: string

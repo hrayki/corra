@@ -535,6 +535,30 @@ test('a Stop names its turn, goes again when its answer was lost, and says when 
   await page.close()
 })
 
+test('Stop pressed twice stops once and gives the waiting words back once', async () => {
+  const page = await browser.newPage()
+  let interrupts = 0
+  await page.routeWebSocket('**/app*', (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw)) as { id: number; op: string }
+      if (msg.op === 'interrupt') interrupts++
+      const unsent = [{ id: 'q1', at: 1, input: [{ type: 'text', text: 'later' }] }]
+      ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: msg.op === 'interrupt' ? { unsent } : { last_seq: 0 } }))
+    })
+  })
+  await page.goto(`${base}tests/feed/index.html`)
+  const parts = await page.evaluate(async (base) => {
+    const api = window.feedApi
+    await api.connect(`${base.replace('http', 'ws')}app`)
+    api.openThread('t1')
+    await Promise.all([api.stopThread('t1'), api.stopThread('t1')])
+    return api.takeRestored('t1')?.parts
+  }, base)
+  assert.deepEqual(parts, [[{ type: 'text', text: 'later' }]])
+  assert.equal(interrupts, 1)
+  await page.close()
+})
+
 test('a message taken back while its answer was lost with the connection returns to the composer', async () => {
   const page = await browser.newPage()
   let sends = 0

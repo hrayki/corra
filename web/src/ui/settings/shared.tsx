@@ -101,7 +101,7 @@ export function KeyRow(props: { name: string; label: string; hint?: JSX.Element;
   const [open, setOpen] = createSignal(untrack(() => !!props.adding && !hasSecret(props.name)))
   const [value, setValue] = createSignal('')
   const flash = useFlash()
-  const { run, error, fail: setError } = useAction()
+  const { run, busy, error, fail: setError } = useAction()
   const saved = () => hasSecret(props.name)
   const toggle = () => {
     setOpen(!open())
@@ -159,7 +159,7 @@ export function KeyRow(props: { name: string; label: string; hint?: JSX.Element;
             onInput={(e) => setValue(e.currentTarget.value)}
             onKeyDown={(e) => e.key === 'Enter' && value() && void save()}
           />
-          <Btn kind="primary" class="max-md:h-10" disabled={!value()} onClick={() => void save()}>
+          <Btn kind="primary" class="max-md:h-10" disabled={!value() || busy()} onClick={() => void save()}>
             Save
           </Btn>
           <Show when={saved()}>

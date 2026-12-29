@@ -158,9 +158,7 @@ export function RunningTasks(props: { thread: string; cwd?: string }) {
                 <Btn
                   small
                   kind="ghost"
-                  onClick={() =>
-                    void call({ op: 'stop_agent', thread: props.thread, tool: r.work.id }).catch((e) => pushToast(errorText(e)))
-                  }
+                  onClick={() => call({ op: 'stop_agent', thread: props.thread, tool: r.work.id }).catch((e) => pushToast(errorText(e)))}
                 >
                   Stop
                 </Btn>
