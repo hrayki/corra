@@ -68,7 +68,7 @@ async function middle(target: Locator) {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
 }
 
-const sent = (page: Page) => page.evaluate(() => (window as unknown as { calls: { response: unknown }[] }).calls.map((c) => c.response))
+const sent = (page: Page) => page.evaluate(() => window.heard.map((c) => c.response))
 
 async function tap(page: Page, name: string) {
   const { x, y } = await middle(button(page, name))
@@ -253,7 +253,7 @@ test('a flood of statuses leaves End now and a waiting card where they are', () 
       const told = await page.evaluate(() => window.told)
       await page.waitForFunction((before) => window.told > before + 5, told)
       await page.mouse.up()
-      const calls = await page.evaluate(() => (window as unknown as { calls: { op: string; request: string }[] }).calls)
+      const calls = await page.evaluate(() => window.heard)
       assert.deepEqual(calls, [{ op: 'end_access', thread: 't1', request: 'hub-9' }])
     },
     { access: true },

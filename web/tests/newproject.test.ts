@@ -59,7 +59,7 @@ test('a new project goes on an online computer, else an offline one, and never o
       await page.goto(`${base}tests/newproject/index.html?machines=${machines}`)
       await page.getByLabel('Name').fill('site')
       await create.click()
-      const made = await page.waitForFunction(() => window.newProjectCalls.find((c) => c.op === 'create_project'))
+      const made = await page.waitForFunction(() => window.heard.find((c) => c.op === 'create_project'))
       assert.equal((await made.jsonValue())?.machine, machine)
     }
     await page.goto(`${base}tests/newproject/index.html?machines=phone`)
@@ -87,8 +87,8 @@ test('switching provider or kind refits the new project size to a whole shape it
     assert.match((await size.innerText()).trim(), /4 CPUs, 32 GB/)
     await page.getByLabel('Name').fill('sizes')
     await page.getByRole('button', { name: 'Create project' }).click()
-    await page.waitForFunction(() => window.newProjectCalls.some((c) => c.op === 'create_project'))
-    const made = await page.evaluate(() => window.newProjectCalls.find((c) => c.op === 'create_project'))
+    await page.waitForFunction(() => window.heard.some((c) => c.op === 'create_project'))
+    const made = await page.evaluate(() => window.heard.find((c) => c.op === 'create_project'))
     assert.equal(made?.provider, 'agent37')
     assert.equal(made?.kind, 'container')
     assert.equal(made?.size, '4x32')
@@ -116,8 +116,8 @@ test('rules, a setup script and env vars added to a new project are created with
     await choose(page, 'Attach an env var', 'Radar RADAR_TOKEN')
     await choose(page, 'Push to main', 'Without asking Agents push to the default branch and tags, and merge, without asking.')
     await page.getByRole('button', { name: 'Create project' }).click()
-    await page.waitForFunction(() => window.newProjectCalls.some((c) => c.op === 'create_project'))
-    const made = await page.evaluate(() => window.newProjectCalls.find((c) => c.op === 'create_project'))
+    await page.waitForFunction(() => window.heard.some((c) => c.op === 'create_project'))
+    const made = await page.evaluate(() => window.heard.find((c) => c.op === 'create_project'))
     assert.equal(made?.rules, '# Keep it small')
     assert.equal(made?.script, 'make')
     assert.deepEqual(made?.env, ['e1'])
@@ -130,7 +130,7 @@ test('rules, a setup script and env vars added to a new project are created with
 test('moving a project off its cloud machine waits for a yes', async () => {
   const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
   const page = await context.newPage()
-  const updates = () => page.evaluate(() => window.newProjectCalls.filter((c) => c.op === 'update_project'))
+  const updates = () => page.evaluate(() => window.heard.filter((c) => c.op === 'update_project'))
   try {
     await page.goto(`${base}tests/newproject/index.html?projects&project=p3&open`)
     await page.getByRole('button', { name: /^Modal/ }).click()
@@ -138,7 +138,7 @@ test('moving a project off its cloud machine waits for a yes', async () => {
     const asked = page.getByRole('group', { name: 'Move to Agent37' })
     assert.deepEqual(await updates(), [])
     await asked.getByRole('button', { name: 'Move to Agent37' }).click()
-    await page.waitForFunction(() => window.newProjectCalls.some((c) => c.op === 'update_project'))
+    await page.waitForFunction(() => window.heard.some((c) => c.op === 'update_project'))
     assert.equal((await updates())[0].provider, 'agent37')
 
     await page.goto(`${base}tests/newproject/index.html?projects&project=p3&chosen`)

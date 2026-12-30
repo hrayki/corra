@@ -5,6 +5,7 @@ import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Page, Route } from 'playwright'
+import type { Dictated } from '../src/proto/Dictated.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -56,14 +57,9 @@ test('a message still uploading is sent after you switch to another thread, and 
     const upload = await reached
     await page.getByRole('button', { name: 'Open b' }).click()
     await upload.fulfill({ json: { name: 'notes.txt', path: '/tmp/up/notes.txt', size: 5 } })
-    const sent = await page.waitForFunction(
-      () =>
-        (window as unknown as { calls: { op: string; thread: string; input: unknown }[] }).calls.find(
-          (c) => c.op === 'send' && c.thread === 'a',
-        )?.input,
-      undefined,
-      { timeout: 5000 },
-    )
+    const sent = await page.waitForFunction(() => window.heard.find((c) => c.op === 'send' && c.thread === 'a')?.input, undefined, {
+      timeout: 5000,
+    })
     assert.deepEqual(await sent.jsonValue(), [
       { type: 'file', name: 'notes.txt', path: '/tmp/up/notes.txt', size: 5 },
       { type: 'text', text: 'the train plan' },
@@ -75,8 +71,6 @@ test('a message still uploading is sent after you switch to another thread, and 
     await context.close()
   }
 })
-
-type Recorded = { calls: { op: string; thread: string; input: unknown; queue?: boolean }[]; replies: Record<string, unknown> }
 
 test('Stop stays in reach while a running thread has text or only an image in its box', async () => {
   const context = await browser.newContext()
@@ -93,7 +87,7 @@ test('Stop stays in reach while a running thread has text or only an image in it
     await page.getByLabel('Attach files').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from('png') })
     assert.equal(await stop.count(), 1, 'an image-only draft hid Stop')
     await stop.click()
-    await page.waitForFunction(() => (window as unknown as Recorded).calls.some((c) => c.op === 'interrupt' && c.thread === 'c'))
+    await page.waitForFunction(() => window.heard.some((c) => c.op === 'interrupt' && c.thread === 'c'))
   } finally {
     await context.close()
   }
@@ -134,7 +128,7 @@ test('a message whose upload a reload cuts off is back in its box, and one that 
 
     held = (r) => void r.fulfill({ json: { name: 'notes.txt', path: '/tmp/up/notes.txt', size: 5 } })
     await submit('this one goes')
-    await page.waitForFunction(() => (window as unknown as Recorded).calls.some((c) => c.op === 'send'))
+    await page.waitForFunction(() => window.heard.some((c) => c.op === 'send'))
     await page.waitForFunction(() => !Object.keys(localStorage).some((k) => k.includes('sending')))
     await page.reload()
     await box.waitFor()
@@ -159,11 +153,9 @@ test('what you type while a message uploads is neither sent with it nor erased',
     const upload = await reached
     await box.fill('a follow-up for later')
     await upload.fulfill({ json: { name: 'notes.txt', path: '/tmp/up/notes.txt', size: 5 } })
-    const sent = await page.waitForFunction(
-      () => (window as unknown as Recorded).calls.find((c) => c.op === 'send' && c.thread === 'a')?.input,
-      undefined,
-      { timeout: 5000 },
-    )
+    const sent = await page.waitForFunction(() => window.heard.find((c) => c.op === 'send' && c.thread === 'a')?.input, undefined, {
+      timeout: 5000,
+    })
     assert.deepEqual(await sent.jsonValue(), [
       { type: 'file', name: 'notes.txt', path: '/tmp/up/notes.txt', size: 5 },
       { type: 'text', text: 'the original' },
@@ -180,7 +172,7 @@ test('Stop gives back a queued message with its attachment beside the draft', as
   try {
     await page.goto(`${base}tests/composer/index.html`)
     await page.evaluate(() => {
-      ;(window as unknown as Recorded).replies.interrupt = {
+      window.replies.interrupt = {
         unsent: [
           {
             id: 'q1',
@@ -210,10 +202,10 @@ test('a Stop answered after you open another thread gives its messages back to t
   try {
     await page.goto(`${base}tests/composer/index.html`)
     await page.evaluate(() => {
-      const w = window as unknown as Recorded & { answer?: () => void }
+      const w = window as Window & { stopped?: () => void }
       w.replies.interrupt = () =>
         new Promise((resolve) => {
-          w.answer = () =>
+          w.stopped = () =>
             resolve({
               unsent: [
                 {
@@ -229,7 +221,7 @@ test('a Stop answered after you open another thread gives its messages back to t
     await page.getByRole('button', { name: 'Stop', exact: true }).click()
     await page.getByRole('button', { name: 'Open a' }).click()
     await page.locator('[data-composer]').fill('notes for a')
-    await page.evaluate(() => (window as unknown as { answer: () => void }).answer())
+    await page.evaluate(() => (window as Window & { stopped?: () => void }).stopped!())
     await page.getByRole('button', { name: 'Open c' }).click()
     await page.getByLabel('Remove shot.png').waitFor({ timeout: 5000 })
     await page.getByRole('button', { name: 'Open a' }).click()
@@ -350,7 +342,7 @@ test('a failed send gives its file back once, ready to send again', async () => 
     await page.route('**/upload/a?**', (r) => held(r))
     await page.goto(`${base}tests/composer/index.html`)
     await page.evaluate(() => {
-      ;(window as unknown as Recorded).replies.send = () => Promise.reject(new Error('hub away'))
+      window.replies.send = () => Promise.reject(new Error('hub away'))
     })
     await page.locator('[data-composer]').fill('try this')
     await page.getByLabel('Attach files').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('stops') })
@@ -359,13 +351,9 @@ test('a failed send gives its file back once, ready to send again', async () => 
     await page.getByText('hub away').waitFor({ timeout: 5000 })
     assert.equal(await page.getByLabel('Remove notes.txt').count(), 1, 'the file came back twice')
     assert.equal(await page.locator('[data-composer]').inputValue(), 'try this')
-    await page.evaluate(() => delete (window as unknown as Recorded).replies.send)
+    await page.evaluate(() => delete window.replies.send)
     await page.getByRole('button', { name: 'Send' }).click()
-    const sent = await page.waitForFunction(
-      () => (window as unknown as Recorded).calls.filter((c) => c.op === 'send').at(-1)?.input,
-      undefined,
-      { timeout: 5000 },
-    )
+    const sent = await page.waitForFunction(() => window.heard.filter((c) => c.op === 'send').at(-1)?.input, undefined, { timeout: 5000 })
     assert.deepEqual(await sent.jsonValue(), [
       { type: 'file', name: 'notes.txt', path: '/tmp/up/notes.txt', size: 5 },
       { type: 'text', text: 'try this' },
@@ -391,32 +379,26 @@ test('Stop while a queued message uploads keeps it in the box and never sends it
     await page.getByRole('button', { name: 'Stop', exact: true }).click()
     await page.getByLabel('Remove shot.png').waitFor({ timeout: 5000 })
     await upload.fulfill({ json: { name: 'shot.png', path: '/tmp/up/shot.png', size: 3, media_type: 'image/png' } }).catch(() => {})
-    await page.waitForFunction(() => (window as unknown as Recorded).calls.some((c) => c.op === 'interrupt'))
+    await page.waitForFunction(() => window.heard.some((c) => c.op === 'interrupt'))
     assert.equal(await page.locator('[data-composer]').inputValue(), 'after this turn')
-    assert.equal(
-      await page.evaluate(() => (window as unknown as Recorded).calls.filter((c) => c.op === 'send').length),
-      0,
-      'the message went out after Stop',
-    )
+    assert.equal(await page.evaluate(() => window.heard.filter((c) => c.op === 'send').length), 0, 'the message went out after Stop')
   } finally {
     await context.close()
   }
 })
 
-type Dictating = Recorded & { dictated: (d: object) => void; connect: () => void }
 type Piece = { op: string; dictation: string; thread: string; from: number; pcm: string; last?: boolean }
 
-const pieces = (page: Page) =>
-  page.evaluate(() => (window as unknown as Dictating).calls.filter((c) => c.op === 'dictate') as unknown as Piece[])
+const pieces = (page: Page) => page.evaluate(() => window.heard.filter((c) => c.op === 'dictate') as unknown as Piece[])
 
-const push = (page: Page, d: object) => page.evaluate((d) => (window as unknown as Dictating).dictated(d), d)
+const push = (page: Page, d: Dictated) => page.evaluate((d) => window.dictated(d), d)
 
 async function dictate(page: Page, load = true) {
   if (load) await page.goto(`${base}tests/composer/index.html`)
   await page.waitForFunction(() => 'connect' in window)
-  await page.evaluate(() => (window as unknown as Dictating).connect())
+  await page.evaluate(() => window.connect())
   await page.getByRole('button', { name: 'Dictate' }).click({ timeout: 5000 })
-  await page.waitForFunction(() => (window as unknown as Dictating).calls.filter((c) => c.op === 'dictate').length >= 6)
+  await page.waitForFunction(() => window.heard.filter((c) => c.op === 'dictate').length >= 6)
   const { dictation } = (await pieces(page))[0]
   return { t: 'dictated', dictation, start: 0, settled: '', settled_to: 0, rest: '' }
 }
@@ -441,11 +423,11 @@ test('Enter while dictating sends the message once the last words are written, m
     await push(page, { ...said, settled: 'Open the', settled_to: 3200, rest: ' door' })
     assert.equal(await page.locator('[data-composer]').inputValue(), 'Open the door')
     await page.keyboard.press('Enter')
-    await page.waitForFunction(() => (window as unknown as { calls: Piece[] }).calls.some((c) => c.op === 'dictate' && c.last))
-    const sends = () => page.evaluate(() => (window as unknown as Dictating).calls.filter((c) => c.op === 'send').map((c) => c.input))
+    await page.waitForFunction(() => window.heard.some((c) => c.op === 'dictate' && c.last))
+    const sends = () => page.evaluate(() => window.heard.filter((c) => c.op === 'send').map((c) => c.input))
     assert.deepEqual(await sends(), [])
     await push(page, { ...said, settled: 'Open the door slowly.', settled_to: at, done: true })
-    await page.waitForFunction(() => (window as unknown as Dictating).calls.some((c) => c.op === 'send'))
+    await page.waitForFunction(() => window.heard.some((c) => c.op === 'send'))
     assert.deepEqual(await sends(), [[{ type: 'dictated' }, { type: 'text', text: 'Open the door slowly.' }]])
   } finally {
     await context.close()
@@ -458,7 +440,7 @@ test('leaving a thread while dictating keeps its last words in its own box', asy
   try {
     const said = await dictate(page)
     await page.getByRole('button', { name: 'Open b' }).click()
-    await page.waitForFunction(() => (window as unknown as { calls: Piece[] }).calls.some((c) => c.op === 'dictate' && c.last))
+    await page.waitForFunction(() => window.heard.some((c) => c.op === 'dictate' && c.last))
     await push(page, { ...said, settled: 'Water the plants.', settled_to: 1, done: true })
     assert.equal(await page.locator('[data-composer]').inputValue(), '')
     await page.getByRole('button', { name: 'Open a' }).click()
@@ -476,7 +458,7 @@ test('a message that comes back while you dictate the next one is kept, with wha
     await page.goto(`${base}tests/composer/index.html`)
     await page.waitForFunction(() => 'connect' in window)
     await page.evaluate(() => {
-      const w = window as unknown as { replies: Record<string, unknown>; refuse: () => void }
+      const w = window as Window & { refuse?: () => void }
       w.replies.send = () => new Promise((_, reject) => (w.refuse = () => reject(new Error('no room'))))
     })
     const draft = page.locator('[data-composer]')
@@ -485,7 +467,7 @@ test('a message that comes back while you dictate the next one is kept, with wha
     await page.waitForFunction(() => 'refuse' in window)
     const said = await dictate(page, false)
     await push(page, { ...said, rest: 'Then the' })
-    await page.evaluate(() => (window as unknown as { refuse: () => void }).refuse())
+    await page.evaluate(() => (window as Window & { refuse?: () => void }).refuse!())
     await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-composer]')!.value.includes('first'))
     await push(page, { ...said, settled: 'Then the second.', settled_to: 1, done: true })
     assert.equal(await draft.inputValue(), 'The first message\n\nThen the second.')
@@ -506,7 +488,7 @@ test('leaving a thread before dictation has loaded never opens the microphone', 
     })
     await page.goto(`${base}tests/composer/index.html`)
     await page.waitForFunction(() => 'connect' in window)
-    await page.evaluate(() => (window as unknown as Dictating).connect())
+    await page.evaluate(() => window.connect())
     await page.getByRole('button', { name: 'Dictate' }).click()
     await page.getByRole('button', { name: 'Open b' }).click()
     load()
@@ -514,7 +496,7 @@ test('leaving a thread before dictation has loaded never opens the microphone', 
       await import('/src/lib/dictation.ts' as string)
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
     })
-    const ops = await page.evaluate(() => (window as unknown as Dictating).calls.map((c) => c.op))
+    const ops = await page.evaluate(() => window.heard.map((c) => c.op))
     assert.ok(!ops.includes('prepare_dictation'), ops.join(', '))
   } finally {
     load()

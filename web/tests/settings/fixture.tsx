@@ -3,27 +3,16 @@ import '../../src/index.css'
 import { lazy } from 'solid-js'
 import { render } from 'solid-js/web'
 import { LazyPane } from '../../src/ui/controls'
-import { setState } from '../../src/lib/state'
+import { blankHarness } from '../../src/lib/harness'
+import { setState, state } from '../../src/lib/state'
 import type { Machine } from '../../src/proto/Machine'
 import type { Project } from '../../src/proto/Project'
-import type { ProviderInfo } from '../../src/proto/ProviderInfo'
 import type { Thread } from '../../src/proto/Thread'
-import { initialSettings } from './transport'
+import { initialSettings, providers } from './transport'
 
 const Settings = lazy(() => import('../../src/ui/Settings').then((m) => ({ default: m.Settings })))
 
 const params = new URLSearchParams(location.search)
-
-const provider = (p: Pick<ProviderInfo, 'name' | 'label' | 'creates_machines'>): ProviderInfo => ({
-  ...p,
-  about: '',
-  credentials: [],
-  kinds: [],
-  connected: true,
-  billed: '',
-  changes: '',
-  kinds_share_disk: false,
-})
 
 const machine = (m: Partial<Machine> & Pick<Machine, 'id' | 'name' | 'provider' | 'status'>): Machine => ({
   size: '4x8',
@@ -64,12 +53,6 @@ const thread = (id: string, projectId: string): Thread => ({
   updated_at: 1,
   nested: false,
 })
-
-const providers = [
-  provider({ name: 'modal', label: 'Modal', creates_machines: true }),
-  provider({ name: 'agent37', label: 'Agent37', creates_machines: true }),
-  provider({ name: 'existing', label: 'Paired machine', creates_machines: false }),
-]
 
 const projects = [
   project({ id: 'p-alpha', name: 'alpha', provider: 'modal' }),
@@ -151,7 +134,12 @@ const machines = [
 
 declare global {
   interface Window {
-    settingsFixture: { setConn: (open: boolean) => void; setRules: (rules: string) => void }
+    settingsFixture: {
+      setConn: (open: boolean) => void
+      setRules: (rules: string) => void
+      connected: (provider: string) => boolean
+      machine: (id: string) => Machine
+    }
   }
 }
 
@@ -164,6 +152,12 @@ setState({
   offline,
   conn: offline ? 'closed' : 'open',
   settings: initialSettings(),
+  harnesses: [
+    { ...blankHarness('claude'), name: 'Claude Code' },
+    { ...blankHarness('codex'), name: 'Codex' },
+    { ...blankHarness('opencode'), name: 'OpenCode' },
+    { ...blankHarness('antigravity'), name: 'Antigravity' },
+  ],
   phone: { enabled: false, user: false, provider: 'agent37', sizes: ['4x8', '4x16'] },
   local: {
     connected: offline,
@@ -174,7 +168,7 @@ setState({
     project: null,
     recentFolders: [],
   },
-  providers,
+  providers: providers(),
   projects: Object.fromEntries(projects.map((p) => [p.id, p])),
   machines: Object.fromEntries(machines.map((m) => [m.id, m])),
   threads: { 't-alpha': thread('t-alpha', 'p-alpha'), 't-trashed': { ...thread('t-trashed', 'p-alpha'), hidden_at: 1 } },
@@ -187,13 +181,17 @@ window.settingsFixture = {
   setRules(rules) {
     setState('settings', 'agents', 'rules', rules)
   },
+  machine: (id) => state.machines[id]!,
+  connected: (provider) => !!state.providers.find((p) => p.name === provider)?.connected,
 }
 
 render(
   () => (
-    <LazyPane what="Settings">
-      <Settings />
-    </LazyPane>
+    <main class="flex h-screen flex-col">
+      <LazyPane what="Settings">
+        <Settings />
+      </LazyPane>
+    </main>
   ),
   document.getElementById('root')!,
 )

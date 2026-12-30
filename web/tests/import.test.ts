@@ -48,7 +48,7 @@ async function withPage(run: (page: Page, calls: () => Promise<{ op: string }[]>
   try {
     await page.goto(`${base}tests/import/index.html`)
     await page.getByText('Bring in threads').waitFor()
-    await run(page, () => page.evaluate(() => (window as unknown as { calls: { op: string }[] }).calls))
+    await run(page, () => page.evaluate(() => window.heard))
   } finally {
     await context.close()
   }

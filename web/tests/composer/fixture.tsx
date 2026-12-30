@@ -42,6 +42,8 @@ declare global {
     draftsSaved: typeof draftsSaved
     pictureSaves: number[]
     draftImages: typeof draftImages
+    dictated: typeof dictated
+    connect: () => void
   }
 }
 

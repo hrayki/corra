@@ -1,30 +1,17 @@
 export * from '../../src/lib/transport'
 
+import { hear, type Call } from '../heard'
+import type { EnvSecret } from '../../src/proto/EnvSecret.ts'
 import type { HubSettings } from '../../src/proto/HubSettings.ts'
-
-export type Call = {
-  op: string
-  settings?: unknown
-  version?: string
-  machine?: string
-  anyway?: boolean
-  thread?: string
-  hidden?: boolean
-  label?: string
-  var?: string
-  value?: string
-}
+import type { ProviderInfo } from '../../src/proto/ProviderInfo.ts'
+import type { SignedIn } from '../../src/proto/SignedIn.ts'
 
 declare global {
   interface Window {
-    settingsCalls: Call[]
     appInstalls?: number
     settingsRules: { hold: boolean; release: () => void }
   }
 }
-
-const calls: Call[] = []
-window.settingsCalls = calls
 
 let current: HubSettings = {
   retention_days: 30,
@@ -78,39 +65,110 @@ function applySettings(change: Partial<HubSettings> & Record<string, unknown>): 
   return current
 }
 
-const env: { key: string; label: string; var: string }[] = []
+const env: EnvSecret[] = []
+const device = (id: string, title: string): SignedIn => ({
+  id,
+  title,
+  current: id === 'here',
+  push: false,
+  method: 'key',
+  form: 'desktop',
+  created: 1,
+  used: 1,
+  expires: Date.now() + 86_400_000,
+})
+let devices = [device('here', 'This browser'), device('tablet', 'Old tablet')]
+const secrets = new Set<string>()
 
-export function call(c: Call): Promise<unknown> {
-  calls.push(c)
-  if (c.op === 'list_env') return Promise.resolve([...env])
-  if (c.op === 'set_env') {
-    const saved = { key: `e${env.length}`, label: c.label ?? '', var: c.var ?? '' }
-    env.push(saved)
-    return Promise.resolve(saved)
-  }
-  if (c.op === 'hub_version') {
-    const update = new URLSearchParams(location.search).has('updates') ? { update: 'v0.18.0', changes: 'https://hub.test/changes' } : {}
-    return Promise.resolve({
-      ...update,
-      version: '2026.12.17-120000-abcdef0',
-      managed: true,
-      latest: '2026.12.17-120000-abcdef0',
-      checked_at: Date.now(),
-      trial: false,
-      previous_too_old: false,
-    })
-  }
-  if (c.op === 'sessions' || c.op === 'list_secrets') return Promise.resolve([])
-  if (c.op === 'set_settings') {
-    const change = (c.settings ?? {}) as Partial<HubSettings> & Record<string, unknown>
-    if ('agent_rules' in change && window.settingsRules.hold) {
-      return new Promise((resolve) => {
-        heldRules = () => resolve(applySettings(change))
-      })
-    }
-    return Promise.resolve(applySettings(change))
-  }
-  if (c.op === 'destroy_machine') return Promise.resolve({ unsaved: c.anyway ? [] : ['t-unsaved'] })
-  if (c.op === 'get_settings') return Promise.resolve(current)
-  return Promise.resolve({})
+const provider = (p: Pick<ProviderInfo, 'name' | 'label' | 'creates_machines'> & Partial<ProviderInfo>): ProviderInfo => ({
+  about: '',
+  credentials: [],
+  kinds: [],
+  connected: true,
+  billed: '',
+  changes: '',
+  kinds_share_disk: false,
+  ...p,
+})
+
+const key = (name: string, label: string, optional = false) => ({ name, label, hint: '', set: secrets.has(name), optional })
+
+export const providers = (): ProviderInfo[] => [
+  provider({ name: 'modal', label: 'Modal', creates_machines: true }),
+  provider({ name: 'agent37', label: 'Agent37', creates_machines: true }),
+  provider({ name: 'existing', label: 'Paired machine', creates_machines: false }),
+  provider({
+    name: 'daytona',
+    label: 'Daytona',
+    creates_machines: true,
+    connected: secrets.has('daytona.api_key'),
+    credentials: [key('daytona.api_key', 'Daytona API key')],
+  }),
+  provider({ name: 'server', label: 'Your servers', creates_machines: true, credentials: [key('hetzner.token', 'Hetzner token', true)] }),
+]
+
+const version = () => ({
+  ...(new URLSearchParams(location.search).has('updates') ? { update: 'v0.18.0', changes: 'https://hub.test/changes' } : {}),
+  version: '2026.12.17-120000-abcdef0',
+  managed: true,
+  latest: '2026.12.17-120000-abcdef0',
+  checked_at: Date.now(),
+  trial: false,
+  previous_too_old: false,
+})
+
+function saveEnv(c: Call) {
+  const saved = { key: String(c.key ?? `e${env.length}`), label: String(c.label), var: String(c.var) }
+  env.push(saved)
+  return saved
 }
+
+function saveSettings(change: Partial<HubSettings> & Record<string, unknown>) {
+  if (!('agent_rules' in change && window.settingsRules.hold)) return applySettings(change)
+  return new Promise((resolve) => (heldRules = () => resolve(applySettings(change))))
+}
+
+function answer(c: Call): unknown {
+  switch (c.op) {
+    case 'list_env':
+      return [...env]
+    case 'set_env':
+      return saveEnv(c)
+    case 'delete_env':
+      return void env.splice(
+        env.findIndex((e) => e.key === c.key),
+        1,
+      )
+    case 'list_secrets':
+      return [...secrets]
+    case 'set_secret':
+      return void secrets.add(String(c.name))
+    case 'delete_secret':
+      return void secrets.delete(String(c.name))
+    case 'list_providers':
+      return providers()
+    case 'hub_version':
+      return version()
+    case 'github_auth':
+    case 'github_cancel_sign_in':
+    case 'github_sign_out':
+    case 'chatgpt_auth':
+    case 'chatgpt_cancel_sign_in':
+    case 'chatgpt_sign_out':
+      return { state: 'signed_out' }
+    case 'sessions':
+      return devices
+    case 'revoke_session':
+      return void (devices = devices.filter((d) => d.id !== c.session))
+    case 'get_settings':
+      return current
+    case 'set_settings':
+      return saveSettings((c.settings ?? {}) as Partial<HubSettings> & Record<string, unknown>)
+    case 'destroy_machine':
+      return { unsaved: c.anyway ? [] : ['t-unsaved'] }
+    default:
+      return {}
+  }
+}
+
+export const call = (c: Call) => hear(c, answer)

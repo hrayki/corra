@@ -1,44 +1,25 @@
+import { hear, type Call } from '../heard'
+
 export * from '../../src/lib/transport'
 
-export type Call = {
-  op: string
-  name?: string
-  provider?: string
-  kind?: string
-  size?: string
-  machine?: string
-  rules?: string
-  script?: string
-  env?: string[]
-  allow_main?: boolean
-}
+const made = (c: Call) => ({
+  id: 'p-new',
+  name: c.name ?? '',
+  repos: [],
+  provider: c.provider ?? 'modal',
+  kind: c.kind,
+  size: c.size ?? '4x8',
+  settings: {},
+  rules: '',
+  script: '',
+  env: [],
+  allow_main: false,
+  trusted: false,
+  created_at: 1,
+})
 
-declare global {
-  interface Window {
-    newProjectCalls: Call[]
-  }
-}
-
-window.newProjectCalls = []
-
-export function call(c: Call): Promise<unknown> {
-  window.newProjectCalls.push(c)
-  if (c.op === 'list_env') return Promise.resolve([{ key: 'e1', label: 'Radar', var: 'RADAR_TOKEN' }])
-  if (c.op === 'create_project')
-    return Promise.resolve({
-      id: 'p-new',
-      name: c.name ?? '',
-      repos: [],
-      provider: c.provider ?? 'modal',
-      kind: c.kind,
-      size: c.size ?? '4x8',
-      settings: {},
-      rules: '',
-      script: '',
-      env: [],
-      allow_main: false,
-      trusted: false,
-      created_at: 1,
-    })
-  return Promise.resolve(null)
-}
+export const call = (c: Call) =>
+  hear(c, () => {
+    if (c.op === 'list_env') return [{ key: 'e1', label: 'Radar', var: 'RADAR_TOKEN' }]
+    return c.op === 'create_project' ? made(c) : null
+  })

@@ -1,5 +1,5 @@
+import { hear, type Call } from '../heard'
+
 export * from '../../src/lib/transport'
 
-export function call(c: { op: string }): Promise<unknown> {
-  return c.op === 'subscribe' ? new Promise(() => {}) : Promise.resolve(null)
-}
+export const call = (c: Call) => hear(c, () => (c.op === 'subscribe' ? new Promise(() => {}) : null))

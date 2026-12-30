@@ -53,9 +53,9 @@ test('the terminal comes back after its panel closes, and once it ended a new on
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   const page = await context.newPage()
   const opened = async (act: () => Promise<unknown>) => {
-    const before = await page.evaluate(() => window.panelCalls.filter((c) => c.op === 'term_resize').length)
+    const before = await page.evaluate(() => window.heard.filter((c) => c.op === 'term_resize').length)
     await act()
-    await page.waitForFunction((n) => window.panelCalls.filter((c) => c.op === 'term_resize').length > n, before)
+    await page.waitForFunction((n) => window.heard.filter((c) => c.op === 'term_resize').length > n, before)
   }
   try {
     await page.goto(`${base}tests/panel/index.html`)
@@ -66,7 +66,7 @@ test('the terminal comes back after its panel closes, and once it ended a new on
     await opened(() => tab('Terminal').click())
     assert.equal(await side.getByRole('button', { name: 'New terminal' }).count(), 0)
 
-    const attaches = () => page.evaluate(() => window.panelCalls.filter((c) => c.op === 'term_attach').length)
+    const attaches = () => page.evaluate(() => window.heard.filter((c) => c.op === 'term_attach').length)
     const before = await attaches()
     await page.evaluate(() => window.snapshotAgain())
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
@@ -87,13 +87,13 @@ test('the terminal comes back after its panel closes, and once it ended a new on
 test('a fresh list of themes leaves the terminal someone types in alone', async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   const page = await context.newPage()
-  const attaches = () => page.evaluate(() => window.panelCalls.filter((c) => c.op === 'term_attach').length)
+  const attaches = () => page.evaluate(() => window.heard.filter((c) => c.op === 'term_attach').length)
   let list = () => {}
   listThemes = new Promise((done) => (list = done))
   try {
     await page.goto(`${base}tests/panel/index.html`)
     await page.locator('[data-ui="side-panel"]').getByRole('tab', { name: 'Terminal' }).click()
-    await page.waitForFunction(() => window.panelCalls.some((c) => c.op === 'term_resize'))
+    await page.waitForFunction(() => window.heard.some((c) => c.op === 'term_resize'))
     assert.equal(await attaches(), 1)
     const listed = page.waitForResponse('**/themes').then((r) => r.finished())
     list()
@@ -110,8 +110,8 @@ test('a fresh list of themes leaves the terminal someone types in alone', async 
 test('a terminal that comes back never takes the keys of someone typing elsewhere', async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   const page = await context.newPage()
-  const resizes = () => page.evaluate(() => window.panelCalls.filter((c) => c.op === 'term_resize').length)
-  const sent = () => page.evaluate(() => window.panelCalls.flatMap((c) => (c.op === 'term_input' ? [c.data] : [])).join(''))
+  const resizes = () => page.evaluate(() => window.heard.filter((c) => c.op === 'term_resize').length)
+  const sent = () => page.evaluate(() => window.heard.flatMap((c) => (c.op === 'term_input' ? [c.data] : [])).join(''))
   try {
     await page.goto(`${base}tests/panel/index.html`)
     await page.locator('[data-ui="side-panel"]').getByRole('tab', { name: 'Terminal' }).click()
@@ -128,7 +128,7 @@ test('a terminal that comes back never takes the keys of someone typing elsewher
       window.machineIs('offline')
       window.machineIs('connected')
     })
-    await page.waitForFunction((n) => window.panelCalls.filter((c) => c.op === 'term_resize').length > n, before)
+    await page.waitForFunction((n) => window.heard.filter((c) => c.op === 'term_resize').length > n, before)
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
     await page.keyboard.type('rm it')
     assert.equal(await page.locator('body > textarea').inputValue(), 'rm it')
