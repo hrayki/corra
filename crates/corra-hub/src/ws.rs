@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -249,8 +249,15 @@ impl Drop for Connected {
 #[derive(Clone)]
 struct AppTx {
     ctrl: mpsc::UnboundedSender<Message>,
-    data: mpsc::UnboundedSender<Message>,
+    data: mpsc::UnboundedSender<Queued>,
+    behind: Arc<AtomicU64>,
+    most_behind: u64,
     deflate: bool,
+}
+
+struct Queued {
+    frame: Message,
+    news: u64,
 }
 
 fn deflate_bytes(raw: &[u8]) -> Option<Vec<u8>> {
@@ -283,14 +290,36 @@ async fn encode_frame(text: String, deflate: bool) -> Option<Message> {
 }
 
 impl AppTx {
+    async fn frame(&self, msg: &HubToApp) -> Option<Message> {
+        let text = serde_json::to_string(msg).ok()?;
+        encode_frame(text, self.deflate).await
+    }
+
     async fn send(&self, msg: &HubToApp) -> bool {
-        let Ok(s) = serde_json::to_string(msg) else {
+        let Some(frame) = self.frame(msg).await else {
             return true;
         };
-        let Some(frame) = encode_frame(s, self.deflate).await else {
+        self.data.send(Queued { frame, news: 0 }).is_ok()
+    }
+
+    async fn send_news(&self, msg: &HubToApp) -> bool {
+        let Some(frame) = self.frame(msg).await else {
             return true;
         };
-        self.data.send(frame).is_ok()
+        let news = match &frame {
+            Message::Binary(b) => b.len() as u64,
+            Message::Text(t) => t.len() as u64,
+            Message::Ping(_) | Message::Pong(_) | Message::Close(_) => 0,
+        };
+        let behind = self.behind.fetch_add(news, Ordering::Relaxed);
+        if behind > self.most_behind {
+            tracing::info!(
+                "an app fell {} MB behind, so it has to reconnect",
+                behind >> 20
+            );
+            return false;
+        }
+        self.data.send(Queued { frame, news }).is_ok()
     }
 
     fn send_ctrl(&self, msg: &HubToApp) {
@@ -303,7 +332,8 @@ impl AppTx {
 fn spawn_writer(
     mut sink: futures_util::stream::SplitSink<WebSocket, Message>,
     mut ctrl_rx: mpsc::UnboundedReceiver<Message>,
-    mut data_rx: mpsc::UnboundedReceiver<Message>,
+    mut data_rx: mpsc::UnboundedReceiver<Queued>,
+    behind: Arc<AtomicU64>,
     mut close_rx: tokio::sync::oneshot::Receiver<()>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -329,8 +359,9 @@ fn spawn_writer(
                     if sink.send(m).await.is_err() { break }
                 }
                 m = data_rx.recv() => {
-                    let Some(m) = m else { break };
-                    if sink.send(m).await.is_err() { break }
+                    let Some(Queued { frame, news }) = m else { break };
+                    if sink.send(frame).await.is_err() { break }
+                    behind.fetch_sub(news, Ordering::Relaxed);
                 }
                 _ = ping.tick() => {
                     if sink.send(Message::Ping(Default::default())).await.is_err() { break }
@@ -403,7 +434,7 @@ impl Forwarder {
             Outbound::Session(s, m) => (*s == self.client.session, m),
             Outbound::Thread(t, m) => (self.subs.lock().unwrap().threads.contains(t), m),
         };
-        if !wanted || self.tx.send(msg).await {
+        if !wanted || self.tx.send_news(msg).await {
             Passed::On
         } else {
             Passed::Gone
@@ -455,16 +486,19 @@ async fn app_loop(
     let _connected = Connected(hub.clone(), client.id);
     let (sink, mut stream) = socket.split();
     let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel::<Message>();
-    let (data_tx, data_rx) = mpsc::unbounded_channel::<Message>();
+    let (data_tx, data_rx) = mpsc::unbounded_channel::<Queued>();
+    let behind = Arc::new(AtomicU64::new(0));
     let tx = AppTx {
         ctrl: ctrl_tx,
         data: data_tx,
+        behind: behind.clone(),
+        most_behind: hub.host().most_behind(),
         deflate,
     };
     let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
     let sub = hub.subscribe();
     let subs: Arc<std::sync::Mutex<Watched>> = Default::default();
-    let mut writer = spawn_writer(sink, ctrl_rx, data_rx, close_rx);
+    let mut writer = spawn_writer(sink, ctrl_rx, data_rx, behind, close_rx);
     let (snapshot_sent, after_snapshot) = oneshot::channel();
     let mut forwarder = Forwarder {
         hub: hub.clone(),
@@ -883,4 +917,121 @@ async fn handle_app_call(
             v
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::Engine;
+    use serde_json::json;
+    use tokio_tungstenite::tungstenite::Message as Frame;
+
+    use super::*;
+
+    type Socket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn small_hub(dir: &std::path::Path) -> (HubRef, String) {
+        let hub = crate::hub::tests::hub_with(1 << 30, dir).await;
+        let state = AppState {
+            hub: hub.clone(),
+            auth: crate::auth::Auth::new("http://127.0.0.1:1", true),
+            data: dir.to_path_buf(),
+            themes: Arc::new(crate::themes::Shelf::new(dir)),
+        };
+        let app = axum::Router::new()
+            .route("/app", axum::routing::get(app_ws))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        (hub, format!("ws://{at}/app"))
+    }
+
+    fn noise(n: usize, mut x: u64) -> String {
+        let bytes: Vec<u8> = (0..n / 4 * 3)
+            .map(|_| {
+                x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (x >> 56) as u8
+            })
+            .collect();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    async fn connect(url: &str) -> Socket {
+        tokio_tungstenite::connect_async(url).await.unwrap().0
+    }
+
+    async fn next(ws: &mut Socket) -> Option<Value> {
+        loop {
+            let frame = tokio::time::timeout(Duration::from_secs(30), ws.next());
+            match frame.await.expect("the hub sent nothing more") {
+                Some(Ok(Frame::Text(t))) => return Some(serde_json::from_str(&t).unwrap()),
+                Some(Ok(Frame::Close(_)) | Err(_)) | None => return None,
+                Some(Ok(_)) => {}
+            }
+        }
+    }
+
+    fn tell(hub: &HubRef, text: String) {
+        hub.publish(Outbound::All(HubToApp::PhoneFrame {
+            machine: new_id(),
+            data: text,
+            config: false,
+            key: false,
+        }));
+    }
+
+    #[tokio::test]
+    async fn an_app_that_falls_too_far_behind_is_let_go_and_can_come_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, url) = small_hub(dir.path()).await;
+        let mut ws = connect(&url).await;
+        assert_eq!(next(&mut ws).await.unwrap()["t"], "snapshot");
+        for seed in 1..=4 {
+            tell(&hub, noise(5 << 20, seed));
+        }
+        let mut got = 0;
+        while let Some(m) = next(&mut ws).await {
+            got += usize::from(m["t"] == "phone_frame");
+            assert!(got < 4, "the hub kept all it had for the app");
+        }
+        let mut again = connect(&url).await;
+        assert_eq!(next(&mut again).await.unwrap()["t"], "snapshot");
+        tell(&hub, "news".into());
+        while next(&mut again).await.unwrap()["t"] != "phone_frame" {}
+    }
+
+    #[tokio::test]
+    async fn a_first_picture_over_the_limit_never_counts_against_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, url) = small_hub(dir.path()).await;
+        let rules = noise(hub.host().most_behind() as usize * 7 / 4, 7);
+        hub.change_setting(corra_proto::app::SettingChange::AgentRules(rules))
+            .await
+            .unwrap();
+        let mut said = hub.subscribe();
+        let mut ws = connect(&url).await;
+        let pick = json!({ "id": 1, "op": "set_pick", "agent": "claude", "settings": {} });
+        ws.send(Frame::Text(pick.to_string().into())).await.unwrap();
+        while !matches!(
+            *said.recv().await.unwrap(),
+            Outbound::All(HubToApp::Picks { .. })
+        ) {}
+        for seed in 1..=8 {
+            tell(&hub, noise(64 << 10, seed));
+        }
+        let mut got = 0;
+        while got < 8 {
+            let m = next(&mut ws).await.expect("the app was let go");
+            got += usize::from(m["t"] == "phone_frame");
+        }
+    }
 }

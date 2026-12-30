@@ -77,8 +77,10 @@ receive zlib-compressed binary frames for messages of 1 KiB or more (`enc=deflat
 it carries Desktop's messages), and `ping` replies go ahead of queued data frames. The hub pings every connection and
 lets go of an app or a runner it has heard nothing from for 60 seconds. A machine has one runner connection. When a
 second one comes with the same token, the hub pings the first and lets go of it if nothing comes back within 5 seconds;
-if it answers, the second is refused. An app gets its snapshot first and every change made since after it, and what it
-is told about a thread, project or machine last is always the newest saved. Opening a thread sends at most its last 4
+if it answers, the second is refused. News for an app that reads too slowly waits in the hub, up to a 128th of the box's
+memory (2 to 128 MiB, `Host::most_behind`); past that the hub lets the app go, and it connects again and catches up. The
+snapshot and the answers to the app's own calls don't count towards that. An app gets its snapshot first and every change
+made since after it, and what it is told about a thread, project or machine last is always the newest saved. Opening a thread sends at most its last 4
 turns capped at 600 events (at least one whole turn), leaves the events of folded steps out of the window and sends
 their ranges and counts in folds, stubs superseded `item_started` events (keeping id, parent, kind, tool name and
 timestamp), defers large tool inputs and outputs (including running tools over 2 KiB of input) until expanded, and

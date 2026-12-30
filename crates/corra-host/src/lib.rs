@@ -37,6 +37,10 @@ impl Host {
         ((self.budget() / UNIT) as usize).clamp(4, 256)
     }
 
+    pub fn most_behind(&self) -> u64 {
+        self.budget() / 4
+    }
+
     pub fn readers(&self) -> usize {
         (self.cores * 2 + 2).clamp(4, 16)
     }

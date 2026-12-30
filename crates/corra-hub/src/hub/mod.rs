@@ -620,6 +620,10 @@ impl Hub {
         &self.db
     }
 
+    pub(crate) fn host(&self) -> corra_host::Host {
+        self.host
+    }
+
     pub fn providers(&self) -> &Providers {
         &self.providers
     }
@@ -2095,8 +2099,28 @@ pub fn new_token(prefix: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) async fn hub_with(memory: u64, data: &std::path::Path) -> HubRef {
+        let db = Db::open(
+            &data.join("corra.db"),
+            crate::db::Checkpoints::Sqlite,
+            || {},
+        )
+        .unwrap();
+        let secrets = crate::secrets::Secrets::open(db.clone(), data)
+            .await
+            .unwrap();
+        Hub::for_host(
+            corra_host::Host { cores: 1, memory },
+            db,
+            Providers::new("http://127.0.0.1".into()),
+            secrets,
+            data.to_path_buf(),
+            crate::blobs::Store::new(data, None),
+        )
+    }
 
     fn completed(outcome: TurnOutcome) -> Event {
         Event::TurnCompleted {

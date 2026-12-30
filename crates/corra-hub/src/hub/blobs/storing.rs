@@ -343,7 +343,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::body::Bytes;
-    use corra_host::{Host, Priority, UNIT};
+    use corra_host::{Priority, UNIT};
 
     use super::*;
     use crate::blobs::sha256_hex;
@@ -368,28 +368,8 @@ mod tests {
     #[tokio::test]
     async fn a_chunk_keeps_its_room_in_the_move_until_it_is_stored() {
         let dir = tempfile::tempdir().unwrap();
-        let host = Host {
-            cores: 1,
-            memory: 256 << 20,
-        };
-        let room = (host.budget() / UNIT) as usize;
-        let db = crate::db::Db::open(
-            &dir.path().join("corra.db"),
-            crate::db::Checkpoints::Sqlite,
-            || {},
-        )
-        .unwrap();
-        let secrets = crate::secrets::Secrets::open(db.clone(), dir.path())
-            .await
-            .unwrap();
-        let hub = Hub::for_host(
-            host,
-            db,
-            crate::providers::Providers::new("http://127.0.0.1".into()),
-            secrets,
-            dir.path().to_path_buf(),
-            Store::new(dir.path(), None),
-        );
+        let hub = crate::hub::tests::hub_with(256 << 20, dir.path()).await;
+        let room = (hub.host.budget() / UNIT) as usize;
         let mut shut = vec![];
         while shut.len() < hub.transfers.allowed() {
             shut.push(
