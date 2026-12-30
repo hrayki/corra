@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use futures_util::future::join_all;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::Hub;
-use super::servers::{Choice, named};
+use super::servers::{Choice, Row, named};
 use crate::lifecycle::Tell;
 use crate::manage::when;
 use crate::rent::Host;
@@ -406,12 +407,28 @@ impl Hub {
     }
 
     pub async fn tend_servers(self: &Arc<Self>) -> Result<()> {
+        let mut by_host: BTreeMap<String, Vec<Row>> = BTreeMap::new();
         for row in self.server_rows().await? {
+            if let Some(rented) = &row.server.rented {
+                by_host.entry(rented.from.clone()).or_default().push(row);
+            }
+        }
+        join_all(by_host.into_values().map(|rows| self.tend_orders(rows))).await;
+        let rentals = self.rentals().await?;
+        join_all(rentals.iter().map(|r| async move {
+            if let Err(e) = self.tend_rental(r).await {
+                tracing::warn!(server = %r.server, "couldn't look after a rented server: {e:#}");
+            }
+        }))
+        .await;
+        Ok(())
+    }
+
+    async fn tend_orders(self: &Arc<Self>, rows: Vec<Row>) {
+        for row in rows {
             let server = &row.server;
             let Some(since) = row.leaving_at else {
-                let lost = server.rented.is_some()
-                    && row.rental.is_none()
-                    && now_ms() - server.created_at > ORDERED_WITHIN_MS;
+                let lost = row.rental.is_none() && now_ms() - server.created_at > ORDERED_WITHIN_MS;
                 if lost && let Err(e) = self.find_rental(&row).await {
                     tracing::warn!(server = %server.id, "couldn't look for a server whose order was cut short: {e:#}");
                 }
@@ -430,12 +447,6 @@ impl Hub {
                 tracing::warn!(server = %server.id, "couldn't check on a server being given back: {e:#}");
             }
         }
-        for r in self.rentals().await? {
-            if let Err(e) = self.tend_rental(&r).await {
-                tracing::warn!(server = %r.server, "couldn't look after a rented server: {e:#}");
-            }
-        }
-        Ok(())
     }
 
     async fn tend_rental(self: &Arc<Self>, r: &Rental) -> Result<()> {

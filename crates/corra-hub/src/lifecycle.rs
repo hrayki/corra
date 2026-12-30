@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -822,10 +822,21 @@ async fn retry_sleep_cleanups(hub: &Arc<Hub>) {
         tracing::warn!("couldn't read sleeps left to delete");
         return;
     };
+    let mut by_provider: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, sleep_ref) in pending {
-        let Some(provider) = hub.providers().get(&name) else {
-            continue;
-        };
+        by_provider.entry(name).or_default().push(sleep_ref);
+    }
+    let cleanups = by_provider
+        .into_iter()
+        .map(|(name, left)| delete_left_sleeps(hub, name, left));
+    futures_util::future::join_all(cleanups).await;
+}
+
+async fn delete_left_sleeps(hub: &Arc<Hub>, name: String, left: Vec<String>) {
+    let Some(provider) = hub.providers().get(&name) else {
+        return;
+    };
+    for sleep_ref in left {
         if let Err(e) = provider.forget(hub, &sleep_ref).await {
             tracing::warn!(provider = %name, sleep = %sleep_ref, "couldn't delete a left-behind sleep, will try again: {e:#}");
             continue;
@@ -1278,35 +1289,34 @@ async fn unknown_connected(hub: &Hub, mine: &[&Machine]) -> bool {
 }
 
 pub async fn orphans(hub: &Arc<Hub>) {
-    for name in hub.providers().names() {
-        let Some(provider) = hub.providers().get(name) else {
-            continue;
-        };
-        if !provider.creates_machines() {
-            continue;
-        }
-        let running = match provider.running(hub).await {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        let Ok(machines) = hub.db().machines().await else {
-            return;
-        };
-        let mine: Vec<&Machine> = machines.iter().filter(|m| m.provider == name).collect();
-        if cleanup_blocked(hub, &mine) {
-            continue;
-        }
-        let Some(known) = known_refs_or_none(hub, name, &mine).await else {
-            continue;
-        };
-        if unknown_connected(hub, &mine).await {
-            continue;
-        }
-        for r in running.into_iter().filter(|r| !known.contains(r)) {
-            tracing::warn!(provider = name, machine = %r, "stopping a machine Corra had lost track of");
-            if let Err(e) = provider.destroy(hub, &r).await {
-                tracing::warn!(provider = name, machine = %r, "couldn't stop it: {e:#}");
-            }
+    let names = hub.providers().names();
+    futures_util::future::join_all(names.into_iter().map(|name| orphans_at(hub, name))).await;
+}
+
+async fn orphans_at(hub: &Arc<Hub>, name: &'static str) {
+    let Some(provider) = hub.providers().get(name).filter(|p| p.creates_machines()) else {
+        return;
+    };
+    let Ok(running) = provider.running(hub).await else {
+        return;
+    };
+    let Ok(machines) = hub.db().machines().await else {
+        return;
+    };
+    let mine: Vec<&Machine> = machines.iter().filter(|m| m.provider == name).collect();
+    if cleanup_blocked(hub, &mine) {
+        return;
+    }
+    let Some(known) = known_refs_or_none(hub, name, &mine).await else {
+        return;
+    };
+    if unknown_connected(hub, &mine).await {
+        return;
+    }
+    for r in running.into_iter().filter(|r| !known.contains(r)) {
+        tracing::warn!(provider = name, machine = %r, "stopping a machine Corra had lost track of");
+        if let Err(e) = provider.destroy(hub, &r).await {
+            tracing::warn!(provider = name, machine = %r, "couldn't stop it: {e:#}");
         }
     }
 }

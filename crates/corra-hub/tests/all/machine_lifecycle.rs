@@ -402,3 +402,42 @@ async fn a_copy_started_by_a_wake_that_got_no_answer_is_deleted_and_the_machine_
     assert_eq!(*fake.destroyed.lock().unwrap(), ["ref-live"]);
     assert_eq!(status(&hub, m.id).await, MachineStatus::Asleep);
 }
+
+struct Silent;
+
+#[async_trait]
+impl Provider for Silent {
+    fn name(&self) -> &'static str {
+        "a-silent-cloud"
+    }
+    fn describe(&self) -> Description {
+        OrphanFake::default().describe()
+    }
+    fn creates_machines(&self) -> bool {
+        true
+    }
+    async fn running(&self, _hub: &Hub) -> Result<Vec<String>> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn a_cloud_that_never_answers_keeps_no_other_clouds_lost_machine_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path()).await;
+    let fake = Arc::new(OrphanFake::default());
+    hub.providers().add(Arc::new(Silent));
+    hub.providers().add(fake.clone());
+    let looking = {
+        let hub = hub.clone();
+        tokio::spawn(async move { corra_hub::lifecycle::orphans(&hub).await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.destroyed.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the lost machine still runs");
+    assert!(!looking.is_finished());
+}
