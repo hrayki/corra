@@ -627,7 +627,9 @@ comments, checks, a workflow run's failed logs and re-running it, issues, mergin
 thread's project at once so its machine can push to it), `secret.request`, `access.request`, `files.download`,
 `files.show`, the thread tools, one-shot reminders (`reminders.set`, `reminders.list`, `reminders.cancel`),
 `usage.limits`, which reads the same limit windows as the sidebar's usage popover for the thread's agent or every agent,
-and Exa web search tools when `exa.api_key` is saved in Settings. A requested secret goes straight to the machine, which
+and Exa web search tools when `exa.api_key` is saved in Settings. The hub asks Exa for its list of tools hourly, beside
+the messages that need it, and keeps the last one while Exa doesn't answer, so a slow Exa holds up only the first
+message after a start or a new key. A requested secret goes straight to the machine, which
 keeps it a day in the asking thread's folder in `~/.corra/secrets/`; the hub never stores it. The hub checks each call
 against the tool's own schema (`tool_input.rs`): it refuses a field the tool doesn't have, a wrong type or a value that
 isn't on offer, and reads a number or `true` sent as text as what it is.

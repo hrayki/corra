@@ -264,3 +264,70 @@ async fn exa_tools_come_with_the_key_answer_and_are_paid_for() {
     hub.delete_credential(corra_hub::keys::EXA).await.unwrap();
     assert!(tools().await.is_empty());
 }
+
+#[tokio::test]
+async fn an_exa_that_stops_answering_holds_up_no_message() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let hangs = Arc::new(AtomicBool::new(false));
+    let (asked, mut asks) = tokio::sync::mpsc::unbounded_channel();
+    let stuck = hangs.clone();
+    let app = Router::new().route(
+        "/mcp",
+        post(move |headers: HeaderMap, body: Json<Value>| {
+            let (stuck, asked) = (stuck.clone(), asked.clone());
+            async move {
+                asked.send(()).unwrap();
+                if stuck.load(Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
+                }
+                mock_exa(headers, body).await
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let exa = corra_hub::exa::Exa::default();
+    exa.set_url(url);
+    let http = reqwest::Client::new();
+    let tools = async || exa.defs(&http, "exa-secret-1".into()).await.len();
+    assert_eq!(tools().await, 3);
+    asks.recv().await.unwrap();
+
+    hangs.store(true, Ordering::SeqCst);
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(3601)).await;
+    tokio::time::resume();
+    assert_eq!(tools().await, 3);
+    let renewed = tokio::time::timeout(std::time::Duration::from_secs(5), asks.recv()).await;
+    assert_eq!(renewed, Ok(Some(())));
+    assert_eq!(tools().await, 3);
+    assert!(asks.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn an_exa_that_refused_its_first_list_isnt_asked_again_by_the_next_message() {
+    let (asked, mut asks) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().route(
+        "/mcp",
+        post(move || {
+            asked.send(()).unwrap();
+            async { StatusCode::BAD_GATEWAY }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let exa = corra_hub::exa::Exa::default();
+    exa.set_url(url);
+    let http = reqwest::Client::new();
+    for _ in 0..3 {
+        assert!(exa.defs(&http, "exa-secret-1".into()).await.is_empty());
+    }
+    asks.recv().await.unwrap();
+    assert!(asks.try_recv().is_err());
+}

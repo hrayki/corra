@@ -1,9 +1,10 @@
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use corra_proto::ToolDef;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use crate::hub::hash_token;
 
@@ -148,20 +149,28 @@ pub fn result_price(tool: &str, input: &Value, result: &Value) -> f64 {
     price_of(tool, input)
 }
 
-const TOOLS_CACHE_TTL: Duration = Duration::from_secs(3600);
+const LIST_AGAIN: Duration = Duration::from_secs(3600);
+const LIST_AGAIN_AFTER_FAILURE: Duration = Duration::from_secs(60);
 const LIST_TIMEOUT: Duration = Duration::from_secs(8);
 const CALL_TIMEOUT: Duration = Duration::from_secs(300);
 
-struct CachedTools {
-    fetched: Instant,
+struct Listed {
     key_hash: String,
     url: String,
     defs: Vec<ToolDef>,
+    ask_at: Instant,
+}
+
+impl Listed {
+    fn is_of(&self, key_hash: &str, url: &str) -> bool {
+        self.key_hash == key_hash && self.url == url
+    }
 }
 
 pub struct Exa {
     url: Mutex<String>,
-    tools: Mutex<Option<CachedTools>>,
+    listed: Arc<Mutex<Option<Listed>>>,
+    first_list: tokio::sync::Mutex<()>,
 }
 
 impl Default for Exa {
@@ -170,9 +179,47 @@ impl Default for Exa {
             url: Mutex::new(
                 std::env::var("CORRA_EXA_MCP_URL").unwrap_or_else(|_| DEFAULT_MCP_URL.to_string()),
             ),
-            tools: Mutex::new(None),
+            listed: Arc::default(),
+            first_list: tokio::sync::Mutex::default(),
         }
     }
+}
+
+async fn list_tools(
+    listed: Arc<Mutex<Option<Listed>>>,
+    http: reqwest::Client,
+    url: String,
+    key: String,
+) -> Vec<ToolDef> {
+    let answer = post_rpc(&http, &url, &key, "tools/list", json!({}), LIST_TIMEOUT).await;
+    let fresh = answer.map_or_else(
+        |e| {
+            tracing::warn!("couldn't fetch Exa MCP tools: {e:#}");
+            vec![]
+        },
+        |result| parse_tool_defs(&result),
+    );
+    let key_hash = hash_token(&key);
+    let mut listed = listed.lock().unwrap();
+    let before = match listed.take() {
+        Some(other) if !other.is_of(&key_hash, &url) => {
+            *listed = Some(other);
+            return fresh;
+        }
+        before => before.map(|l| l.defs).unwrap_or_default(),
+    };
+    let (defs, wait) = if fresh.is_empty() {
+        (before, LIST_AGAIN_AFTER_FAILURE)
+    } else {
+        (fresh, LIST_AGAIN)
+    };
+    *listed = Some(Listed {
+        key_hash,
+        url,
+        defs: defs.clone(),
+        ask_at: Instant::now() + wait,
+    });
+    defs
 }
 
 fn valid_tool_name(name: &str) -> bool {
@@ -385,7 +432,7 @@ fn extract_call_text(result: &Value) -> String {
 
 impl Exa {
     pub fn invalidate(&self) {
-        *self.tools.lock().unwrap() = None;
+        *self.listed.lock().unwrap() = None;
     }
 
     pub fn set_url(&self, url: String) {
@@ -393,33 +440,29 @@ impl Exa {
     }
 
     pub async fn defs(&self, http: &reqwest::Client, key: String) -> Vec<ToolDef> {
-        let key_hash = hash_token(&key);
+        if let Some(defs) = self.known(http, &key) {
+            return defs;
+        }
+        let _one = self.first_list.lock().await;
+        if let Some(defs) = self.known(http, &key) {
+            return defs;
+        }
         let url = self.url.lock().unwrap().clone();
-        if let Some(cached) = self.tools.lock().unwrap().as_ref()
-            && cached.fetched.elapsed() < TOOLS_CACHE_TTL
-            && cached.key_hash == key_hash
-            && cached.url == url
-        {
-            return cached.defs.clone();
+        list_tools(self.listed.clone(), http.clone(), url, key).await
+    }
+
+    fn known(&self, http: &reqwest::Client, key: &str) -> Option<Vec<ToolDef>> {
+        let url = self.url.lock().unwrap().clone();
+        let mut listed = self.listed.lock().unwrap();
+        let known = listed
+            .as_mut()
+            .filter(|l| l.is_of(&hash_token(key), &url))?;
+        if known.ask_at <= Instant::now() {
+            known.ask_at = Instant::now() + LIST_AGAIN_AFTER_FAILURE;
+            let (listed, http, key) = (self.listed.clone(), http.clone(), key.to_string());
+            tokio::spawn(list_tools(listed, http, url, key));
         }
-        match post_rpc(http, &url, &key, "tools/list", json!({}), LIST_TIMEOUT).await {
-            Ok(result) => {
-                let defs = parse_tool_defs(&result);
-                if !defs.is_empty() {
-                    *self.tools.lock().unwrap() = Some(CachedTools {
-                        fetched: Instant::now(),
-                        key_hash,
-                        url,
-                        defs: defs.clone(),
-                    });
-                }
-                defs
-            }
-            Err(e) => {
-                tracing::warn!("couldn't fetch Exa MCP tools: {e:#}");
-                Vec::new()
-            }
-        }
+        Some(known.defs.clone())
     }
 
     pub async fn call(
