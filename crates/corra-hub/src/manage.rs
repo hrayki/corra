@@ -319,6 +319,30 @@ async fn find_checked(
     let t = crate::follow::pick(&threads, key)
         .cloned()
         .map_err(|e| anyhow!(e))?;
+    check_reach(hub, t, from, reach).await
+}
+
+pub(crate) async fn find_among(
+    hub: &HubRef,
+    threads: &[Thread],
+    key: &str,
+    from: &Project,
+    reach: Reach<'_>,
+) -> Result<Thread> {
+    let id = crate::follow::pick(threads, key)
+        .map_err(|e| anyhow!(e))?
+        .id;
+    let t = hub.db().thread(id).await?;
+    let t = t.ok_or_else(|| anyhow!("{key} was just deleted"))?;
+    Ok(check_reach(hub, t, from, reach).await?.0)
+}
+
+async fn check_reach(
+    hub: &HubRef,
+    t: Thread,
+    from: &Project,
+    reach: Reach<'_>,
+) -> Result<(Thread, Option<Approved>)> {
     let (caller, lent) = match reach {
         Reach::Read(reader) => {
             if !from.trusted && hub.closed_to(reader).await?.contains(&t.id) {

@@ -1765,6 +1765,20 @@ impl Hub {
     pub(crate) async fn change_thread_at(
         self: &Arc<Self>,
         thread: ThreadId,
+        c: super::ThreadChange,
+        at: Option<Hlc>,
+    ) -> Result<()> {
+        let opens_or_ends = c.settled.is_some() || c.hidden.is_some();
+        let changed = self.change_thread_before_recheck(thread, c, at).await;
+        if opens_or_ends {
+            self.github_recheck().await;
+        }
+        changed
+    }
+
+    pub(crate) async fn change_thread_before_recheck(
+        self: &Arc<Self>,
+        thread: ThreadId,
         mut c: super::ThreadChange,
         at: Option<Hlc>,
     ) -> Result<()> {
@@ -1838,7 +1852,7 @@ impl Hub {
                 settled: Some(true),
                 ..Default::default()
             };
-            Box::pin(self.change_thread_at(t.id, settled, None)).await?;
+            Box::pin(self.change_thread_before_recheck(t.id, settled, None)).await?;
         }
         Ok(())
     }
@@ -1852,9 +1866,6 @@ impl Hub {
     ) {
         let changed = |field: &str| fields.iter().any(|f| f == field);
         self.publish_thread(t.id).await;
-        if changed("settled") || changed("hidden") {
-            self.github_recheck().await;
-        }
         let settled = changed("settled") && c.settled == Some(true);
         let trashed = changed("hidden") && c.hidden == Some(true);
         if (settled || trashed)

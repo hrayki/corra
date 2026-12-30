@@ -958,3 +958,26 @@ async fn a_settled_thread_mid_turn_keeps_the_github_sign_in_away() {
     .expect("the sign-in arrives once the turn ends");
     assert_eq!(given, "octocat ghu_1");
 }
+
+#[tokio::test]
+async fn a_machine_has_the_github_sign_in_by_the_time_its_other_threads_were_settled_together() {
+    let (_dir, hub, fake) = rig().await;
+    store(&hub, &fake, 60_000, 86_400_000).await;
+    let (ops, web) = ops_and_web(&hub).await;
+    let laptop = machine(&hub, "laptop", EXISTING_PROVIDER, None).await;
+    let manager = thread_on_machine(ops.id, laptop);
+    let others: Vec<Thread> = (0..5).map(|_| thread_on_machine(web.id, laptop)).collect();
+    for t in others.iter().chain([&manager]) {
+        hub.db().insert_thread(t).await.unwrap();
+    }
+    let mut rx = runner(&hub, &manager).await;
+    let ids: Vec<String> = others.iter().map(|t| t.id.to_string()).collect();
+    let input = json!({ "threads": ids, "settled": true });
+    let done = corra_hub::tools::call(&hub, laptop, manager.id, "turn", "threads.change", input)
+        .await
+        .unwrap();
+    assert_eq!(done["changed"], 5);
+    let sent = github_sent(&mut rx);
+    assert_eq!(sent.len(), 1);
+    assert_ne!(sent[0], WITHHELD);
+}

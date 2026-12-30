@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -2127,7 +2128,12 @@ impl Hub {
     }
 
     pub(crate) async fn github_recheck(&self) {
+        let mine = self.github_asked.fetch_add(1, Ordering::SeqCst) + 1;
         let _one = self.github_out.lock().await;
+        if self.github_checked.load(Ordering::SeqCst) >= mine {
+            return;
+        }
+        let covers = self.github_asked.load(Ordering::SeqCst);
         let standing = self.github_standing_or_none().await;
         let machines: Vec<MachineId> = self
             .runners
@@ -2153,6 +2159,7 @@ impl Hub {
                 }
             }
         }
+        self.github_checked.store(covers, Ordering::SeqCst);
     }
 
     async fn redeliver_if_current(self: &Arc<Self>, machine: MachineId) {

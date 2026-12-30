@@ -1,8 +1,8 @@
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use super::{Reach, find_project, find_thread_scoped, may_start};
+use super::{Reach, find_among, find_project, may_start};
 use crate::hub::{HubRef, ThreadChange};
 
 const MOST: usize = 200;
@@ -64,10 +64,11 @@ async fn one(
     hub: &HubRef,
     caller: &Thread,
     from: &Project,
+    threads: &[Thread],
     key: &str,
     w: &Wanted,
 ) -> Result<String> {
-    let t = find_thread_scoped(hub, key, from, Reach::Control(caller)).await?;
+    let t = find_among(hub, threads, key, from, Reach::Control(caller)).await?;
     if t.hidden_at.is_some() {
         bail!("{} is in the trash", t.title);
     }
@@ -94,7 +95,7 @@ async fn one(
             title: w.title.clone(),
             ..Default::default()
         };
-        hub.change_thread(t.id, change).await?;
+        hub.change_thread_before_recheck(t.id, change, None).await?;
     }
     Ok(w.title.clone().unwrap_or(t.title))
 }
@@ -110,15 +111,25 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         bail!("threads is a list of 1 to {MOST} thread ids");
     }
     let w = wanted(hub, input, keys.len()).await?;
+    let threads = hub.db().threads().await?;
     let mut changed = vec![];
     let mut failed = vec![];
     for key in &keys {
-        match one(hub, caller, from, key, &w).await {
+        match one(hub, caller, from, &threads, key, &w).await {
             Ok(title) => changed.push(title),
-            Err(e) if keys.len() == 1 => return Err(anyhow!("{e:#}")),
-            Err(e) => failed.push(json!({ "thread": key, "why": format!("{e:#}") })),
+            Err(e) => failed.push((key, format!("{e:#}"))),
         }
     }
+    if w.settled.is_some() {
+        hub.github_recheck().await;
+    }
+    if let ([_], [(_, why)]) = (&keys[..], &failed[..]) {
+        bail!("{why}");
+    }
+    let failed: Vec<Value> = failed
+        .into_iter()
+        .map(|(key, why)| json!({ "thread": key, "why": why }))
+        .collect();
     let mut v = json!({ "changed": changed.len() });
     if changed.len() <= NAMED {
         v["titles"] = json!(changed);

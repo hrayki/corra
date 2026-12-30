@@ -134,7 +134,8 @@ pub struct Hub {
     changes_lock: tokio::sync::Mutex<()>,
     changes_seen: Mutex<Option<i64>>,
     github_out: tokio::sync::Mutex<()>,
-    github_due: std::sync::atomic::AtomicBool,
+    github_asked: std::sync::atomic::AtomicU64,
+    github_checked: std::sync::atomic::AtomicU64,
     apps: broadcast::Sender<Arc<Outbound>>,
     publishing: tokio::sync::Mutex<()>,
     providers: Providers,
@@ -290,7 +291,8 @@ impl Hub {
             changes_lock: tokio::sync::Mutex::new(()),
             changes_seen: Mutex::new(None),
             github_out: tokio::sync::Mutex::new(()),
-            github_due: std::sync::atomic::AtomicBool::new(false),
+            github_asked: Default::default(),
+            github_checked: Default::default(),
             delivering: Mutex::new(HashMap::new()),
             draining_for_turn: Mutex::default(),
             stopping: Mutex::new(HashMap::new()),
@@ -537,13 +539,7 @@ impl Hub {
         let Some(hub) = self.me() else {
             return;
         };
-        if self.github_due.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        runtime.spawn(async move {
-            hub.github_due.store(false, Ordering::SeqCst);
-            hub.github_recheck().await;
-        });
+        runtime.spawn(async move { hub.github_recheck().await });
     }
 
     pub fn machine_update_pending(m: &Machine, want: Option<&str>) -> bool {
