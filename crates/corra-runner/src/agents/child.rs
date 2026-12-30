@@ -138,6 +138,14 @@ impl JsonlChild {
         }
     }
 
+    pub async fn close(&mut self, wait: Duration) {
+        self.stdin = Box::new(tokio::io::sink());
+        let left = tokio::time::timeout(wait, self.wait()).await;
+        if left.is_err() {
+            self.kill().await;
+        }
+    }
+
     pub async fn stderr_tail(&mut self) -> String {
         if let Some(reader) = self.stderr_reader.take() {
             let _ = tokio::time::timeout(Duration::from_millis(500), reader).await;

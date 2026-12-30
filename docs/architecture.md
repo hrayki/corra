@@ -91,10 +91,10 @@ already-compressed assets such as `.woff2` fonts skip HTTP compression.
 ## Inside the runner
 
 `agents/` runs the harnesses. Each is a `Harness` (in `agents/mod.rs`): where it's installed, how it updates, where its
-session files are, and how it runs a session. Claude Code (`agents/claude/`) and Codex (`agents/codex/`) each have their
-own native driver; Antigravity and OpenCode share the ACP driver in `agents/acp/` and add what's particular to each
-through `AcpAgent` in their own file or folder. All three drivers report turns, approvals, background work and output
-through `agents/session.rs`, and answer Corra's tools from one MCP server, `agents/mcp.rs`. In `runner/`, `hub.rs` talks
+session files are, and how it runs a session. Claude Code (`agents/claude/`), Codex (`agents/codex/`) and OpenCode
+(`agents/opencode/`) each have their own native driver. Antigravity runs on the ACP driver in `agents/acp/`, as does
+OpenCode 1, and each adds what's particular to it through `AcpAgent`. All drivers report turns, approvals, background
+work and output through `agents/session.rs`, and answer Corra's tools from one MCP server, `agents/mcp.rs`. In `runner/`, `hub.rs` talks
 to the hub and `desktop.rs` to Desktop's local socket; a message from either reaches a session by one path,
 `commands.rs`. Outside `runner/`, `setup.rs` applies a project's setup, `pull.rs` keeps its repos up to date and
 `skills.rs` installs the shared skills; `paths.rs` names the places the runner keeps files. Every event waits in one
@@ -107,13 +107,17 @@ gives every thread (the shared rules and settings, sent as `HubMsg::Shared`), so
 follows them and its project's rules. An acked event moves from the queue into the copy in one step, and Desktop reads
 the copy with the queued events after it. Any other runner keeps the queue alone, in `events.db`. A laptop that ran an
 older runner has its `local.db` moved into `copy.db` once, and the old file is kept as `local.db.old`. OpenCode keeps
-every session in one SQLite database per computer, so the runner starts one `opencode acp` per project and gives each of
-that project's OpenCode threads its own session on it, with its own folder, MCP servers, model, effort and mode; Codex
+every session in one SQLite database per computer, so the runner starts one `opencode serve` per project (`opencode acp`
+before OpenCode 2) and gives each of that project's OpenCode threads its own session on it, with its own folder, MCP
+servers, model, effort and mode. The server listens on loopback with a password made for that one process, and stops
+when the runner does. The driver sends requests to its [API](https://opencode.ai/docs/build/api) and hears one stream of
+events, which `opencode/server.rs` splits by thread, subagents included. When the stream breaks, each thread reads what
+it missed back from its session's messages, so a turn never hangs on a lost event. Codex
 and Antigravity keep one process per thread. OpenCode has one set of MCP servers per folder, so a second session there
 would answer the first one's Corra tools as the wrong thread: a thread whose folder another one works in gets a process
 of its own. A process exits when its last thread is done with it, and if it dies, each of its threads fails as it would alone and starts a fresh one at its next turn. A git helper on that process's
 `PATH` adds each thread's `X-Corra-Thread` header, reading the thread from the `OPENCODE_SESSION_ID` OpenCode gives
-every shell command. The runner's own OpenCode commands (export, import, titles) run beside it: OpenCode's database is
+every shell command, a subagent's too. The runner's own OpenCode commands (export, import, titles) run beside it: OpenCode's database is
 in WAL mode with a five-second busy timeout, and a command that still meets "database is locked" is tried again a few
 times. A runner that has heard nothing from the hub, pings included, for 40 seconds drops the connection and connects
 again. One whose machine was frozen asleep or suspended doesn't wait that long: every second it compares the wall clock
@@ -556,8 +560,8 @@ keeps what was pulled: a file both the agent and a pull changed goes back to how
 The agent hears about it in one line that starts with `[corra]`, in a text block of its own before the message: what
 moved, with the number of commits and the old and new hash, or how far a branch is behind and why Corra left it there.
 It says nothing when a branch is up to date. The timeline shows the line as a notice, once until it changes, and the
-turn's own input stays what the user wrote. Antigravity and OpenCode get the block marked for the assistant only; since
-OpenCode 1 reads a slash command from all of a prompt's text, a line for these two waits for the next message that isn't
+turn's own input stays what the user wrote. OpenCode gets it as a synthetic message, and Antigravity and OpenCode 1 get
+the block marked for the assistant only; since OpenCode 1 reads a slash command from all of a prompt's text, a line for these two waits for the next message that isn't
 a command.
 
 Before projects held their own setup, a setup kit from a GitHub repo wrote rules, skill links and Claude Code settings
@@ -672,9 +676,10 @@ An approval card offers **Allow for this session** only when the agent says what
 request), and the answer allows exactly that. For Claude Code it's the rules and folders it suggests with the request,
 kept to the session. A change of mode it suggests is left out, and so is everything when it marks the request as one to
 allow only once, like a risky delete, or suggests nothing. Codex allows the same command, the same files or the
-permissions it asked for, and the card follows the decisions Codex offers. The agents that speak ACP never get it: their
-"always" means remember, not this session, and OpenCode's also covers other threads that share its process. **Allow
-once** never picks that option, and neither does an approval that a bypass mode answers.
+permissions it asked for, and the card follows the decisions Codex offers. For OpenCode the runner itself remembers the
+same command, files or tool until the session ends, since OpenCode's own "always" is kept for the whole project. The
+agents that speak ACP never get it: their "always" means remember, not this session. **Allow once** never picks that
+option, and neither does an approval that a bypass mode answers.
 
 A thread shows the permission mode its agent is really in. Claude Code answers each change of mode with the one now on
 and says when its mode changes by itself, as when a plan is approved, and the runner passes that on. When it refuses a
@@ -853,8 +858,8 @@ it's on and whether that is the user's own computer, sleeps when idle or is dele
 project's repos when it has more than one. The shared rules from Settings › Agents come next, then the project's rules;
 Corra writes no `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code gets them with
 `--append-system-prompt`, Antigravity through `_meta.antigravity.systemPrompt.append`, Codex through
-`developerInstructions`, and OpenCode through an `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, since its ACP
-server has no system prompt.
+`developerInstructions`, and OpenCode through an `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, which joins
+the user's own config.
 A change to any of them restarts an idle thread's agent on the same session at its next message. Claude Code would go on
 with the prompt it recorded at the session's first request until it compacts, also in a fork, so the runner starts it
 with `--system-prompt-snapshot off`, which needs Claude Code 2.1.257 or later. The prompt stays the same between turns
@@ -1326,7 +1331,8 @@ unsettled thread over `compact_over` tokens (default 200,000) shortly before its
 limit is in force or its machine's runner is waiting to update, and a notice in the thread says so. The auto-compact
 setting reaches each agent as `CORRA_AUTO_COMPACT`, and the runner turns it into the agent's own: Claude Code's
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or `DISABLE_AUTO_COMPACT`, Codex's `model_auto_compact_token_limit`, and OpenCode's
-`compaction.auto` for Off; an agent with no such setting is left as it is. Settings are one typed row (`HubSettings` in
+`compaction.auto` for Off. OpenCode has no setting for a size in tokens, so the runner asks it to compact once a model
+call used that many; OpenCode 1 ignores the size. An agent with no such setting is left as it is. Settings are one typed row (`HubSettings` in
 `crates/corra-proto/src/app.rs`), cached in the hub and changed one field at a time.
 
 A thread can follow another in the same or another project: when the followed thread finishes, fails or waits, the

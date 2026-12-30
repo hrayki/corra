@@ -480,26 +480,38 @@ fn on_retry(ctx: &SessionCtx, st: &mut State, u: &Value) {
             error,
         }) => (attempt, until, error),
     };
+    let name = st.agent.kind().name();
+    if let Some((said, text)) = retry_news(st.retry_said, name, attempt, until, &error) {
+        st.retry_said = Some(said);
+        ctx.out.notice(NoticeLevel::Warning, text);
+    }
+}
+
+pub fn retry_news(
+    said: Option<i64>,
+    name: &str,
+    attempt: u64,
+    until: Option<i64>,
+    error: &str,
+) -> Option<(i64, String)> {
     let wait = until.map_or(0, |at| (at - now_ms()).max(0) / 1000);
-    let news = match st.retry_said {
+    let news = match said {
         None => attempt > QUIET_RETRIES || wait >= QUIET_WAIT,
         Some(said) => wait >= LONG_WAIT && wait > said * 2,
     };
     if !news {
-        return;
+        return None;
     }
-    st.retry_said = Some(wait);
-    let name = st.agent.kind().name();
     let next = match wait {
         0..=1 => format!("{name} is trying again."),
         2..=119 => format!("{name} tries again in {wait} seconds."),
         _ => format!("{name} tries again in {} minutes.", (wait + 30) / 60),
     };
     let error = error.trim_end_matches('.');
-    ctx.out.notice(
-        NoticeLevel::Warning,
+    Some((
+        wait,
         format!("The model's provider answered with an error: {error}. {next}"),
-    );
+    ))
 }
 
 pub(super) fn background_item(st: &State, w: &Value) -> Option<BackgroundWork> {

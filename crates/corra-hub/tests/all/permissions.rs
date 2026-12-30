@@ -211,18 +211,17 @@ async fn a_codex_parent_starts_a_claude_child_in_a_mode_claude_code_takes() {
 }
 
 #[tokio::test]
-async fn a_child_is_refused_when_its_harness_has_no_mode_with_so_little_access() {
+async fn a_manual_claude_parent_starts_an_opencode_child_that_asks_first() {
     let s = setup().await;
     let lead = thread(&s, AgentKind::Claude, Some("default"), None).await;
-    start(
+    let out = start(
         &s,
         &lead,
         json!({ "prompt": "check it", "agent": "opencode" }),
     )
     .await
-    .unwrap_err();
-    let all = s.hub.db().threads().await.unwrap();
-    assert_eq!(all.len(), 1, "a refused child left a thread behind");
+    .unwrap();
+    assert_eq!(out["threads"][0]["permission_mode"], "askFirst", "{out}");
 }
 
 #[tokio::test]
@@ -344,9 +343,10 @@ async fn fork_follows_what_the_harness_and_its_session_can_do() {
     let s = setup().await;
     let open = thread(&s, AgentKind::Opencode, None, Some("ses_1")).await;
     turn(&s, open.id, "t1", None).await;
-    s.hub.fork_thread(open.id, None).await.unwrap_err();
+    s.hub.fork_thread(open.id, None).await.unwrap();
     let mut reported = HarnessInfo::of(AgentKind::Opencode);
-    reported.supports_fork = true;
+    reported.protocol = HarnessProtocol::Acp;
+    reported.supports_fork = false;
     s.hub
         .append(
             open.id,
@@ -368,7 +368,7 @@ async fn fork_follows_what_the_harness_and_its_session_can_do() {
         )
         .await
         .unwrap();
-    s.hub.fork_thread(open.id, None).await.unwrap();
+    s.hub.fork_thread(open.id, None).await.unwrap_err();
 
     let agy = thread(&s, AgentKind::Antigravity, None, Some("agy-1")).await;
     turn(&s, agy.id, "t1", None).await;

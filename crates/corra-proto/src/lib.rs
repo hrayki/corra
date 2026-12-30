@@ -196,6 +196,7 @@ pub enum HarnessProtocol {
     ClaudeStream,
     Acp,
     CodexAppServer,
+    OpencodeApi,
 }
 
 impl HarnessProtocol {
@@ -521,18 +522,32 @@ impl HarnessInfo {
             },
             AgentKind::Opencode => HarnessInfo {
                 vendor: "Any provider".into(),
+                protocol: HarnessProtocol::OpencodeApi,
                 works_without_login: true,
+                supports_fork: true,
+                supports_fork_at_turn: true,
+                supports_rewind: true,
+                rewinds_since: 16,
+                supports_stop_task: true,
                 sessions_change_account: true,
                 images: images::opencode(),
                 titles_itself: true,
-                compaction: Compaction::of("/compact", None, None, true, false),
+                compaction: Compaction::of("/compact", None, None, true, true),
                 supports_effort: true,
                 supports_usage: true,
                 installs_itself: true,
                 shared: SharedReach::new(Files, Missing, Missing, Missing),
                 modes: vec![
+                    Choice {
+                        hint: Some("Asks before edits and commands that could change something".into()),
+                        ..mode("askFirst", "Ask first", Read)
+                    },
+                    Choice {
+                        hint: Some("Edits the project's files; asks before other changes".into()),
+                        ..mode("acceptEdits", "Accept edits", Edits)
+                    },
                     mode("build", "Build", Unchecked),
-                    mode("plan", "Plan", Unchecked),
+                    mode("plan", "Plan", Read),
                     mode("bypassPermissions", "Bypass permissions", Full),
                 ],
                 default_mode: "build".into(),
@@ -1757,6 +1772,59 @@ mod tests {
         sent["disk_gb"] = 80.into();
         let sized: Project = serde_json::from_value(sent).unwrap();
         assert_eq!(sized.disk_gb, Some(80));
+    }
+
+    fn abilities(agent: AgentKind) -> std::collections::BTreeSet<String> {
+        let told = serde_json::to_value(HarnessInfo::of(agent)).unwrap();
+        let on = |v: &serde_json::Value, starts: &[&str]| -> Vec<String> {
+            v.as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(k, v)| **v == true && starts.iter().any(|s| k.starts_with(s)))
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
+        let mut can = on(&told, &["supports_", "tells_"]);
+        can.extend(on(&told["compaction"], &["auto_", "in_"]));
+        for (given, ability) in [("command", "compacts"), ("cache_minutes", "compacts idle")] {
+            if !told["compaction"][given].is_null() {
+                can.push(ability.into());
+            }
+        }
+        for mode in told["modes"].as_array().unwrap() {
+            can.push(format!("access {}", mode["access"].as_str().unwrap()));
+        }
+        can.into_iter().collect()
+    }
+
+    #[test]
+    fn what_one_agent_can_do_the_others_can_too_or_its_gap_is_known() {
+        let known = [
+            (AgentKind::Antigravity, "access workspace"),
+            (AgentKind::Antigravity, "auto_off"),
+            (AgentKind::Antigravity, "compacts idle"),
+            (AgentKind::Antigravity, "tells_model_switch"),
+            (AgentKind::Claude, "access workspace"),
+            (AgentKind::Codex, "auto_off"),
+            (AgentKind::Opencode, "access reviewed"),
+            (AgentKind::Opencode, "access workspace"),
+            (AgentKind::Opencode, "compacts idle"),
+            (AgentKind::Opencode, "tells_model_switch"),
+        ];
+        let anyone: std::collections::BTreeSet<String> =
+            AgentKind::ALL.into_iter().flat_map(abilities).collect();
+        let mut gaps = vec![];
+        for agent in AgentKind::ALL {
+            let own = abilities(agent);
+            let lacks = anyone.iter().filter(|a| !own.contains(*a));
+            gaps.extend(
+                lacks
+                    .filter(|a| *a != "access unchecked")
+                    .map(|a| (agent, a.clone())),
+            );
+        }
+        let gaps: Vec<_> = gaps.iter().map(|(k, a)| (*k, a.as_str())).collect();
+        assert_eq!(gaps, known);
     }
 
     #[test]

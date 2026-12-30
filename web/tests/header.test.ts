@@ -247,8 +247,10 @@ test('opening the usage limits asks for fresh ones and shows them', () =>
       await page.getByText(why).waitFor()
       await page.keyboard.press('Escape')
     })
-    const week = { key: 'week', label: 'This week', used_pct: 42, resets_at: Date.now() + 86_400_000, blocked: false }
-    await answers(page, 'refresh_usage', [{ agent: 'claude', updated_at: Date.now(), windows: [week], refreshable: true, complete: true }])
+    const window = { key: 'week', label: 'This week', used_pct: 42, resets_at: Date.now() + 86_400_000, blocked: false }
+    await answers(page, 'refresh_usage', [
+      { agent: 'claude', updated_at: Date.now(), windows: [window], refreshable: true, complete: true },
+    ])
     await open.click()
     assert.deepEqual(await sent(page, 'refresh_usage'), { op: 'refresh_usage' })
     await page.getByRole('dialog', { name: 'Usage limits' }).getByText('42%', { exact: true }).waitFor()

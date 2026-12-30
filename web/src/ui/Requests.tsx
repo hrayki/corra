@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, untrack, lazy } from 'solid-js'
 import KeyRound from '~glyph/key'
 import GitMerge from '~glyph/git-merge'
 import GitBranch from '~glyph/git-branch'
@@ -15,12 +15,14 @@ import { toolSummary } from '../lib/steps'
 import { Markdown } from './Markdown'
 import { AccessAnswer, AccessQuestion } from './AccessCard'
 import { TOUCH } from './Composer'
-import { SignInForm } from './SignInForm'
+import { lazyPart } from '../lib/version'
 import { useKeys } from '../lib/keymap'
 import { errorText } from '../lib/action'
 import { answersOnlyWhenStill, type Still } from '../lib/still'
 import { hiddenByTheme, takeOffTheme } from '../lib/theme'
 import { pushToast } from '../lib/toast'
+
+const SignInForm = lazy(lazyPart(() => import('./SignInForm').then((m) => ({ default: m.SignInForm }))))
 
 const SETTLED_MS = 1500
 

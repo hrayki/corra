@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use corra_proto::runner::AgentLaunch;
-use corra_proto::{AgentKind, Subagent};
+use corra_proto::{AgentKind, HarnessInfo, HarnessProtocol, Subagent};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -17,8 +17,19 @@ use super::updates::{
 use super::{Listed, Loaded, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
+mod asks;
 mod database;
+mod events;
+mod lists;
+mod native;
+mod past;
+mod permissions;
 mod saved;
+mod server;
+mod sign_in;
+#[cfg(test)]
+mod tests;
+mod tools;
 
 pub struct Opencode;
 
@@ -83,7 +94,13 @@ impl Harness for Opencode {
     }
 
     fn run(&'static self, ctx: SessionCtx) -> BoxFuture<'static, ()> {
-        Box::pin(super::acp::run(ctx, self))
+        Box::pin(async move {
+            let running: BoxFuture<'static, ()> = match installed() {
+                Some(bin) if has_api(&bin).await => Box::pin(native::run(ctx, bin)),
+                _ => Box::pin(super::acp::run(ctx, self)),
+            };
+            running.await;
+        })
     }
 
     fn sessions(
@@ -91,11 +108,25 @@ impl Harness for Opencode {
         launch: AgentLaunch,
         _tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Vec<FoundSession>>> {
-        Box::pin(super::acp::found::list(self, launch))
+        Box::pin(async move {
+            let bin = install(Box::new(drop)).await?;
+            if !has_api(&bin).await {
+                return super::acp::found::list(self, launch).await;
+            }
+            let ctx = past::alone(launch, &crate::paths::home());
+            past::sessions(&serve(&ctx, &bin)?).await
+        })
     }
 
     fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Loaded>> {
-        Box::pin(super::acp::found::load(self, wanted))
+        Box::pin(async move {
+            let bin = install(Box::new(drop)).await?;
+            if !has_api(&bin).await {
+                return super::acp::found::load(self, wanted).await;
+            }
+            let ctx = past::alone(wanted.launch.clone(), &crate::paths::home());
+            past::load(&serve(&ctx, &bin)?, wanted).await
+        })
     }
 
     fn title(
@@ -112,7 +143,15 @@ impl Harness for Opencode {
         launch: AgentLaunch,
         _tokens: Option<crate::agent_token::Client>,
     ) -> BoxFuture<'static, Result<Listed>> {
-        Box::pin(super::acp::titled::choices(self, launch))
+        Box::pin(async move {
+            let bin = install(Box::new(drop)).await?;
+            if !has_api(&bin).await {
+                return super::acp::titled::choices(self, launch).await;
+            }
+            let scratch = super::title::Scratch::new()?;
+            let ctx = past::alone(launch, scratch.path());
+            native::choices(&ctx, &bin).await
+        })
     }
 
     fn pin(&self) -> &'static str {
@@ -146,6 +185,16 @@ impl Harness for Opencode {
 }
 
 impl AcpAgent for Opencode {
+    fn harness(&self) -> HarnessInfo {
+        HarnessInfo {
+            protocol: HarnessProtocol::Acp,
+            supports_fork_at_turn: false,
+            supports_rewind: false,
+            supports_stop_task: false,
+            ..HarnessInfo::of(AgentKind::Opencode)
+        }
+    }
+
     fn shares_process(&self) -> bool {
         true
     }
@@ -184,7 +233,7 @@ impl AcpAgent for Opencode {
     }
 
     fn env(&self, cmd: &mut Command, ctx: &SessionCtx) {
-        context(cmd, ctx);
+        context(cmd, ctx, true);
     }
 
     fn output_leaves_out_thinking(&self) -> bool {
@@ -291,6 +340,47 @@ pub fn installed() -> Option<PathBuf> {
     Opencode.installed()
 }
 
+async fn has_api(bin: &Path) -> bool {
+    let bin = bin.to_path_buf();
+    let said = tokio::task::spawn_blocking(move || {
+        super::updates::installed_version(&bin, super::updates::RUN_WAIT)
+    });
+    match said.await {
+        Ok(version) => version.is_some_and(|v| major(&v) >= 2),
+        Err(e) => {
+            tracing::warn!("couldn't ask OpenCode for its version: {e}");
+            false
+        }
+    }
+}
+
+fn major(version: &str) -> u32 {
+    let number = version.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let first = number.split('.').next().unwrap_or_default();
+    first.parse().unwrap_or(0)
+}
+
+fn serve(ctx: &SessionCtx, bin: &Path) -> Result<server::Link> {
+    let key = super::acp::process_key(AgentKind::Opencode, ctx);
+    let part = || uuid::Uuid::now_v7().simple().to_string();
+    let password = part() + &part();
+    server::attach(key, &ctx.cwd, password, |password| {
+        let mut cmd = Command::new(bin);
+        cmd.args(["serve", "--stdio", "--port", "0"])
+            .current_dir(&ctx.cwd)
+            .env_remove("CORRA_TOKEN")
+            .env_remove("CORRA_TOKEN_FILE")
+            .env("OPENCODE_DISABLE_AUTOUPDATE", "1");
+        for (k, v) in &ctx.spec.agent_env {
+            cmd.env(k, v);
+        }
+        super::session_env_with_thread(&mut cmd, ctx, None);
+        context(&mut cmd, ctx, false);
+        cmd.env(server::PASSWORD, password);
+        super::child::JsonlChild::spawn(cmd, "opencode serve", "opencode", None)
+    })
+}
+
 async fn install(say: super::Say) -> Result<PathBuf> {
     if let Some(p) = installed() {
         return Ok(p);
@@ -305,7 +395,12 @@ async fn install(say: super::Say) -> Result<PathBuf> {
     install_missing(&client, &places, &release).await
 }
 
-fn with_instructions(existing: Option<&str>, file: &str, compact_off: bool) -> Option<String> {
+struct Given {
+    compact_off: bool,
+    plan_asks: bool,
+}
+
+fn with_instructions(existing: Option<&str>, file: &str, given: &Given) -> Option<String> {
     let mut config = match existing.map(str::trim).filter(|s| !s.is_empty()) {
         None => json!({}),
         Some(s) => serde_json::from_str::<Value>(s)
@@ -317,13 +412,25 @@ fn with_instructions(existing: Option<&str>, file: &str, compact_off: bool) -> O
         None | Some(Value::Null) => config["instructions"] = json!([file]),
         Some(_) => return None,
     }
-    if compact_off {
-        if !config["compaction"].is_object() {
-            config["compaction"] = json!({});
-        }
-        config["compaction"]["auto"] = false.into();
+    if given.compact_off {
+        set(&mut config, &["compaction", "auto"], json!(false));
+    }
+    if given.plan_asks {
+        let bash = ["agent", "plan", "permission", "bash"];
+        set(&mut config, &bash, json!("ask"));
     }
     Some(config.to_string())
+}
+
+fn set(config: &mut Value, at: &[&str], value: Value) {
+    let Some((key, rest)) = at.split_first() else {
+        *config = value;
+        return;
+    };
+    if !config.is_object() {
+        *config = json!({});
+    }
+    set(&mut config[*key], rest, value);
 }
 
 fn context_path(ctx: &SessionCtx, content: &str) -> PathBuf {
@@ -363,7 +470,7 @@ fn prune_old_context(dir: &Path, keep: &Path) {
     }
 }
 
-fn context(cmd: &mut Command, ctx: &SessionCtx) {
+fn context(cmd: &mut Command, ctx: &SessionCtx, plan_asks: bool) {
     let content = crate::agents::context_for_many_threads(ctx);
     let path = context_path(ctx, &content);
     let written = path
@@ -394,7 +501,11 @@ fn context(cmd: &mut Command, ctx: &SessionCtx) {
         .agent_env
         .iter()
         .any(|(k, v)| k == corra_proto::AUTO_COMPACT_VAR && v == "off");
-    match with_instructions(existing.as_deref(), &path.to_string_lossy(), compact_off) {
+    let given = Given {
+        compact_off,
+        plan_asks,
+    };
+    match with_instructions(existing.as_deref(), &path.to_string_lossy(), &given) {
         Some(config) => {
             cmd.env(CONFIG, config);
         }
@@ -643,7 +754,7 @@ async fn put(client: &reqwest::Client, places: &Places, rel: &Release) -> Result
 }
 
 #[cfg(test)]
-mod tests {
+mod config_tests {
     use super::*;
     use sha2::Digest;
 
@@ -652,20 +763,32 @@ mod tests {
     #[test]
     fn corra_s_context_joins_any_opencode_config_the_project_already_sets() {
         let file = "/home/me/context/t1.md";
+        let given = |compact_off, plan_asks| Given {
+            compact_off,
+            plan_asks,
+        };
         assert_eq!(
-            with_instructions(None, file, false).as_deref(),
+            with_instructions(None, file, &given(false, false)).as_deref(),
             Some(r#"{"instructions":["/home/me/context/t1.md"]}"#)
         );
-        let theirs =
-            r#"{"model":"anthropic/claude-sonnet-5-5","instructions":["AGENTS.local.md"]}"#;
-        let merged: Value =
-            serde_json::from_str(&with_instructions(Some(theirs), file, true).unwrap()).unwrap();
+        let theirs = r#"{"model":"anthropic/claude-sonnet-5-5","instructions":["AGENTS.local.md"],"agent":{"plan":{"model":"x/y","permission":{"bash":{"*":"allow"}}}}}"#;
+        let merged: Value = serde_json::from_str(
+            &with_instructions(Some(theirs), file, &given(true, true)).unwrap(),
+        )
+        .unwrap();
         assert_eq!(merged["model"], "anthropic/claude-sonnet-5-5");
         assert_eq!(merged["instructions"], json!(["AGENTS.local.md", file]));
         assert_eq!(merged["compaction"], json!({ "auto": false }));
-        assert_eq!(with_instructions(Some("not json"), file, false), None);
         assert_eq!(
-            with_instructions(Some(r#"{"instructions":"x"}"#), file, false),
+            merged["agent"]["plan"],
+            json!({ "model": "x/y", "permission": { "bash": "ask" } })
+        );
+        assert_eq!(
+            with_instructions(Some("not json"), file, &given(false, true)),
+            None
+        );
+        assert_eq!(
+            with_instructions(Some(r#"{"instructions":"x"}"#), file, &given(false, false)),
             None
         );
     }

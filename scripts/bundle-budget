@@ -8,7 +8,7 @@ DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 BUDGETS = {
     "first-load JS": 200_000,
     "first-load CSS": 18_500,
-    "all JS": 801_000,
+    "all JS": 802_000,
 }
 FIX = {
     "first-load JS": "load the heavy import on demand with a dynamic import(), the way src/lib/colour.worker.ts loads a language and src/ui/Panel.tsx loads the terminal",

@@ -572,11 +572,11 @@ async fn a_thread_started_on_a_lent_computer_asks_before_it_acts() {
         ("claude", "default"),
         ("codex", "read-only"),
         ("antigravity", "default"),
+        ("opencode", "askFirst"),
     ] {
         let started = start(agent).await.unwrap();
         assert_eq!(started["threads"][0]["permission_mode"], mode, "{agent}");
     }
-    assert!(start("opencode").await.is_err());
 }
 
 #[tokio::test]

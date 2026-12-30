@@ -10,7 +10,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 use tokio::sync::mpsc;
 
-use super::AcpAgent;
+use corra_proto::AgentKind;
+
 use crate::agents::SessionCtx;
 use crate::agents::child::JsonlChild;
 
@@ -170,7 +171,7 @@ impl Drop for Link {
     }
 }
 
-pub(super) fn key(agent: &dyn AcpAgent, ctx: &SessionCtx) -> String {
+pub fn key(agent: AgentKind, ctx: &SessionCtx) -> String {
     let scope = match ctx.spec.project {
         Some(p) => format!("project:{p}"),
         None => format!("cwd:{}", ctx.cwd.display()),
@@ -178,7 +179,7 @@ pub(super) fn key(agent: &dyn AcpAgent, ctx: &SessionCtx) -> String {
     let mut h = Sha256::new();
     h.update(
         serde_json::to_vec(&(
-            agent.kind().as_str(),
+            agent.as_str(),
             &scope,
             &ctx.spec.agent_env,
             &ctx.spec.context,

@@ -6,7 +6,7 @@ export const why = (e: unknown) =>
 export const sleep = (ms: number) =>
   new Promise<void>((r) => setTimeout(r, ms));
 
-function pids(): number[] {
+export function pids(): number[] {
   return fs
     .readdirSync("/proc")
     .filter((n) => /^\d+$/.test(n))

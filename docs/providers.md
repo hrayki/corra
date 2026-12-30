@@ -46,48 +46,57 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   models ask questions without waiting (`request_user_input_async`). Corra shows the same card as for any question and
   keeps the turn open until it's answered; the answer goes to Codex as a message. Codex lists its skills, which Corra
   offers after `/` and attaches to the message that names one.
-- **OpenCode** (`opencode acp`): supported, through OpenCode's own ACP server. The runner downloads OpenCode's build for
-  the machine from npm into `~/.corra/opencode/` the first time a thread needs it. It uses `opencode.api_key` (OpenCode
-  Go and Zen), `anthropic.api_key`, `openai.api_key` and `gemini.api_key`, and on a paired computer that keeps its own
-  logins, the providers OpenCode signed in to there. With none of these it runs OpenCode's free models. OpenCode 1 and 2
-  both work. OpenCode 2 refuses a second prompt while one runs, so a message sent now goes through its
-  `_session/steering`; a slash command sent then waits for the turn to end. It runs MCP tools inside scripts (its
-  `execute` tool), so the timeline shows the script and, once it ends, the first 50 calls it made: Corra's own tools
-  beside it with their results, the others under it. A shell command it leaves in the background shows as running until
-  its process ends, which the runner sees from the process ID OpenCode gives; like any background work, it doesn't keep
-  a cloud machine awake. One left running inside a script or by a subagent has no ID and doesn't show. When a model call
-  fails, OpenCode waits and tries again by itself; the thread gets a notice when that wait is 10 seconds or more, or
-  from the third retry on. OpenCode reports its compactions, which show in the timeline like Claude Code's and Codex's;
-  Antigravity doesn't report its own.
+- **OpenCode** (`opencode serve`): supported, through the [API of OpenCode's own
+  server](https://opencode.ai/docs/build/api), some of which OpenCode still calls experimental. The runner downloads
+  OpenCode's build for the machine from npm into `~/.corra/opencode/` the first time a thread needs it. It uses
+  `opencode.api_key` (OpenCode Go and Zen), `anthropic.api_key`, `openai.api_key` and `gemini.api_key`, and on a paired
+  computer that keeps its own logins, the providers OpenCode signed in to there. With none of these it runs OpenCode's
+  free models. On such a computer, a model whose provider needs a login shows a sign-in card in the thread when that
+  provider has a sign-in that works from any device: ChatGPT, the OpenCode account and SuperGrok do. It runs MCP tools
+  inside scripts (its `execute` tool), so the timeline shows the script and, once it ends, the first 50 calls it made:
+  Corra's own tools and subagents beside it, the others under it. A shell command it leaves in the background shows as
+  running until it ends, also one a script or a subagent started, and each can be stopped on its own, as can each
+  subagent; OpenCode hears of it with its next turn. Its subagents always run in the background, so their steps go on
+  after the turn that started them. When a model call fails, OpenCode waits and tries again by itself; the thread gets
+  a notice when that wait is 10 seconds or more, or from the third retry on. OpenCode 1 still works, through its ACP
+  server (`opencode acp`) and with less: no rewind, no fork from an earlier turn, no Ask first or Accept edits, and
+  nothing stops on its own.
 
 The runner keeps its own copies of all four up to date, under `~/.corra/`. An agent a cloud project's setup installed is
 used instead and left alone; the project page says when a newer version is out. One that a provider's image ships is
 passed over. See Updates
 in [architecture.md](architecture.md).
 
-Antigravity and OpenCode share one ACP client in the runner (`agents/acp/`); what differs between them is in each one's
-own file: how it's installed and updated, behind the `Harness` trait, and how it speaks ACP, behind `AcpAgent`. Claude
-Code (`agents/claude/`) and Codex (`agents/codex/`) each have their own native driver. Each harness describes what it
-can do in a `HarnessInfo` (fork, rewind, stopping one task, usage, effort, permission modes and the access each allows,
-the images each of its models takes, and how it takes each shared agent setting), and the app shows only what the
-thread's harness supports. Of the shared agent settings, Codex's attribution follows its signed-in account, Antigravity
-and OpenCode have no memory or attribution to turn off, and OpenCode sends no telemetry. Codex takes telemetry off as
-`-c analytics.enabled=false`, `-c feedback.enabled=false` and `-c otel.metrics_exporter="none"` passed directly to
-`codex app-server`. Telemetry off also stops Claude Code fetching its feature flags, which a few of its features need.
-Claude Code forks from any turn and rewinds. Codex forks from the last turn, and from an earlier one it ran through
-Corra by passing that turn's Codex id to `thread/fork` as `lastTurnId`. It rewinds with `thread/revert`, which takes
-turns out of the conversation; Corra undoes their file changes itself, as for Claude Code. Codex can't rewind a
-conversation it saved in its older format, so the runner looks at the format first (`history_mode` at the top of the
-session file) and refuses with the reason before anything changed. Antigravity forks from any message and rewinds by
-going on in such a fork. OpenCode forks its whole session, so it forks from the last turn only, when the session says it
-can, and can't rewind. Subagents, background commands and waits reach the app in one shape whichever harness ran them,
-and Corra's MCP tools are named `corra.<tool>` in the timeline whatever name the harness gave them.
+Antigravity and OpenCode 1 share one ACP client in the runner (`agents/acp/`); what differs between them is in each
+one's own file: how it's installed and updated, behind the `Harness` trait, and how it speaks ACP, behind `AcpAgent`.
+Claude Code (`agents/claude/`), Codex (`agents/codex/`) and OpenCode (`agents/opencode/`) each have their own native
+driver. Each harness describes what it can do in a `HarnessInfo` (fork, rewind, stopping one task, usage, effort,
+permission modes and the access each allows, the images each of its models takes, and how it takes each shared agent
+setting), and the app shows only what the thread's harness supports. Of the shared agent settings, Codex's attribution
+follows its signed-in account, Antigravity and OpenCode have no memory or attribution to turn off, and OpenCode sends no
+telemetry. Codex takes telemetry off as `-c analytics.enabled=false`, `-c feedback.enabled=false` and `-c
+otel.metrics_exporter="none"` passed directly to `codex app-server`. Telemetry off also stops Claude Code fetching its
+feature flags, which a few of its features need. Claude Code forks from any turn and rewinds. Codex forks from the last
+turn, and from an earlier one it ran through Corra by passing that turn's Codex id to `thread/fork` as `lastTurnId`. It
+rewinds with `thread/revert`, which takes turns out of the conversation; Corra undoes their file changes itself, as for
+Claude Code. Codex can't rewind a conversation it saved in its older format, so the runner looks at the format first
+(`history_mode` at the top of the session file) and refuses with the reason before anything changed. OpenCode forks and
+rewinds at any message, and each turn is marked with the message it ended on and its place in the conversation, since a
+fork gives every message a new ID. Antigravity forks from any message and rewinds by going on in such a fork. Subagents,
+background commands and waits reach the app in one shape whichever harness ran them, and Corra's MCP tools are named
+`corra.<tool>` in the timeline whatever name the harness gave them.
 
 Claude Code and Codex say when they answer with another model than the thread's (`tells_model_switch`), and the thread
 shows a notice with both models and the reason the agent gave. Claude Code switches the whole session when a safety
 filter stops a reply, so the thread's model becomes the new one. Codex switches one request at a time. When it lists
 the new model, the thread moves to it as well; otherwise the next turn asks for the thread's own model again. A
 subagent's switch shows as a notice only.
+
+What's still missing, which a test in `corra-proto` keeps to exactly this list: Codex and Antigravity can't turn off
+compacting when a conversation is full. Antigravity and OpenCode aren't compacted while idle, since neither says how long
+its models keep a conversation cached, and don't say when another model answers. OpenCode has no model that reviews
+actions, so no Reviewed mode. Only Codex runs in Workspace access: Claude Code and Antigravity have sandboxes that Corra
+doesn't use yet, and OpenCode has none.
 
 ## Permission modes
 
@@ -106,16 +115,20 @@ Each permission mode has an access level: what it lets the agent do without aski
 | Claude Code | **Manual**, Plan  | Accept edits |                  | Auto            |                 | Bypass permissions, Bypass everything |
 | Antigravity | **Default**, Plan | Accept edits |                  | Auto            |                 | Bypass permissions |
 | Codex       | Read-only, Plan   | Accept edits | Workspace access | **Auto review** |                 | Full access        |
-| OpenCode    |                   |              |                  |                 | **Build**, Plan | Bypass permissions |
+| OpenCode    | Ask first, Plan   | Accept edits |                  |                 | **Build**       | Bypass permissions |
 
-The mode in bold is the default. OpenCode's Plan can't edit files but runs shell commands without asking, so it ranks
-with Build. A thread whose caller allows less than Unchecked can't start on OpenCode, and the start says why. Any other
-OpenCode agent name is kept as a mode of its own. Claude Code's Plan runs read-only tools, and when Auto is available a
-classifier approves its shell commands. Antigravity's Plan is placed with Default from its description. Its Auto edits
-the workspace and runs commands in `agy`'s own sandbox, and `agy` reviews what would leave it. `agy` offers Auto only to
-some accounts, not with an API key, and only where its sandbox works, so the app shows it only when `agy` lists it. A
-thread set to Auto where it isn't offered runs in Accept edits and says so. Codex's Read-only runs commands that only
-read inside its sandbox without asking.
+The mode in bold is the default. OpenCode's Ask first and Accept edits are Corra's own: its Build agent with permission
+rules the runner sets on the session, which its subagents inherit. Those rules and Plan ask before a command unless it
+only reads. The runner decides that from the command itself (`opencode/permissions.rs`), since OpenCode's own patterns
+can't tell `cat a` from `cat a > b`. What your OpenCode config denies stays denied, and what it allows for one command
+or path stays allowed. Accept edits asks for files outside the project and in `.git`. OpenCode 1 has no Ask first or
+Accept edits, and its Plan asks before every command. Any other OpenCode agent name is kept as a mode of its own.
+Claude Code's Plan runs read-only tools, and when Auto is available a classifier approves its shell commands.
+Antigravity's Plan is placed with Default from its description. Its Auto edits the workspace and runs commands in
+`agy`'s own sandbox, and `agy` reviews what would leave it. `agy` offers Auto only to some accounts, not with an API
+key, and only where its sandbox works, so the app shows it only when `agy` lists it. A thread set to Auto where it
+isn't offered runs in Accept edits and says so. Codex's Read-only runs commands that only read inside its sandbox
+without asking.
 
 Codex has no mode of its own for taking edits and asking for the rest. In **Accept edits** it runs in the read-only
 sandbox, where it asks for each edit, and the runner says yes to one that stays in the workspace and out of `.git`,

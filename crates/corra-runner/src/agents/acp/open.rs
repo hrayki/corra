@@ -32,7 +32,7 @@ pub(super) async fn initialize_acp(acp: &mut Acp, st: &mut State) -> Result<()> 
         acp.program,
         init["agentInfo"]["version"].as_str().unwrap_or("?")
     );
-    let harness = HarnessInfo::of(st.agent.kind()).with_acp_capabilities(&init);
+    let harness = st.agent.harness().with_acp_capabilities(&init);
     st.harness = st.agent.can(&init, harness);
     st.inject = inject_of(&init);
     st.quota = super::quota::offered(&init);

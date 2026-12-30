@@ -13,6 +13,10 @@ use crate::agents::Harness;
 use crate::agents::SessionCtx;
 
 pub trait AcpAgent: Harness {
+    fn harness(&self) -> HarnessInfo {
+        HarnessInfo::of(self.kind())
+    }
+
     fn shares_process(&self) -> bool {
         false
     }

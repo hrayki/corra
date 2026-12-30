@@ -38,7 +38,9 @@ use children::{Child, on_child, on_child_update, on_side};
 pub use left::Task;
 use open::{authenticate, initialize_acp, open_session, respawn_without_bypass};
 use settings::apply_settings;
+pub use shared::key as process_key;
 use steer::{Steers, drop_steers, nudge, on_steer_reply, say};
+pub use stream::retry_news;
 use stream::{on_timers, on_update};
 use tools::Tool;
 pub use tools::{ASKED, SCRIPT};
@@ -195,7 +197,7 @@ impl Acp {
         spawn: impl FnOnce() -> Result<JsonlChild>,
     ) -> Result<Acp> {
         if agent.shares_process() {
-            let key = shared::key(agent, ctx);
+            let key = shared::key(agent.kind(), ctx);
             let link = shared::attach_or_spawn(key, &ctx.cwd, agent.program(), spawn)?;
             Ok(Acp::from_shared(agent, link, bypass))
         } else {
@@ -602,7 +604,7 @@ fn mode_for(permission: &str, available: &[String]) -> Option<String> {
     available.iter().find(|a| a.as_str() == alt).cloned()
 }
 
-fn effort_for(effort: &str, available: &[Choice]) -> Option<String> {
+pub(super) fn effort_for(effort: &str, available: &[Choice]) -> Option<String> {
     if let Some(c) = available
         .iter()
         .find(|c| c.id.eq_ignore_ascii_case(effort) || c.name.eq_ignore_ascii_case(effort))
@@ -742,7 +744,7 @@ impl State {
             quota_asked: None,
             limit_resets: None,
             agent,
-            harness: HarnessInfo::of(agent.kind()),
+            harness: agent.harness(),
             inject: Inject::None,
             servers: servers
                 .iter()

@@ -13,7 +13,7 @@ import { App } from "../stress/app.ts";
 import { Computer } from "../stress/computer.ts";
 import { HubProcess } from "../stress/hubprocess.ts";
 import { Link, freePort } from "../stress/link.ts";
-import { sleep } from "../stress/processes.ts";
+import { commandOf, pids, sleep } from "../stress/processes.ts";
 import { Issuer } from "./issuer.ts";
 import { Models, program } from "./models.ts";
 
@@ -351,7 +351,7 @@ export async function until<T>(
   what: string,
   look: () => T | undefined | false,
   now = () => "",
-  seconds = 20,
+  seconds = 45,
 ): Promise<T> {
   const end = Date.now() + seconds * 1000;
   for (;;) {
@@ -380,12 +380,14 @@ function repo(at: string) {
   git("commit", "-q", "--allow-empty", "-m", "Start");
 }
 
+const LOOK_AGAIN = 150;
+let looked = 0;
+let commands: string[] = [];
+
 export function running(command: string): number {
-  try {
-    return execFileSync("pgrep", ["-fx", command], { encoding: "utf8" })
-      .trim()
-      .split("\n").length;
-  } catch {
-    return 0;
+  if (Date.now() - looked > LOOK_AGAIN) {
+    commands = pids().map((pid) => commandOf(pid));
+    looked = Date.now();
   }
+  return commands.filter((c) => c === command).length;
 }

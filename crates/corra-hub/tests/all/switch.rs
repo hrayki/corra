@@ -365,7 +365,7 @@ async fn a_machine_gets_only_the_sign_ins_its_threads_use() {
 }
 
 #[tokio::test]
-async fn an_agent_without_a_mode_as_careful_starts_in_its_usual_one() {
+async fn a_careful_thread_switched_to_opencode_still_asks_first() {
     let r = room().await;
     let manual = AgentSettings {
         permission_mode: Some("default".into()),
@@ -374,5 +374,5 @@ async fn an_agent_without_a_mode_as_careful_starts_in_its_usual_one() {
     r.hub.update_settings(r.thread, manual).await.unwrap();
     r.switch(AgentKind::Opencode).await;
     let mode = r.now().await.settings.permission_mode;
-    assert_eq!(mode.as_deref(), Some("build"));
+    assert_eq!(mode.as_deref(), Some("askFirst"));
 }

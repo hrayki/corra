@@ -13,7 +13,7 @@ use super::turn::{NOT_THE_USER, finish_turn, start_turn};
 use super::{Acp, AcpAgent, State, on_session_update};
 use crate::agents::{AgentOut, Loaded, SessionCtx, SignedOut, Wanted};
 
-pub(super) fn detached(
+pub fn detached(
     agent: &'static dyn AcpAgent,
     cwd: PathBuf,
     launch: AgentLaunch,
