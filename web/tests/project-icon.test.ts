@@ -116,11 +116,8 @@ const svgIcon = Buffer.from(
 const chooseIcon = (page: Page) =>
   page.getByLabel('Choose icon image').setInputFiles({ name: 'logo.svg', mimeType: 'image/svg+xml', buffer: svgIcon })
 
-const allIconsFailed = (page: Page) =>
-  page.waitForFunction(() => {
-    const images = [...document.querySelectorAll('img[src^="/blob/"]')]
-    return images.length > 0 && images.every((img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth === 0)
-  })
+const lettersShow = (page: Page) =>
+  page.waitForFunction(() => !document.querySelector('img[src^="/blob/"]') && document.querySelectorAll('.project-tile').length > 1)
 
 const allIconsLoaded = (page: Page) =>
   page.waitForFunction(() => {
@@ -128,33 +125,41 @@ const allIconsLoaded = (page: Page) =>
     return images.length > 0 && images.every((img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0)
   })
 
-test('a project icon that failed retries once the hub connects again', async () => {
-  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } })
-  const page = await context.newPage()
-  const sha = '1'.repeat(64)
-  blobRequests.length = 0
-  failingBlobs.add(sha)
-  try {
-    await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
-    await page.locator('aside').getByText('project one').waitFor()
-    await page.evaluate(() => window.setHubConnection(false))
-    await chooseIcon(page)
-    await allIconsFailed(page)
-    const failed = [...blobRequests]
-    assert.ok(failed.length > 0)
-    assert.ok(failed.every((url) => url === `/blob/${sha}?type=image%2Fpng`))
+for (const [name, comeBack] of [
+  ['once the hub connects again', (page: Page) => page.evaluate(() => window.setHubConnection(true))],
+  ['by itself after a pause', (page: Page) => page.clock.fastForward(60_000)],
+] as const) {
+  test(`a project icon that failed shows the project's letter and loads ${name}`, async () => {
+    const context = await browser.newContext({ viewport: { width: 1100, height: 800 } })
+    const page = await context.newPage()
+    const sha = '1'.repeat(64)
+    blobRequests.length = 0
+    failingBlobs.add(sha)
+    try {
+      await page.clock.install()
+      await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
+      await page.locator('aside').getByText('project one').waitFor()
+      await page.evaluate(() => window.setHubConnection(false))
+      await page.clock.pauseAt(Date.now() + 3_600_000)
+      await chooseIcon(page)
+      await page.waitForFunction(() => window.iconCalls.some((c) => c.op === 'set_project_icon'))
+      while (blobRequests.length === 0) await page.evaluate(() => null)
+      await lettersShow(page)
+      const failed = [...blobRequests]
+      assert.ok(failed.every((url) => url === `/blob/${sha}?type=image%2Fpng`))
 
-    failingBlobs.delete(sha)
-    await page.evaluate(() => window.setHubConnection(true))
-    await allIconsLoaded(page)
-    const retried = blobRequests.slice(failed.length)
-    assert.ok(retried.length > 0)
-    assert.ok(retried.every((url) => url === `/blob/${sha}?type=image%2Fpng&retry=1`))
-  } finally {
-    failingBlobs.delete(sha)
-    await context.close()
-  }
-})
+      failingBlobs.delete(sha)
+      await comeBack(page)
+      await allIconsLoaded(page)
+      const again = blobRequests.slice(failed.length)
+      assert.ok(again.length > 0)
+      assert.ok(again.every((url) => url === `/blob/${sha}?type=image%2Fpng&retry=1`))
+    } finally {
+      failingBlobs.delete(sha)
+      await context.close()
+    }
+  })
+}
 
 const projectPage = async (page: Page) => {
   await page.goto(`${base}tests/project-icon/index.html#/project/11111111-1111-4111-8111-111111111111`)
