@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createSignal, type JSX } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createSignal, on, type JSX } from 'solid-js'
 import { hubConnected, state } from '../../lib/state'
 import { chatgpt } from '../../lib/hub'
 import { useAction } from '../../lib/action'
@@ -157,9 +157,7 @@ type Waiting = Extract<ChatgptSignIn, { state: 'waiting' }>
 
 function Codex() {
   const { run, busy, error } = useAction()
-  createEffect(() => {
-    if (hubConnected()) void run(() => chatgpt('chatgpt_auth'))
-  })
+  createEffect(on(hubConnected, (up) => up && void run(() => chatgpt('chatgpt_auth'))))
   const auth = () => state.chatgpt
   const act = (op: Parameters<typeof chatgpt>[0]) => run(() => chatgpt(op))
   const unset = () => auth()?.state === 'signed_out' && !hasSecret('openai.api_key') && !hasSecret('codex.access_token')

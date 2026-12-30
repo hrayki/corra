@@ -107,7 +107,7 @@ export function EnvVars() {
 function EnvRow(props: { e: EnvSecret }) {
   const [open, setOpen] = createSignal(false)
   const [draft, setDraft] = createSignal(EMPTY)
-  const { run, busy, error, fail, clear } = useAction()
+  const { run, busy, error, clear } = useAction()
   const users = () => usedBy(props.e.key).map((p) => p.name)
   const used = () => (users().length > 1 ? counted(users().length, 'project') : (users()[0] ?? 'Not used'))
   const changed = () => draft().label.trim() !== props.e.label || draft().var.trim() !== props.e.var || !!draft().value
@@ -147,7 +147,7 @@ function EnvRow(props: { e: EnvSecret }) {
                 ? `Removes ${props.e.var} and its value. ${listed(users())} will run without it.`
                 : `Removes ${props.e.var} and its value. No project uses it.`
             }
-            onConfirm={() => deleteEnv(props.e.key).catch((e) => fail(errorText(e)))}
+            onConfirm={() => run(() => deleteEnv(props.e.key))}
           />
           <Show when={users().length > 1}>
             <span class="ml-auto text-[12.5px] text-mute">Used by {listed(users())}</span>

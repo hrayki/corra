@@ -75,6 +75,7 @@ export function DesktopSetup(props: { canBack?: boolean; onBack?: () => void }) 
       await refreshHubs()
     } catch (e) {
       setError(errorText(e))
+      return false
     }
   }
 

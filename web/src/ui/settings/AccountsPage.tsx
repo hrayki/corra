@@ -1,5 +1,5 @@
 import X from 'lucide-solid/icons/x'
-import { For, Match, Show, Switch, createEffect, createSignal } from 'solid-js'
+import { For, Match, Show, Switch, createEffect, createSignal, on } from 'solid-js'
 import { providers } from '../../lib/catalog'
 import { HOSTS, hostKey } from '../../lib/hosts'
 import type { ProviderInfo } from '../../proto/ProviderInfo'
@@ -7,7 +7,7 @@ import type { GithubSignIn } from '../../proto/GithubSignIn'
 import type { Tone } from '../../lib/status'
 import { github } from '../../lib/hub'
 import { hubConnected, state } from '../../lib/state'
-import { errorText, useAction } from '../../lib/action'
+import { useAction } from '../../lib/action'
 import { call } from '../../lib/transport'
 import { ExaIcon, GitHubIcon, ProviderIcon } from '../icons'
 import { AddLabel, Btn, IconBtn, InlineConfirm, addRowClass } from '../controls'
@@ -42,19 +42,14 @@ type SignedOut = Extract<GithubSignIn, { state: 'signed_out' }>
 type Waiting = Extract<GithubSignIn, { state: 'waiting' }>
 
 function GitHub() {
-  const [error, setError] = createSignal('')
+  const { runEach, error } = useAction()
+  const act = (op: Parameters<typeof github>[0]) => runEach(() => github(op))
   const [open, setOpen] = createSignal(false)
-  createEffect(() => {
-    if (hubConnected()) void github('github_auth').catch((e) => setError(errorText(e)))
-  })
+  createEffect(on(hubConnected, (up) => up && void act('github_auth')))
   const auth = () => state.github
   createEffect(() => {
     if (auth()?.state === 'waiting') setOpen(true)
   })
-  const act = (op: Parameters<typeof github>[0]) => {
-    setError('')
-    return github(op).catch((e) => setError(errorText(e)))
-  }
   const standing = (): { tone: Tone; text: string } => {
     const a = auth()
     switch (a?.state) {
