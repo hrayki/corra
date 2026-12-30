@@ -56,8 +56,17 @@ impl Uploads {
         }
     }
 
-    fn cancel(&self, transfer: &str) {
-        self.inflight.lock().unwrap().remove(transfer);
+}
+
+struct Passing<'a> {
+    uploads: &'a Uploads,
+    transfer: String,
+    pump: tokio::task::AbortHandle,
+}
+impl Drop for Passing<'_> {
+    fn drop(&mut self) {
+        self.uploads.inflight.lock().unwrap().remove(&self.transfer);
+        self.pump.abort();
     }
 }
 
@@ -159,11 +168,16 @@ impl crate::hub::Hub {
                 }
             }
         });
-        let res = self
+        let _passing = Passing {
+            uploads: self.uploads(),
+            transfer: transfer.clone(),
+            pump: pump.abort_handle(),
+        };
+        let landed = self
             .runner_request_until(
                 machine,
                 RunnerRequest::ReceiveUpload {
-                    transfer: transfer.clone(),
+                    transfer,
                     thread,
                     name,
                 },
@@ -172,10 +186,8 @@ impl crate::hub::Hub {
                     UPLOAD_STALL,
                 ),
             )
-            .await;
-        self.uploads().cancel(&transfer);
-        pump.abort();
-        Ok(serde_json::from_value(res?)?)
+            .await?;
+        Ok(serde_json::from_value(landed)?)
     }
 
     pub(crate) async fn hand_over_copies(
@@ -287,3 +299,25 @@ mod tests {
         watching.await.unwrap();
     }
 }
+
+    #[tokio::test]
+    async fn an_upload_dropped_before_the_machine_took_it_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = crate::hub::tests::hub_with(1 << 30, dir.path()).await;
+        let machine = corra_proto::new_id();
+        let (tx, mut asked) = mpsc::unbounded_channel();
+        hub.attach_runner(machine, tx, Default::default()).await;
+        let (body, sent) = mpsc::unbounded_channel::<ChunkItem>();
+        body.send(Ok(Bytes::from_static(b"half"))).unwrap();
+        let sent = futures_util::stream::unfold(sent, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let body_of = Body::from_stream(sent);
+        let upload = hub.pass_upload(machine, corra_proto::new_id(), "a.png".into(), body_of);
+        tokio::select! {
+            _ = upload => panic!("nobody took the upload"),
+            _ = asked.recv() => {}
+        }
+        body.closed().await;
+        assert!(hub.uploads().inflight.lock().unwrap().is_empty());
+    }
