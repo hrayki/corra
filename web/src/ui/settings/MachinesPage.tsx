@@ -311,7 +311,7 @@ function PairComputer() {
     }),
   )
   const computers = () => Object.values(state.machines).filter((m) => paired(m.provider) && m.status !== 'destroyed').length
-  createEffect(on(computers, (now, before) => before !== undefined && now > before && setPairing(null), { defer: true }))
+  createEffect(on(computers, (now, before) => before !== undefined && now > before && setPairing(null)))
   return (
     <div>
       <Show when={pairing()} fallback={<AddRow label="Pair a computer" disabled={start.busy()} onClick={startPair} />}>
