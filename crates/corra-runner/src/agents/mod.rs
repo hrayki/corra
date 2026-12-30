@@ -860,11 +860,7 @@ async fn up_to_date(ctx: &SessionCtx, first: Option<&Message>) -> Option<String>
         None => None,
     };
     let mut baseline = ctx.baseline.lock().await;
-    for (name, path) in crate::git::repos(&ctx.cwd) {
-        if let Ok(sha) = crate::git::snapshot(&path).await {
-            baseline.push((name, sha));
-        }
-    }
+    baseline.extend(crate::git::snapshots(&ctx.cwd).await);
     note
 }
 

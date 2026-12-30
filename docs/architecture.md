@@ -327,13 +327,13 @@ the session first and each subagent after its parent, which adds what the machin
 One this machine exported or imported just like that and still has is left out. When a project changes provider or kind,
 its open threads follow it: the hub deletes the old machine once no thread on it is working, waiting for an answer or
 busy in the background, and each one's session files are saved, and their next messages go to the new machine as for any
-machine that's gone. Until then they stay on the old one. What isn't pushed is lost with it, so the project page first asks the old machine, waking it,
-for what would be lost (`UnpushedWork`) and shows it: commits no remote has on any branch, stashes, changed files in
-every worktree of the project's repos, and files in its folder outside a repo. A check that fails counts as not checked,
-never as clean. Only a change made this way takes open threads along: a machine an older hub left behind, having said
-its open threads keep it, stays until they're settled (`machines.replaced_at`). `projects.save` refuses the change while
-anything would be lost, unless `lose_unpushed` is given. A size someone chose moves with the project; otherwise the
-project gets the new provider's usual one.
+machine that's gone. Until then they stay on the old one. What isn't pushed is lost with it, so the project page first
+asks the old machine, waking it, for what would be lost (`UnpushedWork`) and shows it: commits no remote has on any
+branch, stashes, changed files in every worktree of the project's repos, and files in its folder outside a repo. A check
+that fails counts as not checked, never as clean. Only a change made this way takes open threads along: a machine an
+older hub left behind, having said its open threads keep it, stays until they're settled (`machines.replaced_at`).
+`projects.save` refuses the change while anything would be lost, unless `lose_unpushed` is given. A size someone chose
+moves with the project; otherwise the project gets the new provider's usual one.
 
 The line that pairs a computer runs `/pair/<code>` from the hub, which is `crates/corra-hub/src/pair.sh` with the hub's
 address and the code filled in. It downloads the runner from `/pair/<code>/runner`, which works while the code does, and

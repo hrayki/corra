@@ -297,63 +297,65 @@ pub async fn changes(repo: &Path, from: &str, to: &str) -> Result<Vec<FileChange
         .collect())
 }
 
+pub async fn snapshots(root: &Path) -> Checkpoints {
+    let taken = repos(root).into_iter().map(async |(name, path)| {
+        let sha = snapshot(&path).await.ok()?;
+        Some((name, sha))
+    });
+    let taken = side_by_side(taken, crate::HOST.cores).await;
+    taken.into_iter().flatten().collect()
+}
+
 pub async fn checkpoint_all(
     root: &Path,
     thread: &str,
     turn: &str,
     before: &[(String, String)],
 ) -> Vec<RepoCheckpoint> {
-    let mut out = vec![];
-    for (name, path) in repos(root) {
-        let Ok(after) = snapshot(&path).await else {
-            continue;
-        };
-        let prev = before
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, s)| s.clone());
-        let files = match &prev {
-            Some(b) if *b != after => changes(&path, b, &after).await.unwrap_or_default(),
-            Some(_) => vec![],
-            None => vec![],
-        };
+    let taken = repos(root).into_iter().map(|(name, path)| {
+        let prev = before.iter().find(|(n, _)| *n == name);
+        checkpoint(name, path, thread, turn, prev.map(|(_, s)| s.clone()))
+    });
+    let taken = side_by_side(taken, crate::HOST.cores).await;
+    taken.into_iter().flatten().collect()
+}
+
+async fn checkpoint(
+    name: String,
+    path: PathBuf,
+    thread: &str,
+    turn: &str,
+    prev: Option<String>,
+) -> Option<RepoCheckpoint> {
+    let after = snapshot(&path).await.ok()?;
+    let files = match &prev {
+        Some(b) if *b != after => changes(&path, b, &after).await.unwrap_or_default(),
+        Some(_) | None => vec![],
+    };
+    let keep = async |to: String, sha: &str| {
         let _ = git(
             &path,
-            &["update-ref", &format!("refs/corra/{thread}/{turn}"), &after],
+            &["update-ref", &format!("refs/corra/{thread}/{to}"), sha],
             &[],
         )
         .await;
-        if let Some(b) = &prev {
-            let _ = git(
-                &path,
-                &[
-                    "update-ref",
-                    &format!("refs/corra/{thread}/{turn}.before"),
-                    b,
-                ],
-                &[],
-            )
-            .await;
-        }
-        let _ = git(
-            &path,
-            &["update-ref", &format!("refs/corra/{thread}/latest"), &after],
-            &[],
-        )
-        .await;
-        let branch = git(&path, &["branch", "--show-current"], &[])
-            .await
-            .ok()
-            .filter(|b| !b.is_empty());
-        out.push(RepoCheckpoint {
-            repo: name,
-            before: prev,
-            after,
-            branch,
-            files,
-        });
+    };
+    keep(turn.to_string(), &after).await;
+    if let Some(b) = &prev {
+        keep(format!("{turn}.before"), b).await;
     }
-    out
+    keep("latest".into(), &after).await;
+    let branch = git(&path, &["branch", "--show-current"], &[])
+        .await
+        .ok()
+        .filter(|b| !b.is_empty());
+    Some(RepoCheckpoint {
+        repo: name,
+        before: prev,
+        after,
+        branch,
+        files,
+    })
 }
 
 pub fn proxy_env_pairs(
