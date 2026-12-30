@@ -107,6 +107,11 @@ pub fn threads_in_project(c: &Connection, project: ProjectId) -> rusqlite::Resul
     st.query_map([project.to_string()], row_thread)?.collect()
 }
 
+pub fn nested_threads(c: &Connection, parent: ThreadId) -> rusqlite::Result<Vec<Thread>> {
+    let mut st = c.prepare(&format!("{THREAD_SELECT} WHERE started_by = ?1 AND nested"))?;
+    st.query_map([parent.to_string()], row_thread)?.collect()
+}
+
 pub fn insert_thread(tx: &Transaction, t: &Thread) -> rusqlite::Result<usize> {
     let id = t.id.to_string();
     let gone: bool = tx.query_row(

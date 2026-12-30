@@ -1448,6 +1448,11 @@ impl Db {
             .await
     }
 
+    pub(crate) async fn nested_threads(&self, parent: ThreadId) -> Result<Vec<Thread>> {
+        self.read(move |c| corra_core::threads::nested_threads(c, parent))
+            .await
+    }
+
     pub async fn insert_thread(&self, t: &Thread) -> Result<()> {
         self.insert_thread_with(t, |_| Ok(())).await
     }

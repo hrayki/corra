@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::lock_of;
 use crate::hub::{Background, Hub};
+use crate::session_files::saved_since_its_turn;
 
 fn alike(c: &Connection, t: &Thread) -> rusqlite::Result<Option<(String, Vec<ThreadId>)>> {
     let repo: Option<String> = c
@@ -104,13 +105,7 @@ impl Hub {
         if t.project == to.id {
             bail!("{} is already in {}", t.title, to.name);
         }
-        let mut family: Vec<Thread> = self
-            .db
-            .threads()
-            .await?
-            .into_iter()
-            .filter(|n| n.nested && n.started_by == Some(t.id))
-            .collect();
+        let mut family = self.db.nested_threads(t.id).await?;
         family.push(t);
         family.sort_by_key(|t| t.id);
         let mut held = vec![];
@@ -171,12 +166,12 @@ impl Hub {
         let Some(m) = self.db.machine(id).await? else {
             return Ok(());
         };
+        let thread = t.id;
         if self.machine_gone(&m).await?
             || self
                 .db
-                .sessions_saved_since_their_turn(id)
+                .read(move |c| saved_since_its_turn(c, thread))
                 .await?
-                .contains(&t.id)
         {
             return Ok(());
         }

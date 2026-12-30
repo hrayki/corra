@@ -1734,14 +1734,9 @@ impl Hub {
     }
 
     pub(crate) async fn open_nested(&self, parent: ThreadId) -> Result<Vec<Thread>> {
-        let mut all = self.db.threads().await?;
-        all.retain(|t| {
-            t.nested
-                && t.started_by == Some(parent)
-                && t.settled_at.is_none()
-                && t.hidden_at.is_none()
-        });
-        Ok(all)
+        let mut nested = self.db.nested_threads(parent).await?;
+        nested.retain(|t| t.settled_at.is_none() && t.hidden_at.is_none());
+        Ok(nested)
     }
 
     async fn settle_nested(self: &Arc<Self>, parent: ThreadId) -> Result<()> {
@@ -1963,13 +1958,7 @@ impl Hub {
     }
 
     async fn delete_with_nested_at(self: &Arc<Self>, t: &Thread, at: Option<Hlc>) -> Result<()> {
-        let mut gone: Vec<Thread> = self
-            .db
-            .threads()
-            .await?
-            .into_iter()
-            .filter(|n| n.nested && n.started_by == Some(t.id))
-            .collect();
+        let mut gone = self.db.nested_threads(t.id).await?;
         gone.push(t.clone());
         let own_root = match t.started_by {
             Some(s) => self.db.thread(s).await?.map(|s| s.cwd),
