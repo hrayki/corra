@@ -334,7 +334,7 @@ async fn a_restore_stopped_partway_goes_on_from_the_files_already_there() {
     assert!(!there.path().join("conv.db").exists());
 
     asked.lock().unwrap().clear();
-    pass.add_permits(1);
+    pass.add_permits(2);
     second
         .restore(AgentKind::Claude, r.thread, there.path())
         .await
