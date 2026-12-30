@@ -1171,6 +1171,7 @@ impl Hub {
             self.close_tunnels(crate::tunnels::tunnels().forget_machine(machine));
             self.release_runner(machine, conn_id);
             self.requests.drop_machine(machine);
+            self.unsaved.gone();
             match self.offline_if_gone_locked(machine).await {
                 Ok(offline) => offline,
                 Err(e) => {

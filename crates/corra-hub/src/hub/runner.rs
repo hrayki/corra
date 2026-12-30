@@ -2064,12 +2064,22 @@ enum Standing {
 }
 
 const SAVES_WITHIN: Duration = Duration::from_secs(20);
+const SAVES_AT_MOST: Duration = Duration::from_secs(5 * 60);
+const SAVES_IN_ALL: Duration = Duration::from_secs(10 * 60);
+const CHUNKS_A_SECOND: u64 = 16;
 
 #[derive(Default)]
 pub(super) struct Unsaved {
     threads: std::sync::Mutex<HashMap<MachineId, HashSet<ThreadId>>>,
     failing: std::sync::Mutex<HashSet<(MachineId, ThreadId)>>,
     answered: tokio::sync::Notify,
+    moves_until: std::sync::Mutex<HashMap<MachineId, tokio::time::Instant>>,
+}
+
+impl Unsaved {
+    pub(super) fn gone(&self) {
+        self.answered.notify_waiters();
+    }
 }
 
 impl Hub {
@@ -2222,6 +2232,7 @@ impl Hub {
             )
             .await;
         }
+        self.saves_move(machine, 0);
         self.unsaved.answered.notify_waiters();
     }
 
@@ -2238,26 +2249,38 @@ impl Hub {
             .retain(|f| !asked.contains(f));
         let ask = self.ask_to_save(m.id).await?;
         self.send_runner(m.id, ask)?;
-        let saved = async {
-            loop {
-                let answered = self.unsaved.answered.notified();
-                tokio::pin!(answered);
-                answered.as_mut().enable();
-                let left = self.unsaved_threads(m).await?;
-                let waits = {
-                    let failing = self.unsaved.failing.lock().unwrap();
-                    left.iter().any(|t| !failing.contains(&(m.id, t.id)))
-                };
-                if !waits {
-                    return Ok(left);
-                }
-                answered.await;
+        self.saves_move(m.id, 0);
+        let end = tokio::time::Instant::now() + SAVES_IN_ALL;
+        loop {
+            let answered = self.unsaved.answered.notified();
+            tokio::pin!(answered);
+            answered.as_mut().enable();
+            let left = self.unsaved_threads(m).await?;
+            let waits = {
+                let failing = self.unsaved.failing.lock().unwrap();
+                left.iter().any(|t| !failing.contains(&(m.id, t.id)))
+            };
+            let until = self.unsaved.moves_until.lock().unwrap().get(&m.id).copied();
+            let until = until.map(|at| at.min(end));
+            let Some(until) = until.filter(|at| waits && *at > tokio::time::Instant::now()) else {
+                return Ok(left);
+            };
+            if !self.runner_connected(m.id) {
+                return Ok(left);
             }
-        };
-        match tokio::time::timeout(SAVES_WITHIN, saved).await {
-            Ok(left) => left,
-            Err(_) => self.unsaved_threads(m).await,
+            tokio::select! {
+                () = answered => {}
+                () = tokio::time::sleep_until(until) => {}
+            }
         }
+    }
+
+    pub fn saves_move(&self, machine: MachineId, chunks_left: u64) {
+        let left = Duration::from_secs(chunks_left / CHUNKS_A_SECOND);
+        let until = tokio::time::Instant::now() + (SAVES_WITHIN + left).min(SAVES_AT_MOST);
+        let mut moves = self.unsaved.moves_until.lock().unwrap();
+        let known = moves.entry(machine).or_insert(until);
+        *known = until.max(*known);
     }
 
     async fn unsaved_threads(&self, m: &Machine) -> Result<Vec<Thread>> {

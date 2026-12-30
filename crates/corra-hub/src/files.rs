@@ -20,13 +20,19 @@ async fn machine_of(s: &AppState, headers: &HeaderMap) -> Option<corra_proto::Ma
 }
 
 async fn allowed(s: &AppState, headers: &HeaderMap, thread: ThreadId) -> bool {
-    let Some(m) = machine_of(s, headers).await else {
-        return false;
-    };
-    if s.hub.outsiders().arriving_from(thread) == Some(m) {
-        return true;
-    }
-    matches!(s.hub.db().thread(thread).await, Ok(Some(t)) if t.machine == Some(m))
+    saves_from(s, headers, thread).await.is_some()
+}
+
+async fn saves_from(
+    s: &AppState,
+    headers: &HeaderMap,
+    thread: ThreadId,
+) -> Option<corra_proto::MachineId> {
+    let m = machine_of(s, headers).await?;
+    let arrives = s.hub.outsiders().arriving_from(thread) == Some(m);
+    let holds =
+        arrives || matches!(s.hub.db().thread(thread).await, Ok(Some(t)) if t.machine == Some(m));
+    holds.then_some(m)
 }
 
 async fn may_read(s: &AppState, headers: &HeaderMap, thread: ThreadId) -> bool {
@@ -112,11 +118,14 @@ pub async fn missing(
     UrlPath(thread): UrlPath<ThreadId>,
     Json(needed): Json<Needed>,
 ) -> Response {
-    if !allowed(&s, &headers, thread).await {
+    let Some(machine) = saves_from(&s, &headers, thread).await else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     match s.hub.missing_chunks(needed.chunks).await {
-        Ok(m) => Json(m).into_response(),
+        Ok(m) => {
+            s.hub.saves_move(machine, m.missing.len() as u64);
+            Json(m).into_response()
+        }
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }
@@ -142,9 +151,10 @@ pub async fn put_chunk(
     UrlPath((thread, sha256)): UrlPath<(ThreadId, String)>,
     body: Bytes,
 ) -> Response {
-    if !allowed(&s, &headers, thread).await {
+    let Some(machine) = saves_from(&s, &headers, thread).await else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
+    s.hub.saves_move(machine, 0);
     match s.hub.put_chunk(&sha256, body).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),

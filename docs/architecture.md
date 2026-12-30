@@ -261,7 +261,9 @@ on working, and one that hasn't is deleted before another is made. A machine tol
 hub restarts in the middle of a wake, starts one: the start script holds a lock while it looks for a runner and fetches
 it. A setup the hub couldn't start on a machine that did start runs before the next message goes there. Delete machine on
 the project page or in Settings deletes the machine and its disk. It first asks the machine to save the session files the
-hub doesn't have the latest of; if some can't be saved, it names those threads and deletes only once told to anyway, and
+hub doesn't have the latest of, and waits while they arrive: 20 seconds after the last sign of one, longer by what the
+runner said is still to come at 1 MB/s, at most five minutes at a time and ten in all. If some can't be saved, it names
+those threads and deletes only once told to anyway, and
 `machines.destroy` takes `anyway` for that. Deleting a project doesn't wait for its machine: the hub first records that
 the machine is being deleted, and keeps trying, also after a restart, until its provider has deleted it. The sidebar
 shows a project only while it has threads; New thread starts one in any of

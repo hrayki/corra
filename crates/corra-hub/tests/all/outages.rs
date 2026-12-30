@@ -409,3 +409,60 @@ async fn a_project_goes_at_once_and_a_restarted_hub_still_deletes_its_machine() 
     assert_eq!(status(&hub, &m).await, MachineStatus::Destroyed);
     assert!(!again.has("box of a"));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_conversation_still_on_its_way_to_the_hub_is_waited_for_before_its_machine_goes() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, cloud) = hub_with(dir.path(), Cloud::default()).await;
+    let p = project(&hub, "a").await;
+    let (m, (tx, mut rx)) = awake(&hub, &cloud, &p).await;
+    let t = thread(&hub, &p, m.id).await;
+    is(&hub, t, ThreadStatus::Idle).await;
+    let saved = |ok: bool| RunnerMsg::Saved {
+        thread: t,
+        ok,
+        error: (!ok).then(|| "offline".into()),
+    };
+    hub.from_runner(m.id, &tx, saved(false)).await.unwrap();
+    let sending = async {
+        while !matches!(rx.recv().await, Some(HubMsg::SaveSessions { .. })) {}
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            hub.saves_move(m.id, 0);
+        }
+        hub.saves_move(m.id, 1600);
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        hub.from_runner(m.id, &tx, saved(true)).await.unwrap();
+    };
+    let (left, ()) = tokio::join!(lifecycle::delete_once_saved(&hub, m.id), sending);
+    assert!(left.unwrap().is_empty());
+    assert_eq!(status(&hub, &m).await, MachineStatus::Destroyed);
+}
+
+#[tokio::test]
+async fn a_machine_that_leaves_while_it_saves_is_waited_for_no_longer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, cloud) = hub_with(dir.path(), Cloud::default()).await;
+    let p = project(&hub, "a").await;
+    let (m, _) = awake(&hub, &cloud, &p).await;
+    let t = thread(&hub, &p, m.id).await;
+    is(&hub, t, ThreadStatus::Idle).await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let conn = hub
+        .attach_runner(m.id, tx.clone(), Default::default())
+        .await;
+    let failed = RunnerMsg::Saved {
+        thread: t,
+        ok: false,
+        error: Some("offline".into()),
+    };
+    hub.from_runner(m.id, &tx, failed).await.unwrap();
+    let leaving = async {
+        while !matches!(rx.recv().await, Some(HubMsg::SaveSessions { .. })) {}
+        hub.runner_gone(m.id, conn, None).await;
+    };
+    let (left, ()) = tokio::join!(lifecycle::delete_once_saved(&hub, m.id), leaving);
+    assert_eq!(left.unwrap().len(), 1);
+}
