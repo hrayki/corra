@@ -2,7 +2,7 @@
 
 ![Corra with a thread open: an agent is adding tides to a harbour map](docs/corra.webp)
 
-Corra is a home for coding agents. It runs Claude Code, Codex, OpenCode and Antigravity on machines in the cloud or your
+Corra is a home for coding agents. It runs Antigravity, Claude Code, Codex and OpenCode on machines in the cloud or your
 own, and they carry on when you close the laptop.
 
 *Corra* is the Irish word for herons. See it at [corra.build](https://corra.build).
