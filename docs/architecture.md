@@ -1121,7 +1121,10 @@ The margins beside the message box scroll the chat too (`Gutter.tsx`), by wheel 
 Attachments, screenshots and photos included, upload over HTTP to the thread's machine, waking it if needed, before the
 message goes, and stay in `~/.corra/uploads/<thread>` until the thread is deleted; the message carries only their paths.
 While that machine is awake a file uploads as soon as it's attached, up to three at once, and the app sends the same
-file to the same thread and machine only once within ten minutes (`web/src/lib/upload.ts`). The message is fixed when
+file to the same thread and machine only once within ten minutes (`web/src/lib/upload.ts`). An upload whose
+connection drops is tried again up to three times, once there is a network; what the hub refuses isn't. When one fails
+for good, the others go on and the next Send uses what arrived. A thread made for files that failed is kept for that Send,
+for ten minutes. The message is fixed when
 you send it: text and files you add while it uploads stay in the composer, and Stop during the upload cancels it and
 leaves the message there unsent. Until the hub accepts a message, the app keeps its text in the browser, so a page
 closed or reloaded meanwhile puts the text back in the composer, while a tab still sending keeps it to itself. A message

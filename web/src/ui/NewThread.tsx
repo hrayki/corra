@@ -54,6 +54,32 @@ import { errorText } from '../lib/action'
 const [uploading, setUploading] = createSignal<string | null>(null)
 const [making, setMaking] = createSignal<{ id: string; text: string }>()
 
+const KEPT_MS = 10 * 60_000
+let uploadedTo: { thread: string; made: string; timer: ReturnType<typeof setTimeout> } | undefined
+
+const dropEmpty = (thread: string) =>
+  call({ op: 'update_thread', thread, hidden: true })
+    .then(() => call({ op: 'delete_thread', thread }))
+    .catch((e) => console.warn("couldn't delete an empty thread", e))
+
+function keepForNextSend(thread: string, made: string) {
+  const timer = setTimeout(() => {
+    uploadedTo = undefined
+    void dropEmpty(thread)
+  }, KEPT_MS)
+  uploadedTo = { thread, made, timer }
+}
+
+function takeKept(made?: string): string | undefined {
+  const kept = uploadedTo
+  if (!kept) return undefined
+  uploadedTo = undefined
+  clearTimeout(kept.timer)
+  if (kept.made === made && state.threads[kept.thread]) return kept.thread
+  void dropEmpty(kept.thread)
+  return undefined
+}
+
 const keep = (sent: Sent, e: unknown) => {
   if (!(e instanceof Withdrawn) || e.edit) giveBack('new', sent)
   if (e instanceof Withdrawn) focusComposer()
@@ -233,18 +259,21 @@ export function NewThread(props: { project?: string }) {
       input.clear(sent)
       setMaking({ id: createId, text: sent.text.trim() || 'Files' })
       if (sent.files.length || sent.images.length) {
-        const thread = await call(createOpts([])).catch((e: unknown) => {
-          keep(sent, e)
-          throw e
-        })
-        const dropEmpty = () =>
-          call({ op: 'update_thread', thread: thread.id, hidden: true })
-            .then(() => call({ op: 'delete_thread', thread: thread.id }))
-            .catch(() => {})
-        setUploading(thread.id)
-        const saved = await upload(thread.id, outgoing(sent.images, sent.files))
+        const made = JSON.stringify({ ...createOpts([]), client_id: undefined })
+        const thread =
+          takeKept(made) ??
+          (await call(createOpts([])).then(
+            (t) => t.id,
+            (e: unknown) => {
+              keep(sent, e)
+              throw e
+            },
+          ))
+        setUploading(thread)
+        const saved = await upload(thread, outgoing(sent.images, sent.files))
           .catch(async (e: unknown) => {
-            await dropEmpty()
+            if (e instanceof UploadCancelled) await dropEmpty(thread)
+            else keepForNextSend(thread, made)
             giveBack('new', sent)
             throw e
           })
@@ -252,26 +281,27 @@ export function NewThread(props: { project?: string }) {
         const parts = partsOf(sent.text, [...sent.uploaded, ...saved], sent.dictated)
         showSent(sent.images, saved)
         const client = crypto.randomUUID()
-        const pending = addPending(thread.id, parts, false, client)
+        const pending = addPending(thread, parts, false, client)
         try {
           const sentReply = await call({
             op: 'send',
-            thread: thread.id,
+            thread,
             input: parts,
             queue: false,
             client_id: client,
           })
-          settlePending(thread.id, pending, sentReply.queued)
-          if (here()) replaceRoute({ kind: 'thread', id: thread.id })
+          settlePending(thread, pending, sentReply.queued)
+          if (here()) replaceRoute({ kind: 'thread', id: thread })
         } catch (e) {
-          dropPending(thread.id, pending)
+          dropPending(thread, pending)
           if (here()) {
-            await dropEmpty()
+            await dropEmpty(thread)
             giveBack('new', sent, true)
-          } else restoreDraft(thread.id, [parts])
+          } else restoreDraft(thread, [parts])
           throw e
         }
       } else {
+        takeKept()
         const parts = partsOf(sent.text, sent.uploaded, sent.dictated)
         const thread = await call(createOpts(parts)).catch((e: unknown) => {
           keep(sent, e)

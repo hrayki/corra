@@ -96,3 +96,19 @@ test('several pictures go at the same time, and a cancelled one is sent anew', a
     assert.match(anew!, /d\.png$/)
   })
 })
+
+test('an upload whose connection drops is tried again by itself, and what the hub refuses is not', async () => {
+  await withPage(async (page) => {
+    await page.route('**/upload/**', (route) => route.abort('connectionreset'), { times: 1 })
+    const [saved] = await page.evaluate(() => window.sending.send(['a']))
+    assert.match(saved!, /a\.png$/)
+    assert.deepEqual(got, ['a.png'])
+    let asked = 0
+    await page.route('**/upload/**', (route) => {
+      asked++
+      return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'the disk is full' }) })
+    })
+    assert.match((await page.evaluate(() => window.sending.send(['b'])))[0]!, /the disk is full/)
+    assert.equal(asked, 1)
+  })
+})

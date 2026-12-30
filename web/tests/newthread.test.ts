@@ -310,3 +310,40 @@ for (const attached of [false, true])
       await context.close()
     }
   })
+
+test('when one upload fails, the next Start uses the same thread and sends only what is missing', async () => {
+  const context = await browser.newContext({ viewport: { width: 1000, height: 900 } })
+  const page = await context.newPage()
+  const uploads: string[] = []
+  let refuse = true
+  await page.route('**/upload/**', (route) => {
+    const name = new URL(route.request().url()).searchParams.get('name')!
+    uploads.push(name)
+    if (name === 'two.txt' && refuse)
+      return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'the machine went away' }) })
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ name, path: `/files/${name}`, size: 3 }) })
+  })
+  try {
+    await page.goto(`${base}tests/newthread/index.html`)
+    await loadDefault(page)
+    await page.evaluate(() => window.newThreadFixture.addThread({ id: 't-created', project: 'p-alpha' }))
+    await page
+      .getByLabel('Attach files')
+      .setInputFiles(['one', 'two', 'three'].map((n) => ({ name: `${n}.txt`, mimeType: 'text/plain', buffer: Buffer.from(n) })))
+    await page.locator('[data-composer]').fill('look at these')
+    const start = page.getByRole('button', { name: 'Start', exact: true })
+    await start.click()
+    await page.getByText('the machine went away').waitFor()
+    refuse = false
+    await start.click()
+    const sent = await page.waitForFunction(() => window.newThreadCalls.find((c) => c.op === 'send'))
+    const names = (await sent.jsonValue())?.input?.flatMap((p) => (p.type === 'file' ? [p.name] : []))
+    assert.deepEqual(names, ['one.txt', 'two.txt', 'three.txt'])
+    assert.deepEqual(uploads.toSorted(), ['one.txt', 'three.txt', 'two.txt', 'two.txt'])
+    const ops = await page.evaluate(() => window.newThreadCalls.map((c) => c.op))
+    assert.equal(ops.filter((op) => op === 'create_thread').length, 1)
+    assert.ok(!ops.includes('delete_thread'))
+  } finally {
+    await context.close()
+  }
+})

@@ -53,6 +53,51 @@ export class UploadCancelled extends Error {
   }
 }
 
+class Dropped extends Error {}
+
+const TRIES = 4
+const AGAIN_AFTER_MS = 1000
+const PASSES = new Set([408, 429, 502, 503])
+
+function beforeTrying(again: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const over = new AbortController()
+    const go = () => {
+      if (!navigator.onLine) return
+      over.abort()
+      resolve()
+    }
+    const timer = setTimeout(
+      () => {
+        window.addEventListener('online', go, { signal: over.signal })
+        go()
+      },
+      AGAIN_AFTER_MS * 2 ** (again - 1),
+    )
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer)
+        over.abort()
+        reject(new UploadCancelled())
+      },
+      { signal: over.signal },
+    )
+  })
+}
+
+async function posted(...[to, item, token, onSent, signal]: Parameters<typeof post>): Promise<Uploaded> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await post(to, item, token, onSent, signal)
+    } catch (e) {
+      if (!(e instanceof Dropped) || tries === TRIES) throw e
+      onSent(0)
+      await beforeTrying(tries, signal)
+    }
+  }
+}
+
 function post(
   to: string,
   item: Outgoing,
@@ -75,7 +120,7 @@ function post(
     }
     xhr.onerror = () => {
       done()
-      reject(new Error(`Couldn't upload ${name}: the connection to the hub dropped. Send it again once it's back.`))
+      reject(new Dropped(`Couldn't upload ${name}: the connection to the hub dropped. Send it again once it's back.`))
     }
     xhr.onload = () => {
       done()
@@ -88,7 +133,8 @@ function post(
         resolve({ name: body.name ?? name, path: body.path, size: body.size ?? item.blob.size, ...held })
         return
       }
-      reject(new Error(body.error ? `Couldn't upload ${name}: ${body.error}` : `Couldn't upload ${name} (${xhr.status})`))
+      if (body.error) reject(new Error(`Couldn't upload ${name}: ${body.error}`))
+      else reject(new (PASSES.has(xhr.status) ? Dropped : Error)(`Couldn't upload ${name} (${xhr.status})`))
     }
     xhr.send(item.blob)
   })
@@ -129,7 +175,7 @@ export function sendFile(target: Target, item: Outgoing, token: string | undefin
   }
   flight.done = inTurn(() => {
     if (stop.signal.aborted) throw new UploadCancelled()
-    return post(target.to, item, token, tell, stop.signal)
+    return posted(target.to, item, token, tell, stop.signal)
   }).then(
     (saved) => {
       flight.landed = true
@@ -167,9 +213,6 @@ export async function uploadAll(
     const saved = await Promise.all(mine.map((f) => f.done))
     if (signal.aborted) throw new UploadCancelled()
     return saved
-  } catch (e) {
-    cancel()
-    throw e
   } finally {
     signal.removeEventListener('abort', cancel)
     for (const f of mine) f.moved.delete(tell)
