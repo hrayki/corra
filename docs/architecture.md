@@ -1149,9 +1149,9 @@ machines, which its runner keeps in `queued_sends` while the hub is away: it ans
 refuses for one the hub may have. Losing the hub or getting it back changes nothing on screen: an app that says
 `catches_up` in `use_hub` merges the runner's snapshot into what it shows and asks for each open chat from its last
 event, so the runner doesn't tell it to start over. While the thread's machine is a paired computer that's offline, the hub streams each
-upload of up to 64 MiB into its blob store, a queued message names that copy, and the hub hands the copy to the computer
-before the message once it's back. Desktop writes a local thread's attachments into that folder itself, so they need no
-hub. Runners and Desktops older than the hub, and messages queued before an update, can still carry an image's bytes
+upload of up to 64 MiB into its blob store, a queued message names that copy, and the hub hands each message's copies to
+the computer, three at a time, before the message once it's back. Desktop writes a local thread's attachments into that
+folder itself, so they need no hub. Runners and Desktops older than the hub, and messages queued before an update, can still carry an image's bytes
 inside the message; the hub and the runner each take the bytes out where they read them (the runner also when it moves
 an old `local.db` into its copy), into a blob, the runner's shelf or an upload, and pass a reference on. The runner fits
 each image to what the thread's agent and model take, as their `HarnessInfo` says: a format the agent can't read (HEIC,

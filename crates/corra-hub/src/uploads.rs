@@ -13,7 +13,7 @@ use axum_extra::extract::CookieJar;
 use corra_proto::files::{hub_copy_path, safe_upload_name};
 use corra_proto::runner::RunnerRequest;
 use corra_proto::{InputPart, MachineId, ThreadId};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -23,6 +23,7 @@ use crate::hub::threads::UploadTarget;
 
 const UPLOAD_STALL: Duration = Duration::from_secs(120);
 const HUB_COPY_BYTES: u64 = 64 << 20;
+const HANDED_AT_ONCE: usize = 3;
 
 type ChunkItem = std::result::Result<Bytes, io::Error>;
 
@@ -55,7 +56,6 @@ impl Uploads {
             None
         }
     }
-
 }
 
 struct Passing<'a> {
@@ -63,6 +63,7 @@ struct Passing<'a> {
     transfer: String,
     pump: tokio::task::AbortHandle,
 }
+
 impl Drop for Passing<'_> {
     fn drop(&mut self) {
         self.uploads.inflight.lock().unwrap().remove(&self.transfer);
@@ -196,41 +197,46 @@ impl crate::hub::Hub {
         thread: ThreadId,
         input: Vec<InputPart>,
     ) -> anyhow::Result<Vec<InputPart>> {
-        let mut out = Vec::with_capacity(input.len());
-        for part in input {
-            let InputPart::File {
-                name,
-                size,
-                media_type,
-                hub_copy: Some(sha256),
-                ..
-            } = part
-            else {
-                out.push(part);
-                continue;
-            };
-            if !self.have_blob(&sha256, size).await? {
-                tracing::warn!(%thread, "the hub's copy of {name} is gone");
-                out.push(InputPart::Text {
-                    text: format!(
-                        "[{name} didn't reach the machine: the hub's copy of it is gone]"
-                    ),
-                });
-                continue;
-            }
-            let reading = self.open_blob(&sha256).await?;
-            let landed = self
-                .pass_upload(machine, thread, name, Body::from_stream(reading))
-                .await?;
-            out.push(InputPart::File {
-                name: landed.name,
-                path: landed.path,
-                size: landed.size,
-                media_type,
-                hub_copy: None,
+        futures_util::stream::iter(input)
+            .map(|part| self.hand_over(machine, thread, part))
+            .buffered(HANDED_AT_ONCE)
+            .try_collect()
+            .await
+    }
+
+    async fn hand_over(
+        &self,
+        machine: MachineId,
+        thread: ThreadId,
+        part: InputPart,
+    ) -> anyhow::Result<InputPart> {
+        let InputPart::File {
+            name,
+            size,
+            media_type,
+            hub_copy: Some(sha256),
+            ..
+        } = part
+        else {
+            return Ok(part);
+        };
+        if !self.have_blob(&sha256, size).await? {
+            tracing::warn!(%thread, "the hub's copy of {name} is gone");
+            return Ok(InputPart::Text {
+                text: format!("[{name} didn't reach the machine: the hub's copy of it is gone]"),
             });
         }
-        Ok(out)
+        let reading = self.open_blob(&sha256).await?;
+        let landed = self
+            .pass_upload(machine, thread, name, Body::from_stream(reading))
+            .await?;
+        Ok(InputPart::File {
+            name: landed.name,
+            path: landed.path,
+            size: landed.size,
+            media_type,
+            hub_copy: None,
+        })
     }
 }
 
@@ -298,7 +304,6 @@ mod tests {
         tokio::time::advance(Duration::from_secs(32)).await;
         watching.await.unwrap();
     }
-}
 
     #[tokio::test]
     async fn an_upload_dropped_before_the_machine_took_it_leaves_nothing() {
@@ -321,3 +326,4 @@ mod tests {
         body.closed().await;
         assert!(hub.uploads().inflight.lock().unwrap().is_empty());
     }
+}

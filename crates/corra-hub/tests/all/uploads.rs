@@ -353,6 +353,79 @@ async fn a_held_file_lands_when_the_computer_is_back(o: Offline) {
     assert_eq!(prompt[1], handed);
 }
 
+async fn hold(o: &Offline, name: &str) -> InputPart {
+    let landed: serde_json::Value = reqwest::Client::new()
+        .post(format!("{}/upload/{}?name={name}", o.base, o.thread))
+        .body(name.to_string())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    InputPart::File {
+        name: name.into(),
+        path: landed["path"].as_str().unwrap().into(),
+        size: name.len() as u64,
+        media_type: None,
+        hub_copy: Some(landed["hub_copy"].as_str().unwrap().into()),
+    }
+}
+
+#[tokio::test]
+async fn the_files_of_one_message_reach_a_computer_side_by_side_and_in_order() {
+    let o = offline_computer().await;
+    let files = vec![hold(&o, "one.txt").await, hold(&o, "two.txt").await];
+    o.hub.enqueue(o.thread, files, None).await.unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    o.hub.attach_runner(o.machine, tx, Default::default()).await;
+    o.hub.mark_prepared(o.machine, o.project);
+    let ended = Event::TurnCompleted {
+        turn: "t0".into(),
+        outcome: TurnOutcome::Completed,
+        usage: None,
+        error: None,
+        resets_at: None,
+        summary: None,
+        anchor: None,
+        session_lost: false,
+    };
+    o.hub.append(o.thread, None, now_ms(), ended).await.unwrap();
+    let names = async {
+        let mut asked = vec![];
+        loop {
+            let msg = rx.recv().await.expect("the hub stays attached");
+            if let HubMsg::Prompt { input, .. } = msg {
+                let names = input.into_iter().filter_map(|part| {
+                    if let InputPart::File { name, .. } = part {
+                        Some(name)
+                    } else {
+                        None
+                    }
+                });
+                return names.collect::<Vec<String>>();
+            }
+            if let HubMsg::Request {
+                id,
+                body: RunnerRequest::ReceiveUpload { name, .. },
+            } = msg
+            {
+                asked.push((id, name));
+            }
+            if asked.len() == 2 {
+                for (id, name) in asked.drain(..).rev() {
+                    let landed = serde_json::json!({ "name": name, "path": name, "size": 7 });
+                    o.hub.resolve_pending(o.machine, id, Ok(landed));
+                }
+            }
+        }
+    };
+    let names = tokio::time::timeout(std::time::Duration::from_secs(10), names)
+        .await
+        .expect("the second file waited for the first");
+    assert_eq!(names, ["one.txt", "two.txt"]);
+}
+
 #[tokio::test]
 async fn a_machine_cant_name_a_hub_copy_in_what_it_records() {
     let o = offline_computer().await;
