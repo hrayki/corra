@@ -3,9 +3,10 @@ use std::collections::BTreeMap;
 use anyhow::{Result, bail};
 use corra_proto::files::{CHUNK, Links, Missing, SessionFile, Upload};
 use corra_proto::{AgentKind, StoredEvent, Thread, ThreadId, now_ms};
+use futures_util::{StreamExt, TryStreamExt};
 
 use super::Hub;
-use crate::blobs::{is_sha256, sha256_hex};
+use crate::blobs::{Reading, is_sha256, sha256_hex};
 use crate::session_files as files;
 
 impl Hub {
@@ -115,50 +116,53 @@ impl Hub {
         let have = self
             .blob_sizes(wanted.iter().map(|(sha, _)| sha.clone()).collect())
             .await?;
-        let mut missing = vec![];
-        for ((sha, want), have) in wanted.iter().zip(have) {
+        let mut unknown = BTreeMap::new();
+        for ((sha, want), have) in wanted.into_iter().zip(have) {
             match have {
-                Some(n) if n == *want => {}
+                Some(n) if n == want => {}
                 Some(n) => bail!("chunk {sha} is {n} bytes where {want} were expected"),
-                None if self.adopt_blob(sha, *want).await? => {}
-                None => missing.push(sha.clone()),
+                None => {
+                    unknown.insert(sha, want);
+                }
             }
         }
+        let mut missing: Vec<String> = futures_util::stream::iter(unknown)
+            .map(|(sha, size)| async move {
+                let adopted = self.adopt_blob(&sha, size).await?;
+                anyhow::Ok((!adopted).then_some(sha))
+            })
+            .buffer_unordered(self.transfers.most())
+            .try_filter_map(|missing| async move { Ok(missing) })
+            .try_collect()
+            .await?;
         if !missing.is_empty() {
             missing.sort();
-            missing.dedup();
             return Ok(Err(missing));
         }
         Ok(Ok(()))
     }
 
-    pub async fn session_chunk(&self, thread: ThreadId, sha256: &str) -> Result<Option<Vec<u8>>> {
-        let sha = sha256.to_string();
-        if !self
+    pub async fn session_chunk(&self, thread: ThreadId, sha256: &str) -> Result<Option<Reading>> {
+        let asked = vec![sha256.to_string()];
+        let used = self
             .db
-            .read(move |c| files::uses_chunk(c, thread, &sha))
-            .await?
-        {
+            .read(move |c| files::used_chunks(c, thread, asked))
+            .await?;
+        if used.is_empty() {
             return Ok(None);
         }
-        self.blob(sha256).await.map(Some)
+        self.open_blob(sha256).await.map(Some)
     }
 
     pub async fn chunk_links(&self, thread: ThreadId, chunks: Vec<String>) -> Result<Links> {
-        let mut links = BTreeMap::new();
-        for sha in chunks {
-            let asked = sha.clone();
-            if !self
-                .db
-                .read(move |c| files::uses_chunk(c, thread, &asked))
-                .await?
-            {
-                continue;
-            }
-            if let Some(url) = self.blob_download_link(&sha) {
-                links.insert(sha, url);
-            }
-        }
+        let used = self
+            .db
+            .read(move |c| files::used_chunks(c, thread, chunks))
+            .await?;
+        let links = used
+            .into_iter()
+            .filter_map(|sha| self.blob_download_link(&sha).map(|url| (sha, url)))
+            .collect();
         Ok(Links { links })
     }
 }

@@ -529,6 +529,44 @@ async fn a_chunk_is_adopted_only_when_the_bucket_holds_its_sha256() {
 }
 
 #[tokio::test]
+async fn a_save_checks_its_chunks_in_the_bucket_several_at_a_time() {
+    let fake = FakeBucket::new(true);
+    let old = old_thread(&fake, 0, 0).await;
+    let answer = Arc::new(tokio::sync::Semaphore::new(0));
+    let files: Vec<corra_proto::files::SessionFile> = (0..2)
+        .map(|i| {
+            let bytes = noise(1000, 200 + i);
+            let sha = sha256_hex(&bytes);
+            fake.put_raw(&sha, &bytes, now_ms());
+            let key = format!("hub/blobs/{}/{sha}", &sha[..2]);
+            fake.objects.lock().unwrap().get_mut(&key).unwrap().checksum = Some(
+                base64::engine::general_purpose::STANDARD
+                    .encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes)),
+            );
+            fake.held_heads.lock().unwrap().insert(key, answer.clone());
+            corra_proto::files::SessionFile {
+                path: format!("steps/{i}.txt"),
+                size: 1000,
+                chunks: vec![sha],
+            }
+        })
+        .collect();
+    let saving = tokio::spawn({
+        let (hub, thread) = (old.hub.clone(), old.thread);
+        async move { hub.save_session_files(thread, None, files).await }
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        fake.heads_waiting.subscribe().wait_for(|n| *n == 2),
+    )
+    .await
+    .expect("the second chunk waited for the first one's answer")
+    .unwrap();
+    answer.add_permits(2);
+    saving.await.unwrap().unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn a_move_cut_off_by_the_bucket_keeps_the_old_rows_and_finishes_later() {
     let fake = FakeBucket::new(true);
     let old = old_thread(&fake, 2, 3).await;

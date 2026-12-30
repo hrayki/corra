@@ -111,12 +111,21 @@ fn thread_id(r: &rusqlite::Row) -> rusqlite::Result<ThreadId> {
     })
 }
 
-pub fn uses_chunk(c: &Connection, thread: ThreadId, sha256: &str) -> rusqlite::Result<bool> {
-    c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM session_chunks WHERE blob = ?1 AND thread = ?2)",
-        params![sha256, thread.to_string()],
-        |r| r.get(0),
-    )
+pub fn used_chunks(
+    c: &Connection,
+    thread: ThreadId,
+    chunks: Vec<String>,
+) -> rusqlite::Result<Vec<String>> {
+    let mut find =
+        c.prepare_cached("SELECT 1 FROM session_chunks WHERE blob = ?1 AND thread = ?2")?;
+    let thread = thread.to_string();
+    let mut used = Vec::with_capacity(chunks.len());
+    for sha in chunks {
+        if find.exists(params![sha, thread])? {
+            used.push(sha);
+        }
+    }
+    Ok(used)
 }
 
 pub fn all_waiting(c: &Connection) -> rusqlite::Result<Vec<ThreadId>> {

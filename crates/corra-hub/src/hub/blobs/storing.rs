@@ -265,14 +265,8 @@ impl Hub {
         if !self.needs_sending(&item.0, Some(false)).await? {
             return Ok(());
         }
-        let job = sending_job(self.store.clone(), item);
-        let sent = self
-            .transfers
-            .flow(rank, futures_util::stream::iter([job]), false);
-        let item = std::pin::pin!(sent)
-            .next()
-            .await
-            .expect("one transfer gives one result")?;
+        let (load, job) = sending_job(self.store.clone(), item);
+        let item = self.transfers.run(rank.rank(), load, job).await?;
         if self.record(std::slice::from_ref(&item)).await?.pop() != Some(true) {
             bail!("blob {} was deleted again while it was stored", item.0);
         }
@@ -317,7 +311,7 @@ async fn write_and_confirm(store: &Store, sha256: &str, content: &Content) -> Re
     Ok(())
 }
 
-fn tried_by<T>(result: Result<T>) -> Tried<T, anyhow::Error> {
+pub(super) fn tried_by<T>(result: Result<T>) -> Tried<T, anyhow::Error> {
     let e = match result {
         Ok(out) => return Tried::Done(out),
         Err(e) => e,

@@ -183,7 +183,7 @@ pub async fn get_chunk(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     match s.hub.session_chunk(thread, &sha256).await {
-        Ok(Some(b)) => b.into_response(),
+        Ok(Some(chunk)) => axum::body::Body::from_stream(chunk).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => failed("read a chunk", &e),
     }

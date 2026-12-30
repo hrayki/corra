@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use axum::body::{Body, Bytes};
-use corra_host::Priority;
+use corra_host::{Load, Priority};
 use corra_proto::{Event, InputPart, now_ms};
 
 use super::Hub;
@@ -90,7 +90,13 @@ impl Hub {
         }
         let _claim = self.sending.claim_when_free(sha256).await;
         self.wait_out_deleting(sha256).await?;
-        if !self.store.verify(sha256, size).await? {
+        let stored = self
+            .transfers
+            .run(Priority::Waited, Load::in_memory(0), || async {
+                storing::tried_by(self.store.verify(sha256, size).await)
+            })
+            .await?;
+        if !stored {
             return Ok(false);
         }
         let sha = sha256.to_string();

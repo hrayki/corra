@@ -510,7 +510,11 @@ impl Storage {
             return Ok(None);
         }
         if !r.status().is_success() {
-            bail!("the storage bucket answered {} for a blob", r.status());
+            return Err(Answered {
+                status: r.status(),
+                timed_out: false,
+            }
+            .into());
         }
         let header = |name: &str| {
             r.headers()
