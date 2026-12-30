@@ -594,6 +594,11 @@ impl LocalApp {
         assert!(reply.is_ok(), "{reply:?}");
     }
 
+    async fn link_and_hear_the_hub(&mut self, rig: &Rig) {
+        self.link(rig).await;
+        self.until(from_the_hub).await;
+    }
+
     pub(super) async fn until(&mut self, mut pred: impl FnMut(&HubToApp) -> bool) -> Vec<HubToApp> {
         let mut seen = vec![];
         loop {
@@ -636,6 +641,10 @@ fn snapshot_parts(msg: &HubToApp) -> Option<(Vec<Thread>, Option<corra_proto::ap
     } else {
         None
     }
+}
+
+fn from_the_hub(msg: &HubToApp) -> bool {
+    snapshot_parts(msg).is_some_and(|(_, settings)| settings.is_some())
 }
 
 fn events_for(msg: &HubToApp, thread: ThreadId) -> Option<Vec<StoredEvent>> {
@@ -736,12 +745,8 @@ async fn a_linked_client_gets_the_hubs_snapshot_and_passes_calls_through() {
         !before.iter().any(|m| snapshot_parts(m).is_some()),
         "use_hub is answered before the hub's snapshot, so the app can drop what came first"
     );
-    let pushed = app.until(|m| snapshot_parts(m).is_some()).await;
-    let (threads, settings) = pushed
-        .iter()
-        .find_map(snapshot_parts)
-        .expect("the hub's snapshot arrived");
-    assert!(settings.is_some(), "the hub sends its settings");
+    let mut pushed = app.until(from_the_hub).await;
+    let (threads, _) = snapshot_parts(&pushed.pop().unwrap()).unwrap();
     assert!(threads.iter().any(|t| t.id == cloud.id));
 
     let (env_reply, _) = app.call(AppCall::ListEnv).await;
@@ -838,7 +843,7 @@ async fn a_session_signed_out_later_sends_signed_out() {
     let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
-    app.link(&rig).await;
+    app.link_and_hear_the_hub(&rig).await;
     let (listed, _) = app.call(AppCall::ListEnv).await;
     assert!(listed.is_ok(), "{listed:?}");
     corra_hub::auth::revoke_session(&rig.hub, &hash_token(&rig.app_token))
@@ -1179,7 +1184,7 @@ async fn the_hub_token_is_never_written_to_the_runners_files() {
     let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
-    app.link(&rig).await;
+    app.link_and_hear_the_hub(&rig).await;
     let (env_reply, _) = app.call(AppCall::ListEnv).await;
     assert!(env_reply.is_ok(), "{env_reply:?}");
     drop(app);
@@ -1201,7 +1206,7 @@ async fn a_call_the_hub_never_answered_fails_when_the_connection_drops() {
     let runner = spawn_runner(&rig, data_dir.clone(), sock.clone()).await;
     let mut app = LocalApp::connect(&sock).await;
     let _ = app.next().await;
-    app.link(&rig).await;
+    app.link_and_hear_the_hub(&rig).await;
     let (listed, _) = app.call(AppCall::ListEnv).await;
     assert!(listed.is_ok(), "{listed:?}");
 
