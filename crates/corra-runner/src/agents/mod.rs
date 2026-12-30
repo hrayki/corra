@@ -12,13 +12,14 @@ pub mod session;
 pub mod title;
 pub mod updates;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_core::notes::NOTE;
+use corra_proto::images::{HeldImages, ImageLimits, ImageRef};
 use corra_proto::*;
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
@@ -640,8 +641,9 @@ async fn prepare_input_with(
     agent: AgentKind,
     mark_running: bool,
 ) -> Vec<InputPart> {
-    let mut remaining = input.iter().filter(|p| crate::images::is_image(p)).count();
-    if remaining == 0 {
+    let images = (0..input.len()).filter(|&i| crate::images::is_image(&input[i]));
+    let mut waiting: VecDeque<usize> = images.collect();
+    if waiting.is_empty() {
         return input;
     }
     if mark_running {
@@ -651,43 +653,35 @@ async fn prepare_input_with(
     let limits = harness.images.of(out.model().as_deref()).clone();
     let mut held = out.held();
     let mut no_room = vec![];
-    let mut parts = Vec::with_capacity(input.len());
-    for part in input {
-        let InputPart::File { name, path, .. } = &part else {
-            parts.push(part);
-            continue;
-        };
-        if !crate::images::is_image(&part) {
-            parts.push(part);
-            continue;
-        }
-        let share = crate::images::share(&limits, &held, remaining);
-        remaining -= 1;
-        let Some(share) = share else {
-            no_room.push(name.clone());
-            parts.push(part);
-            continue;
-        };
-        let file = crate::paths::expand(path);
-        let want = crate::images::Wanted {
-            path: &file,
-            name,
-            shown_path: path,
-            limits: &limits,
-            share,
-        };
-        match crate::images::take_one(want, shelf).await {
-            Ok(image) => {
-                held.add(&image, &limits);
-                parts.push(InputPart::StoredImage(image));
-            }
-            Err(e) => {
-                tracing::warn!("couldn't make {path} into an image for the agent: {e:#}");
-                out.notice(
-                    NoticeLevel::Warning,
-                    format!("{name} went to the agent as a file, not an image: Corra couldn't read it as one ({e})."),
-                );
-                parts.push(part);
+    let mut parts = input;
+    let full = crate::images::share(&limits, &HeldImages::default(), 1);
+    while !waiting.is_empty() {
+        let share = crate::images::share(&limits, &held, waiting.len());
+        let all_fit =
+            share == full && held.all.count as usize + waiting.len() <= limits.per_request as usize;
+        let now = if all_fit { waiting.len() } else { 1 };
+        let some: Vec<usize> = waiting.drain(..now).collect();
+        let taken = some
+            .iter()
+            .map(|&i| take_image(&parts[i], &limits, share, shelf));
+        let taken = crate::git::side_by_side(taken, some.len()).await;
+        for (i, taken) in some.into_iter().zip(taken) {
+            let InputPart::File { name, path, .. } = &parts[i] else {
+                continue;
+            };
+            match taken {
+                Some(Ok(image)) => {
+                    held.add(&image, &limits);
+                    parts[i] = InputPart::StoredImage(image);
+                }
+                Some(Err(e)) => {
+                    tracing::warn!("couldn't make {path} into an image for the agent: {e:#}");
+                    out.notice(
+                        NoticeLevel::Warning,
+                        format!("{name} went to the agent as a file, not an image: Corra couldn't read it as one ({e})."),
+                    );
+                }
+                None => no_room.push(name.clone()),
             }
         }
     }
@@ -701,6 +695,26 @@ async fn prepare_input_with(
         );
     }
     parts
+}
+
+async fn take_image(
+    part: &InputPart,
+    limits: &ImageLimits,
+    share: Option<crate::images::Share>,
+    shelf: &crate::images::Shelf,
+) -> Option<Result<ImageRef>> {
+    let InputPart::File { name, path, .. } = part else {
+        return None;
+    };
+    let file = crate::paths::expand(path);
+    let want = crate::images::Wanted {
+        path: &file,
+        name,
+        shown_path: path,
+        limits,
+        share: share?,
+    };
+    Some(crate::images::take_one(want, shelf).await)
 }
 
 fn prepare_sends(ctx: &mut SessionCtx) -> Arc<tokio::sync::Notify> {
@@ -1059,6 +1073,36 @@ mod tests {
         let got = prepare_input(vec![shot.clone()], &out, &shelf, AgentKind::Claude).await;
         assert_eq!(got, [shot]);
         assert_eq!(notices(&mut rx), 1);
+    }
+
+    #[tokio::test]
+    async fn images_keep_their_order_and_the_last_gets_the_room_small_ones_leave() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = crate::images::Shelf::at(dir.path().join("shelf"));
+        let limits = HarnessInfo::of(AgentKind::Claude).images.limits;
+        let widths = async |room: u64| {
+            let mut held = HeldImages::default();
+            held.all.tokens = limits.window / 2 - room;
+            let (tx, _) = mpsc::unbounded_channel();
+            let out = session::Out::holding(tx, limits.clone(), held);
+            let input = vec![
+                image_file(dir.path(), "a.png", 64, 64),
+                InputPart::Text { text: "and".into() },
+                image_file(dir.path(), "b.png", 80, 80),
+                image_file(dir.path(), "c.png", 1400, 1400),
+            ];
+            let got = prepare_input(input, &out, &shelf, AgentKind::Claude).await;
+            let width = |part| {
+                if let InputPart::StoredImage(i) = part {
+                    i.width.unwrap()
+                } else {
+                    0
+                }
+            };
+            got.into_iter().map(width).collect::<Vec<_>>()
+        };
+        assert_eq!(widths(limits.window / 2).await, [64, 0, 80, 1400]);
+        assert_eq!(widths(6000).await, [64, 0, 80, 1400]);
     }
 
     pub(super) fn session(cmds: mpsc::UnboundedReceiver<SessionCmd>) -> SessionCtx {

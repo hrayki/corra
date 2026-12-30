@@ -24,7 +24,7 @@ const SMALLEST: u32 = 64;
 static DECODING: LazyLock<tokio::sync::Semaphore> =
     LazyLock::new(|| tokio::sync::Semaphore::new(crate::HOST.jobs(decode::WHOLE_BYTES)));
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Share {
     pub fit: Fit,
     pub bytes: u64,

@@ -41,7 +41,7 @@ impl Source {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fit {
     pub long_edge: u32,
     pub pixels: u64,
