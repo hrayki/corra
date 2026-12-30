@@ -21,4 +21,5 @@ export default defineConfig({
     },
   },
   build: { target: 'es2023', sourcemap: false, assetsInlineLimit: 0 },
+  worker: { format: 'es' },
 })

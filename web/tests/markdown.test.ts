@@ -105,3 +105,18 @@ test('nothing in agent output fetches from another host, with or without a threa
   }, outputs)
   assert.deepEqual(asked, ['http://remote.test/last.png'])
 })
+
+test('code stays plain while its colours cannot load, and gets them once they can', async () => {
+  const plain = await browser.newPage()
+  const ask = () => plain.evaluate(() => window.highlightCode('const a = 1', 'ts'))
+  try {
+    await plain.goto(page.url())
+    await plain.waitForFunction(() => !!window.highlightCode)
+    await plain.route(/colour\.worker/, (route) => route.abort())
+    assert.equal(await ask(), undefined)
+    await plain.unroute(/colour\.worker/)
+    assert.match((await ask()) ?? '', /<span[^>]*>const<\/span>/)
+  } finally {
+    await plain.close()
+  }
+})

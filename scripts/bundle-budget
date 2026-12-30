@@ -11,7 +11,7 @@ BUDGETS = {
     "all JS": 801_000,
 }
 FIX = {
-    "first-load JS": "load the heavy import on demand with a dynamic import(), the way src/lib/markdown.ts loads shiki and src/ui/Panel.tsx loads the terminal",
+    "first-load JS": "load the heavy import on demand with a dynamic import(), the way src/lib/colour.worker.ts loads a language and src/ui/Panel.tsx loads the terminal",
     "first-load CSS": "drop unused styles, or load the stylesheet with the component that needs it",
     "all JS": "check what the new dependency pulls in and import only the part you use",
 }

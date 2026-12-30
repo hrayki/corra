@@ -153,7 +153,8 @@ Opening a thread must never look like loading. `early.ts` starts fetching a thre
 or a finger or the keyboard reaches it, and loads the ten newest open threads soon after the start; one that was just
 left stays subscribed for 30 seconds. `ThreadPane` draws only the end that fills the window for the first picture
 (`heldBack` in `fill.ts`), builds the rest unseen while the app is idle, and shows it in one go above, so nothing moves;
-a thread left scrolled up, with a waiting card or opened at a search hit is drawn whole. `keptMarkdown` and `highlightCode` remember what they made. A
+a thread left scrolled up, with a waiting card or opened at a search hit is drawn whole. `keptMarkdown` and `highlightCode` remember what they made. Code gets its colours in a worker
+(`colour.worker.ts`), since a file of 200 KB takes seconds on a phone, and stays plain when the worker can't load. A
 diff or an edit draws its first 500 lines and the rest when asked (`longlist.tsx`). A forced layout in
 the middle of a switch (reading a size or a scroll position) costs more than any of it, so do that in an animation
 frame. Every connection between the app, the runner and the hub sends small messages at once (`TCP_NODELAY`); without it
