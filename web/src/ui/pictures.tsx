@@ -5,6 +5,7 @@ import { openFile } from '../lib/panel'
 import { bytes } from '../lib/format'
 import { closes } from '../lib/nav'
 import { deviceToken } from '../lib/auth'
+import { steadyImage } from '../lib/steadyImage'
 import { blobSrc } from '../lib/upload'
 const Viewer = lazy(() => import('./PictureViewer').then((m) => ({ default: m.PictureViewer })))
 
@@ -64,12 +65,14 @@ export function Picture(props: { src: string; full?: string; class?: string; alt
   let img!: HTMLImageElement
   const full = () => props.full ?? props.src
   const open = () => viewPicture(full(), img)
+  const image = steadyImage(() => props.src)
   return (
     <img
       ref={img}
       data-picture={full()}
       class={`cursor-zoom-in ${props.class ?? ''}`}
-      src={props.src}
+      src={image.src() ?? props.src}
+      onError={image.failed}
       alt={props.alt ?? ''}
       role="button"
       tabindex="0"
