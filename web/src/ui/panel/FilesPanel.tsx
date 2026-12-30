@@ -15,6 +15,7 @@ import { filesEndingIn, inside, rankFiles } from '../../lib/filelinks'
 import { Btn } from '../controls'
 import { CodeBlock } from '../tools'
 import { isFile } from '../rightclick'
+import { ShowMore, drawnFirst } from '../longlist'
 import { Markdown } from '../Markdown'
 import { folderBasename, machineAway, projectOf } from '../../lib/machines'
 import { NOT_KEPT, WakeNotice } from './WakeNotice'
@@ -313,6 +314,11 @@ function Dir(props: { thread: string; path: string; depth: number; onOpen: (p: s
     () => props.path,
   )
   const under = () => ({ 'padding-left': `${12 + props.depth * 12}px` })
+  const pathOf = (e: DirEntry) => (props.path ? `${props.path}/${e.name}` : e.name)
+  const chosenAt = createMemo(
+    () => (list.value() ?? []).findIndex((e) => props.selected === pathOf(e) || props.selected?.startsWith(`${pathOf(e)}/`)) + 1,
+  )
+  const { room, more } = drawnFirst(200, 500, chosenAt)
   const said = () => (list.asking() ? 'Loading' : list.error() ? errorText(list.error()) : NOT_KEPT)
   return (
     <Show
@@ -324,25 +330,23 @@ function Dir(props: { thread: string; path: string; depth: number; onOpen: (p: s
       }
     >
       {(entries) => (
-        <For
-          each={entries()}
-          fallback={
-            <p class="py-1.5 pr-3 text-[12px] text-faint" style={under()}>
-              Empty folder
-            </p>
-          }
-        >
-          {(e) => (
-            <Node
-              thread={props.thread}
-              e={e}
-              path={props.path ? `${props.path}/${e.name}` : e.name}
-              depth={props.depth}
-              onOpen={props.onOpen}
-              selected={props.selected}
-            />
-          )}
-        </For>
+        <>
+          <For
+            each={entries().slice(0, room())}
+            fallback={
+              <p class="py-1.5 pr-3 text-[12px] text-faint" style={under()}>
+                Empty folder
+              </p>
+            }
+          >
+            {(e) => (
+              <Node thread={props.thread} e={e} path={pathOf(e)} depth={props.depth} onOpen={props.onOpen} selected={props.selected} />
+            )}
+          </For>
+          <div style={under()}>
+            <ShowMore left={entries().length - room()} onMore={more} class="" />
+          </div>
+        </>
       )}
     </Show>
   )

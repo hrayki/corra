@@ -1,4 +1,4 @@
-import { produce } from 'solid-js/store'
+import { produce, unwrap } from 'solid-js/store'
 import type { HubToApp } from '../proto/HubToApp'
 import type { LocalState } from '../proto/LocalState'
 import { authState, clearDeviceToken, deviceToken, hubOrigin, setHubOrigin, syncDeviceToken } from './auth'
@@ -57,10 +57,6 @@ let snapSaveTimer: ReturnType<typeof setTimeout> | undefined
 let activeScope = ''
 let swRegistered = false
 
-function plain<T>(v: T): T {
-  return JSON.parse(JSON.stringify(v))
-}
-
 function isCacheable(m: StateMessage): boolean {
   switch (m.t) {
     case 'snapshot':
@@ -102,28 +98,24 @@ function scheduleSnapshotSave(immediate = false) {
   clearTimeout(snapSaveTimer)
   snapSaveTimer = setTimeout(
     () => {
-      const snapshot: SnapshotMessage = plain({
+      const now = unwrap(state)
+      const snapshot: SnapshotMessage = {
         t: 'snapshot',
-        projects: Object.values(state.projects),
-        deleted_projects: Object.values(state.deletedProjects),
-        machines: Object.values(state.machines),
-        threads: Object.values(state.threads),
-        settings: state.settings ?? undefined,
-        providers: state.providers,
-        picks: Object.values(state.picks).filter((p): p is NonNullable<typeof p> => !!p),
-        harnesses: state.harnesses,
-        logins: state.logins,
-        accounts: state.accounts,
-        servers: state.servers,
-        choices: state.choices,
-        speech: state.speech ? { ...state.speech, getting: undefined, error: undefined } : undefined,
-      })
-      void saveCachedSnapshot(scope, {
-        snapshot,
-        sent: plain(state.sent),
-        usage: plain(state.usage),
-        projectStatus: plain(state.projectStatus),
-      })
+        projects: Object.values(now.projects),
+        deleted_projects: Object.values(now.deletedProjects),
+        machines: Object.values(now.machines),
+        threads: Object.values(now.threads),
+        settings: now.settings ?? undefined,
+        providers: now.providers,
+        picks: Object.values(now.picks).filter((p): p is NonNullable<typeof p> => !!p),
+        harnesses: now.harnesses,
+        logins: now.logins,
+        accounts: now.accounts,
+        servers: now.servers,
+        choices: now.choices,
+        speech: now.speech ? { ...now.speech, getting: undefined, error: undefined } : undefined,
+      }
+      void saveCachedSnapshot(scope, { snapshot, sent: now.sent, usage: now.usage, projectStatus: now.projectStatus })
     },
     immediate ? SNAPSHOT_INITIAL_SAVE_MS : SNAPSHOT_SAVE_MS,
   )

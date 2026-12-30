@@ -1,4 +1,5 @@
 import { createEffect, createRoot, createSignal } from 'solid-js'
+import { cacheScope, loadCachedSnapshot } from '../../src/lib/cache'
 import { boot } from '../../src/lib/connect'
 import { state } from '../../src/lib/state'
 import { call } from '../../src/lib/transport'
@@ -7,6 +8,7 @@ declare global {
   interface Window {
     connection: {
       titles: () => string[]
+      cachedTitles: () => Promise<string[]>
       redraws: () => number
       sent: (thread: string) => number | undefined
       titleOnceAnswered: (thread: string) => Promise<string | undefined>
@@ -26,6 +28,7 @@ createRoot(() =>
 
 window.connection = {
   titles,
+  cachedTitles: async () => (await loadCachedSnapshot(cacheScope(location.origin)))?.snapshot.threads.map((t) => t.title) ?? [],
   redraws,
   sent: (thread) => state.sent[thread],
   titleOnceAnswered: (thread) => call({ op: 'mark_unread', thread }).then(() => state.threads[thread]?.title),

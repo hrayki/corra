@@ -87,3 +87,27 @@ test('files seen before show at once after a reload and while the machine sleeps
     await context.close()
   }
 })
+
+test('a folder with hundreds of files draws the first of them, up to the one you opened, and more when asked', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  const names = Array.from({ length: 900 }, (_, i) => `file-${String(i + 1).padStart(3, '0')}.txt`)
+  const drawn = () => page.getByRole('button', { name: /^file-\d+\.txt$/ }).count()
+  try {
+    await page.goto(`${base}tests/files/index.html?slow`)
+    await page.waitForFunction(() => window.filesCalls.some((c) => c.op === 'list_dir'))
+    await page.evaluate((n) => window.answerFolder(n), names)
+    const more = page.getByRole('button', { name: /^Show more/ })
+    await more.waitFor()
+    assert.equal(await drawn(), 200)
+    assert.match(await more.innerText(), /700 left/)
+    await more.click()
+    assert.equal(await drawn(), 700)
+    await page.evaluate(() => window.openInPanel('file-850.txt'))
+    await page.getByRole('button', { name: 'Back to the files' }).click()
+    await page.getByRole('button', { name: 'file-850.txt', exact: true }).waitFor()
+    assert.equal(await drawn(), 850)
+  } finally {
+    await context.close()
+  }
+})

@@ -63,6 +63,7 @@ setState({
 })
 
 window.sleepMachine = () => setState('machines', machine.id, 'status', 'offline')
+window.openInPanel = (path) => setPanel({ kind: 'files', path })
 window.deleteThread = () => deleteCachedThread(cacheScope(hubOrigin()), thread.id)
 
 setPanel({ kind: 'files', path: location.search === '?slow' ? undefined : 'big.txt' })
@@ -79,6 +80,7 @@ render(
 declare global {
   interface Window {
     sleepMachine: () => void
+    openInPanel: (path: string) => void
     deleteThread: () => Promise<void>
   }
 }

@@ -57,6 +57,7 @@ const BLOCK_GAP = 8
 const OVERSCAN = 320
 const LINE = 20
 const TOUCH_ROOM = 12
+const FILTERS_AFTER_MS = 100
 
 const headBtn = 'flex size-9 shrink-0 items-center justify-center rounded-lg text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text'
 
@@ -148,7 +149,16 @@ export function Sidebar() {
   onMount(() => {
     void UpdateButton.preload().catch((e) => console.warn('could not load the update button early', e))
   })
+  const [typed, setTyped] = createSignal('')
   const [q, setQ] = createSignal('')
+  let filters: ReturnType<typeof setTimeout> | undefined
+  const type = (text: string) => {
+    setTyped(text)
+    clearTimeout(filters)
+    if (text.trim()) filters = setTimeout(() => setQ(text), FILTERS_AFTER_MS)
+    else setQ(text)
+  }
+  onCleanup(() => clearTimeout(filters))
   const [settledOpen, setSettledOpen] = createSignal(false)
   const [more, setMore] = createSignal<Record<string, boolean>>({})
   const [folded, setFoldedRaw] = createSignal(prefs.sidebarFolded.get())
@@ -243,8 +253,8 @@ export function Sidebar() {
     () => setSettledOpen(false),
   )
   backCloses(
-    () => onHome() && q().trim(),
-    () => setQ(''),
+    () => onHome() && typed().trim(),
+    () => type(''),
   )
   const settledShown = () => (settledOpen() || !!q().trim()) && settled().length > 0
   const listedOf = (g: { foldKey: string; open: Thread[]; keep: (t: Thread) => boolean }) =>
@@ -712,13 +722,13 @@ export function Sidebar() {
             aria-label="Find a thread"
             class="min-w-0 flex-1 bg-transparent text-[13.5px] text-sidebar-text placeholder:text-faint"
             placeholder="Find a thread"
-            value={q()}
+            value={typed()}
             enterkeyhint="search"
-            onInput={(e) => setQ(e.currentTarget.value)}
+            onInput={(e) => type(e.currentTarget.value)}
             onKeyDown={(e) => {
-              if (e.isComposing || !searching()) return
-              if (e.key === 'Escape') setQ('')
-              else if (e.key === 'Enter') openPaletteWith(q().trim())
+              if (e.isComposing || !typed().trim()) return
+              if (e.key === 'Escape') type('')
+              else if (e.key === 'Enter') openPaletteWith(typed().trim())
               else return
               e.preventDefault()
             }}
@@ -779,7 +789,7 @@ export function Sidebar() {
             data-ui="button"
             type="button"
             class="mb-3 flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[13px] text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text max-md:h-11"
-            onClick={() => openPaletteWith(q().trim())}
+            onClick={() => openPaletteWith(typed().trim())}
           >
             <MessageSquareText size={14} class="shrink-0" />
             <span class="min-w-0 flex-1 truncate">Search all messages</span>

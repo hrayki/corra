@@ -161,7 +161,8 @@ long thread. The ones within one and a half screens are drawn nearest first, one
 read is put back where it was, since not every browser does that itself. An earlier page joins on top (`showEarlier` in
 `feed.ts`), so what's there isn't built again, and pages grow while someone keeps scrolling. `keptMarkdown` and `highlightCode` remember what they made. Code gets its colours in a worker
 (`colour.worker.ts`), since a file of 200 KB takes seconds on a phone, and stays plain when the worker can't load. A
-diff or an edit draws its first 500 lines and the rest when asked (`longlist.tsx`). A forced layout in
+diff or an edit draws its first 500 lines and the rest when asked (`longlist.tsx`), a folder its
+first 200 entries. A forced layout in
 the middle of a switch (reading a size or a scroll position) costs more than any of it, so do that in an animation
 frame. Every connection between the app, the runner and the hub sends small messages at once (`TCP_NODELAY`); without it
 each switch waits one more round trip. A view that asks the hub or a machine for something (files, folders, diffs,
