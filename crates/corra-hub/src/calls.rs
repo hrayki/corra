@@ -101,6 +101,7 @@ pub async fn from_runner(
         msg @ (RunnerMsg::Hello { .. }
         | RunnerMsg::TunnelOpen { .. }
         | RunnerMsg::TunnelData { .. }
+        | RunnerMsg::TunnelTook { .. }
         | RunnerMsg::TunnelClose { .. }
         | RunnerMsg::PhoneVideo { .. }
         | RunnerMsg::PhoneFrame { .. }

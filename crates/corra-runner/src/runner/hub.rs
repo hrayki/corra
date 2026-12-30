@@ -193,6 +193,7 @@ impl Runner {
         if let Some(copy) = &mut self.copy {
             copy.disconnected();
         }
+        self.tunnels.close_all();
         self.set_connected(false);
     }
 
@@ -554,6 +555,7 @@ impl Runner {
             HubMsg::PhoneStop => self.phone.stop(),
             HubMsg::TunnelOpen { id, port } => self.tunnels.open(id, port),
             HubMsg::TunnelData { id, data } => self.tunnels.data(&id, &data),
+            HubMsg::TunnelTook { id, bytes } => self.tunnels.took(&id, bytes),
             HubMsg::TunnelClose { id } => self.tunnels.close(&id),
             HubMsg::Request { id, body } => self.on_request(id, body, out),
             HubMsg::CallResult { id, ok, err } => {

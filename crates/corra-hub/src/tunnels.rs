@@ -204,6 +204,10 @@ pub fn data(
         return;
     };
     hub.touch_machine(pair.target);
+    let took = HubMsg::TunnelTook {
+        id: id.clone(),
+        bytes: decoded_len(&data),
+    };
     if !send(
         hub,
         target,
@@ -214,6 +218,20 @@ pub fn data(
     ) {
         tunnels().state.lock().unwrap().pairs.remove(&id);
         tell(tx, HubMsg::TunnelClose { id });
+    } else if !hub.runner_hears(target, &took) {
+        send(hub, machine, took);
+    }
+}
+
+fn decoded_len(base64: &str) -> u64 {
+    let padding = base64.len() - base64.trim_end_matches('=').len();
+    (base64.len() / 4 * 3).saturating_sub(padding) as u64
+}
+
+pub fn took(hub: &Hub, machine: MachineId, id: String, bytes: u64) {
+    let pair = tunnels().state.lock().unwrap().pairs.get(&id).copied();
+    if let Some(sender) = pair.and_then(|pair| other(pair, machine)) {
+        send(hub, sender, HubMsg::TunnelTook { id, bytes });
     }
 }
 

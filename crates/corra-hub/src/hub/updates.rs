@@ -88,6 +88,11 @@ impl Hub {
             .is_some_and(|api| asked.since() <= api)
     }
 
+    pub(crate) fn runner_hears(&self, machine: MachineId, msg: &HubMsg) -> bool {
+        self.runner_api(machine)
+            .is_some_and(|api| msg.since() <= api)
+    }
+
     pub async fn update_runner(self: &Arc<Self>, machine: MachineId) -> Result<()> {
         if !self.runner_connected(machine) {
             bail!(NOT_CONNECTED);

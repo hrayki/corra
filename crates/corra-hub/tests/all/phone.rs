@@ -127,6 +127,10 @@ impl Fake {
                         .lock()
                         .unwrap()
                         .push(format!("tunnel data {id} {data}")),
+                    HubMsg::TunnelTook { id, bytes } => calls
+                        .lock()
+                        .unwrap()
+                        .push(format!("tunnel took {id} {bytes}")),
                     HubMsg::TunnelClose { id } => {
                         calls.lock().unwrap().push(format!("tunnel close {id}"))
                     }
@@ -1122,6 +1126,74 @@ async fn the_phone_forwards_ports_through_tunnels() {
         f.fake.calls.lock().unwrap().iter().any(|c| c == &want),
         "the tunnel didn't close"
     );
+}
+
+async fn carry(f: &Fixture, tunnel: &Forwarded) {
+    let data = RunnerMsg::TunnelData {
+        id: tunnel.id.clone(),
+        data: "aGk=".into(),
+    };
+    f.hub
+        .from_runner(tunnel.phone_id, &tunnel.phone_tx, data)
+        .await
+        .unwrap();
+}
+
+fn told_of_taken(f: &Fixture) -> Vec<String> {
+    let calls = f.fake.calls.lock().unwrap();
+    let took = calls.iter().filter(|c| c.starts_with("tunnel took"));
+    took.cloned().collect()
+}
+
+#[tokio::test]
+async fn a_tunnels_sender_hears_what_the_other_end_took() {
+    let _lock = TUNNELS.lock().await;
+    let f = fixture().await;
+    let tunnel = forwarded(&f, 38477).await;
+    carry(&f, &tunnel).await;
+    flush_phone(&f, tunnel.phone_id).await;
+    assert!(told_of_taken(&f).is_empty(), "{:?}", told_of_taken(&f));
+    let took = RunnerMsg::TunnelTook {
+        id: tunnel.id.clone(),
+        bytes: 7,
+    };
+    f.hub
+        .from_runner(f.machine_a, &tunnel.caller_tx, took)
+        .await
+        .unwrap();
+    flush_phone(&f, tunnel.phone_id).await;
+    assert_eq!(told_of_taken(&f), [format!("tunnel took {} 7", tunnel.id)]);
+}
+
+#[tokio::test]
+async fn a_runner_that_never_says_what_it_took_holds_no_tunnel_up() {
+    let _lock = TUNNELS.lock().await;
+    let f = fixture().await;
+    let tunnel = forwarded(&f, 38478).await;
+    f.hub.detach_runner(f.machine_a);
+    let (older_tx, mut older_rx) = mpsc::unbounded_channel();
+    let hello = RunnerMsg::Hello {
+        protocol: PROTOCOL_VERSION,
+        info: MachineInfo {
+            runner_api: Some(14),
+            ..Default::default()
+        },
+        threads: vec![],
+        waiting: vec![],
+        unsaved: vec![],
+        fresh: false,
+        copy: false,
+        terms: vec![],
+    };
+    f.hub
+        .runner_hello(f.machine_a, f.hub.next_id(), &older_tx, hello)
+        .await
+        .unwrap();
+    carry(&f, &tunnel).await;
+    flush_phone(&f, tunnel.phone_id).await;
+    assert_eq!(told_of_taken(&f), [format!("tunnel took {} 2", tunnel.id)]);
+    while !matches!(older_rx.try_recv().unwrap(), HubMsg::TunnelData { .. }) {}
+    assert!(older_rx.try_recv().is_err());
 }
 
 #[tokio::test]

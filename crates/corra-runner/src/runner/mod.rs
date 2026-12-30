@@ -436,6 +436,8 @@ impl Runner {
             Input::Phone(msg) => {
                 if let Some(out) = live {
                     out.send(msg);
+                } else if let RunnerMsg::TunnelOpen { id, .. } = msg {
+                    self.tunnels.close(&id);
                 }
             }
             Input::Call(call) => return Some(call),

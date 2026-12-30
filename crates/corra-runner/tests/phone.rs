@@ -377,3 +377,116 @@ async fn data_for_a_tunnel_is_kept_while_its_local_connection_opens() {
     stream.read_exact(&mut got).await.unwrap();
     assert_eq!(&got, b"hi");
 }
+
+const WINDOW: u64 = 1 << 20;
+
+fn free_port() -> u16 {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    taken.local_addr().unwrap().port()
+}
+
+async fn within<T>(what: &str, wait: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(20), wait)
+        .await
+        .unwrap_or_else(|_| panic!("{what}"))
+}
+
+#[tokio::test]
+async fn a_tunnel_waits_for_a_slow_reader_and_loses_nothing() {
+    use base64::Engine;
+    let body: Vec<u8> = (0..24u32 << 20).map(|i| (i ^ (i >> 9)) as u8).collect();
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let served = server.local_addr().unwrap().port();
+    let sent_body = body.clone();
+    tokio::spawn(async move {
+        let (mut stream, _) = server.accept().await.unwrap();
+        stream.write_all(&sent_body).await.unwrap();
+        stream.shutdown().await.unwrap();
+    });
+    let (near_tx, mut from_near) = mpsc::unbounded_channel();
+    let (far_tx, mut from_far) = mpsc::unbounded_channel();
+    let (near, far) = (Tunnels::new(near_tx), Tunnels::new(far_tx));
+    let port = free_port();
+    near.listen(port).await.unwrap();
+    let mut reader = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let (full, wait_full) = tokio::sync::oneshot::channel();
+    let hub = tokio::spawn(async move {
+        let (mut on_its_way, mut full) = (0u64, Some(full));
+        loop {
+            tokio::select! {
+                Some(msg) = from_near.recv() => {
+                    if let RunnerMsg::TunnelOpen { id, .. } = msg {
+                        far.open(id, served);
+                    } else if let RunnerMsg::TunnelTook { id, bytes } = msg {
+                        on_its_way -= bytes;
+                        far.took(&id, bytes);
+                    }
+                }
+                Some(msg) = from_far.recv() => {
+                    if let RunnerMsg::TunnelData { id, data } = msg {
+                        let bytes = base64::engine::general_purpose::STANDARD.decode(&data).unwrap();
+                        on_its_way += bytes.len() as u64;
+                        assert!(on_its_way <= WINDOW, "{on_its_way} bytes on their way");
+                        near.data(&id, &data);
+                        if on_its_way > WINDOW - (32 << 10)
+                            && let Some(full) = full.take()
+                        {
+                            full.send(()).unwrap();
+                        }
+                    } else if let RunnerMsg::TunnelClose { id } = msg {
+                        near.close(&id);
+                    }
+                }
+                else => return,
+            }
+        }
+    });
+    within(
+        "the sender never filled what it may have on its way",
+        wait_full,
+    )
+    .await
+    .unwrap();
+    let mut got = vec![];
+    within("the rest never came", reader.read_to_end(&mut got))
+        .await
+        .unwrap();
+    assert!(
+        got == body,
+        "{} of {} bytes came whole",
+        got.len(),
+        body.len()
+    );
+    hub.abort();
+}
+
+#[tokio::test]
+async fn losing_the_hub_ends_a_tunnel_that_waits() {
+    let (tx, mut out) = mpsc::unbounded_channel();
+    let tunnels = Tunnels::new(tx);
+    let port = free_port();
+    tunnels.listen(port).await.unwrap();
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let writes = vec![7u8; WINDOW as usize];
+    stream.write_all(&writes).await.unwrap();
+    let mut carried = 0;
+    while carried <= WINDOW as usize - (32 << 10) {
+        if let RunnerMsg::TunnelData { data, .. } =
+            within("the tunnel carried too little", out.recv())
+                .await
+                .unwrap()
+        {
+            carried += data.len() / 4 * 3 - data.matches('=').count();
+        }
+    }
+    tunnels.close_all();
+    let mut rest = vec![];
+    within("the local end stayed open", stream.read_to_end(&mut rest))
+        .await
+        .unwrap();
+    assert!(rest.is_empty());
+}

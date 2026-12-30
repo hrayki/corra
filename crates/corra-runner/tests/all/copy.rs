@@ -340,6 +340,7 @@ async fn drive_hub_msg(ws: &mut Ws, sync: &mut Sync, msg: HubMsg) {
         | HubMsg::AgentToken { .. }
         | HubMsg::TunnelOpen { .. }
         | HubMsg::TunnelData { .. }
+        | HubMsg::TunnelTook { .. }
         | HubMsg::TunnelClose { .. }
         | HubMsg::PhoneInput { .. }
         | HubMsg::PhoneStop => {}

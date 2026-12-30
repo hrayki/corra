@@ -428,8 +428,10 @@ an app, forward a port, and stop. A thread holds the phone from its `phone.start
 thread's call is refused with the holder's name; a holder whose thread has gone is let go. An app to install is an
 `.apk` of at most 500 MB on the calling thread's machine, sent through the file transfer machines already use. A
 forwarded port reaches the calling thread's machine through the hub's tunnels, belongs to that thread, and closes when
-it lets go of the phone. The phone wakes on `phone.start` or when someone opens the Phone panel, and waits for Android
-to finish booting and draw its screen. It sleeps after the configured idle time without a thread's phone call or a tap
+it lets go of the phone. Each end of a tunnel has at most 1 MiB on its way that the other end hasn't written out yet
+(`TunnelTook`), so a slow side holds the fast one back; for a runner from before API 15, which doesn't say what it took,
+the hub answers itself. A runner that loses the hub closes its tunnels. The phone wakes on `phone.start` or when someone
+opens the Phone panel, and waits for Android to finish booting and draw its screen. It sleeps after the configured idle time without a thread's phone call or a tap
 or keystroke from the panel, and never while its panel is open or a thread holds it. The Phone panel, beside Changes,
 Files and Terminal, shows the live screen, takes taps and typing, names the holder and lets you take it over.
 

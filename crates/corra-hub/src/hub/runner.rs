@@ -1705,6 +1705,7 @@ impl Hub {
             RunnerMsg::Hello { .. } => {}
             RunnerMsg::TunnelOpen { id, port } => crate::tunnels::open(self, machine, tx, id, port),
             RunnerMsg::TunnelData { id, data } => crate::tunnels::data(self, machine, tx, id, data),
+            RunnerMsg::TunnelTook { id, bytes } => crate::tunnels::took(self, machine, id, bytes),
             RunnerMsg::TunnelClose { id } => crate::tunnels::close(self, machine, id),
             RunnerMsg::PhoneVideo { width, height } => {
                 if self.accepts_phone_frames(machine).await {
@@ -1860,6 +1861,7 @@ impl Hub {
             RunnerMsg::Hello { .. }
             | RunnerMsg::TunnelOpen { .. }
             | RunnerMsg::TunnelData { .. }
+            | RunnerMsg::TunnelTook { .. }
             | RunnerMsg::TunnelClose { .. }
             | RunnerMsg::PhoneVideo { .. }
             | RunnerMsg::PhoneFrame { .. }

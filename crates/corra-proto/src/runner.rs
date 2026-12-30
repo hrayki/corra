@@ -53,6 +53,10 @@ pub enum RunnerMsg {
         id: String,
         data: String,
     },
+    TunnelTook {
+        id: String,
+        bytes: u64,
+    },
     TunnelClose {
         id: String,
     },
@@ -299,6 +303,10 @@ pub enum HubMsg {
     TunnelData {
         id: String,
         data: String,
+    },
+    TunnelTook {
+        id: String,
+        bytes: u64,
     },
     TunnelClose {
         id: String,
@@ -729,6 +737,7 @@ impl HubMsg {
             | HubMsg::ChangeDone { .. } => 4,
             HubMsg::Prompt { .. } => WORK_API,
             HubMsg::Shared { .. } => 5,
+            HubMsg::TunnelTook { .. } => 15,
             HubMsg::Request { body, .. } => body.since(),
         }
     }
