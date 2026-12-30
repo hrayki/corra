@@ -486,41 +486,39 @@ impl Hub {
         }
         self.restore_notes().await?;
         self.tell_untold().await?;
-        for t in self.db.threads().await? {
-            let ids = self.open_request_ids(t.id).await?;
-            for (wire, id) in ids
-                .into_iter()
-                .filter_map(|w| RequestId::hub_id(&w).map(|u| (w, u)))
-            {
-                let a = self.approval(&wire).await.filter(|a| a.thread == t.id);
-                if let Some(a) = &a {
-                    let holds_up = HeldUp::by(&a.action);
-                    if holds_up == HeldUp::Nothing {
-                        continue;
-                    }
-                    if holds_up == HeldUp::Push
-                        && let (Some(key), Some(branch)) =
-                            (a.input["key"].as_str(), a.input["branch"].as_str())
-                    {
-                        let lent = a.input["lent"].as_str().map(|r| (t.id, r.to_string()));
-                        self.requests
-                            .push(key, async {
-                                Ok(Some(self.push_waiter(id, key, branch, lent.clone())))
-                            })
-                            .await?;
-                        continue;
-                    }
-                    if holds_up == HeldUp::Call
-                        && a.call.is_some()
-                        && a.machine.is_some()
-                        && a.machine == t.machine
-                    {
-                        continue;
-                    }
+        for (thread, wire) in self.db.read(corra_core::events::open_hub_requests).await? {
+            let Some(id) = RequestId::hub_id(&wire) else {
+                continue;
+            };
+            let a = self.approval(&wire).await.filter(|a| a.thread == thread);
+            if let Some(a) = &a {
+                let holds_up = HeldUp::by(&a.action);
+                if holds_up == HeldUp::Nothing {
+                    continue;
                 }
-                self.cancel_hub_request(t.id, id).await?;
-                self.hub_notice(t.id, NoticeLevel::Warning, RESTARTED).await;
+                if holds_up == HeldUp::Push
+                    && let (Some(key), Some(branch)) =
+                        (a.input["key"].as_str(), a.input["branch"].as_str())
+                {
+                    let lent = a.input["lent"].as_str().map(|r| (thread, r.to_string()));
+                    self.requests
+                        .push(key, async {
+                            Ok(Some(self.push_waiter(id, key, branch, lent.clone())))
+                        })
+                        .await?;
+                    continue;
+                }
+                if holds_up == HeldUp::Call
+                    && a.call.is_some()
+                    && a.machine.is_some()
+                    && a.machine == self.machine_of(thread).await
+                {
+                    continue;
+                }
             }
+            self.cancel_hub_request(thread, id).await?;
+            self.hub_notice(thread, NoticeLevel::Warning, RESTARTED)
+                .await;
         }
         Ok(())
     }

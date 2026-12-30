@@ -3,7 +3,7 @@ use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::changes::{self, ChangeKind};
-use crate::helpers::json;
+use crate::helpers::{json, uuid};
 
 const REPLY_CHARS: usize = 240;
 const COMPACT_TURN: &str = "COALESCE(json_array_length(data, '$.input') = 1 AND (trim(json_extract(data, '$.input[0].text'), ' ' || char(9) || char(10) || char(13)) = ?2 OR substr(ltrim(json_extract(data, '$.input[0].text'), ' ' || char(9) || char(10) || char(13)), 1, length(?2) + 1) IN (?2 || ' ', ?2 || char(9), ?2 || char(10))), 0)";
@@ -512,6 +512,20 @@ pub fn open_requests(c: &Connection, thread: ThreadId) -> rusqlite::Result<Vec<S
         "SELECT seq, ts, data, (SELECT agent FROM threads WHERE id = ?1) FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request' AND json_extract(data, '$.id') NOT IN (SELECT json_extract(data, '$.id') FROM events INDEXED BY events_by_kind WHERE thread = ?1 AND kind = 'request_resolved' AND json_extract(data, '$.id') IS NOT NULL) ORDER BY seq",
         (thread.to_string(),),
     )
+}
+
+pub fn open_hub_requests(c: &Connection) -> rusqlite::Result<Vec<(ThreadId, String)>> {
+    c.prepare(
+        "SELECT t.id, json_extract(e.data, '$.id') FROM threads t
+           CROSS JOIN events e INDEXED BY events_by_kind ON e.thread = t.id AND e.kind = 'request'
+          WHERE substr(json_extract(e.data, '$.id'), 1, length(?1)) = ?1
+            AND NOT EXISTS (SELECT 1 FROM events r INDEXED BY events_by_kind
+                             WHERE r.thread = t.id AND r.kind = 'request_resolved'
+                               AND json_extract(r.data, '$.id') = json_extract(e.data, '$.id'))
+          ORDER BY t.id, e.seq",
+    )?
+    .query_map([HUB_REQUEST], |r| Ok((uuid(r.get(0)?), r.get(1)?)))?
+    .collect()
 }
 
 pub fn request_resolution(
