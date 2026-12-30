@@ -5,6 +5,7 @@ import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser } from 'playwright'
+import { sent } from './hub.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -47,10 +48,9 @@ test('a truncated file preview says only part is shown and offers the full downl
   const page = await context.newPage()
   try {
     await page.goto(`${base}tests/files/index.html`)
+    assert.deepEqual(await sent(page, 'read_file'), { op: 'read_file', thread: 't1', path: 'big.txt' })
     await page.getByRole('status').getByRole('button').click()
-    await page.waitForFunction(() =>
-      window.filesCalls.some((c) => c.op === 'prepare_download' && c.thread === 't1' && c.path === 'big.txt'),
-    )
+    await page.waitForFunction(() => window.heard.some((c) => c.op === 'prepare_download' && c.thread === 't1' && c.path === 'big.txt'))
   } finally {
     await context.close()
   }
@@ -60,7 +60,7 @@ test('files seen before show at once after a reload and while the machine sleeps
   const context = await browser.newContext()
   const page = await context.newPage()
   const file = (name: string) => page.getByRole('button', { name, exact: true })
-  const asked = () => page.waitForFunction(() => window.filesCalls.some((c) => c.op === 'list_dir'))
+  const asked = () => page.waitForFunction(() => window.heard.some((c) => c.op === 'list_dir'))
   try {
     await page.goto(`${base}tests/files/index.html?slow`)
     await asked()
@@ -95,7 +95,7 @@ test('a folder with hundreds of files draws the first of them, up to the one you
   const drawn = () => page.getByRole('button', { name: /^file-\d+\.txt$/ }).count()
   try {
     await page.goto(`${base}tests/files/index.html?slow`)
-    await page.waitForFunction(() => window.filesCalls.some((c) => c.op === 'list_dir'))
+    await page.waitForFunction(() => window.heard.some((c) => c.op === 'list_dir'))
     await page.evaluate((n) => window.answerFolder(n), names)
     const more = page.getByRole('button', { name: /^Show more/ })
     await more.waitFor()

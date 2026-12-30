@@ -162,6 +162,11 @@ Under nextest, a test that runs past 10 seconds fails, except the one that migra
 (`.config/nextest.toml`). The runner's `EnvGuard` takes the folders that hold an agent's program out of `PATH`, so a test
 starts only the agents it brings.
 
+A test of the app's buttons mounts the real screen on a stand-in for the hub (`web/tests/heard.ts`) and drives it with
+`web/tests/hub.ts`: `sent(page, 'the_op')` waits for a request and returns it, `refusing` has the hub say no while it
+runs, and `says` and `becomes` bring news from the hub. `scripts/guard web` fails when the app can send a request that no
+test expects, by one of the first two or by an `op: 'the_op'` it compares with.
+
 Write a test for a failure that would hurt: lost or misdelivered messages, access that goes too far, old data that no
 longer opens, a machine left running, an agent's or provider's real output misread. A test that repeats a constant, a
 label or a table, or that another test would fail beside, goes. Compare text only when it comes from outside.
@@ -219,6 +224,7 @@ sides together.
 | No casts that switch off the type checker | `scripts/guard` (unsafe-cast) |
 | Failures aren't swallowed | `scripts/guard` (empty-catch, landmines/no-silent-catch) |
 | Work isn't awaited inside an optional call, which skips it when the function is missing | `scripts/guard` (skipped-await) |
+| Every request the app sends the hub is expected by a test in `web/tests` | `scripts/guard` (untested-op) |
 | `web/src/lib` never imports `web/src/ui`, and no new import cycles | `scripts/guard` (lib-imports-ui, import-cycle) |
 | Tests use real code, not doubles | `scripts/guard` (landmines/no-test-doubles) |
 | The app's first load and hub wire payloads stay within budget | `scripts/bundle-budget`, `crates/corra-hub/tests/all/speed_budget.rs` |

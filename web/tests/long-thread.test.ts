@@ -64,7 +64,7 @@ const pageBefore = (before: number, turns: number) => {
   return { events: history.filter((e) => e.seq >= from && e.seq < before), from_seq: from, earlier: from > 1 }
 }
 
-type Asked = { id: number; op: string; before_seq?: number; to_seq?: number }
+type Asked = { id: number; op: string; before_seq?: number; to_seq?: number; query?: string }
 
 function answer(call: Asked, say: (m: HubToApp) => void) {
   if (call.op === 'subscribe') {
@@ -94,13 +94,15 @@ const framesLater = (page: Page, frames: number) =>
     )
     .catch(() => console.debug('the page closed before its answer'))
 
-async function reading(size: keyof typeof SIZES, run: (page: Page) => Promise<void>) {
+async function reading(size: keyof typeof SIZES, run: (page: Page, asked: Asked[]) => Promise<void>) {
+  const asked: Asked[] = []
   const context = await browser.newContext({ viewport: SIZES[size] })
   const page = await context.newPage()
   await page.routeWebSocket(/\/app\?/, (ws) => {
     const say = (m: HubToApp) => ws.send(JSON.stringify(m))
     ws.onMessage((text) => {
       const call: Asked = JSON.parse(String(text))
+      asked.push(call)
       const ok = answer(call, say) as JsonValue
       void (call.op === 'earlier' ? framesLater(page, 8) : Promise.resolve()).then(() => say({ t: 'reply', id: call.id, ok }))
     })
@@ -140,7 +142,7 @@ async function reading(size: keyof typeof SIZES, run: (page: Page) => Promise<vo
     if (size === 'phone') await page.addStyleTag({ content: '.overflow-y-auto { overflow-anchor: none !important }' })
     await page.getByText(`Answer ${TURNS}`, { exact: true }).waitFor()
     await page.mouse.move(SIZES[size].width / 2, SIZES[size].height / 2)
-    await run(page)
+    await run(page, asked)
   } finally {
     await context.close()
   }
@@ -182,18 +184,20 @@ function onlyTheWheel({ steps }: Moves, times: number, by: number) {
 
 for (const size of ['phone', 'desktop'] as const) {
   test(`scrolling up fast through turns that load moves the lines by the wheel alone, on a ${size}`, () =>
-    reading(size, async (page) => {
+    reading(size, async (page, asked) => {
       for (let i = 0; i < 6; i++) onlyTheWheel(await wheel(page, 8, -WHEEL), 8, -WHEEL)
+      assert.ok(asked.some((c) => c.op === 'earlier'))
       assert.ok((await page.locator('[data-turn]').count()) > 40)
       assert.ok((await page.locator('[data-resting]').count()) > 0, 'every turn that loaded was drawn')
     }))
 
   test(`a jump to an old hit lands on it and nothing moves around it after, on a ${size}`, () =>
-    reading(size, async (page) => {
+    reading(size, async (page, asked) => {
       await page.keyboard.press('Control+f')
       await page.getByRole('textbox', { name: 'Find in thread' }).fill('needle')
       const hit = page.getByText('has the needle')
       await hit.waitFor()
+      assert.ok(asked.some((c) => c.op === 'find' && c.query === 'needle'))
       await settled(page)
       const top = () => hit.evaluate((el) => el.getBoundingClientRect().top)
       const at = await top()

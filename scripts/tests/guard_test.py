@@ -3,6 +3,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+from collections import defaultdict
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -86,6 +87,41 @@ class Guard(unittest.TestCase):
     def test_work_awaited_inside_an_optional_call_is_found(self):
         source = "onSaved?.(await save(a))\nonSaved?.(saved)\nonSaved?.(async () => { await save(a) })\n(await load())?.(a)\n"
         self.assertEqual([hit for hit in guard.ts_hits(guard.lex_ts(source, "a.ts"))], [("skipped-await", 1)])
+
+    def untested(self, test, **others):
+        self.write("web/src/ui/Trash.tsx", "const op = away ? undefined : { op: 'wake' as const }\ncall({ op: 'empty_trash' })\n")
+        self.write("web/src/lib/auth.ts", "export const auth = (op: 'sign_in' | 'sign_out') => call({ op })\n")
+        self.write("web/tests/trash.test.ts", test)
+        for name, source in others.items():
+            self.write(f"web/tests/trash/{name}.ts", source)
+        found = defaultdict(lambda: defaultdict(list))
+        guard.scan_ops(found)
+        return sorted(hit.split()[-1] for hits in found["untested-op"].values() for hit in hits)
+
+    def test_an_operation_no_test_expects_is_found(self):
+        every = ["empty_trash", "sign_in", "sign_out", "wake"]
+        self.assertEqual(self.untested("test('the bin opens', () => {})"), every)
+        for expects in (
+            "assert.deepEqual(await sent(page, 'empty_trash'), {})",
+            "await refusing(page, 'empty_trash', async (why) => {})",
+            "assert.deepEqual(calls, [{ op: 'empty_trash', all: true }])",
+            "await page.waitForFunction(() => window.heard.some((c) => c.op === 'empty_trash' && c.all))",
+        ):
+            self.assertEqual(self.untested(expects), ["sign_in", "sign_out", "wake"], expects)
+
+    def test_a_test_that_plays_the_hub_or_the_app_expects_nothing(self):
+        every = ["empty_trash", "sign_in", "sign_out", "wake"]
+        for plays in (
+            "if (m.op === 'empty_trash' || m.op === 'wake') reply(m)",
+            "reply(m.op === 'empty_trash' || m.op === 'wake' ? {} : null)",
+            "switch (m.op) { case 'empty_trash': reply(m) }",
+            "await conn.call({ op: 'empty_trash' })",
+            "await answers(page, 'empty_trash', null)",
+            "assert.ok(await unsent(page, 'empty_trash'))",
+        ):
+            self.assertEqual(self.untested(plays), every, plays)
+        mocked = "export const call = (c) => (c.op === 'empty_trash' ? {} : null)\nexport const seen = [{ op: 'wake' }]"
+        self.assertEqual(self.untested("test('the bin opens', () => {})", transport=mocked), every)
 
     def test_a_count_may_not_go_over_its_allowance(self):
         self.assertEqual(len(self.held(3, 2)[0]), 1)

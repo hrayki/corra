@@ -280,7 +280,7 @@ test('the output of an old step loads when it is opened, and again after it fail
     await step.getByText('linked 14 objects').waitFor()
   }))
 
-test('once its machine is back, a thread shows the changes on its branch and the pull request', () =>
+test('once its machine is back, a thread shows its changes, its pull request and what it cost', () =>
   withPage(wide, '?popout=1#/t/c', async (page) => {
     const file = { path: 'map.ts', added: 12, removed: 3, binary: false, untracked: false }
     await answers(page, 'changes', [{ repo: '.', base: 'main', branch: 'warn-early', files: [file] }])
@@ -295,6 +295,34 @@ test('once its machine is back, a thread shows the changes on its branch and the
       base: 'main',
       checks: null,
     })
+    const totals = {
+      input_tokens: 100,
+      output_tokens: 20,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      reasoning_tokens: 0,
+      reported_usd: 1.25,
+      estimated_usd: 0,
+      calls_usd: 0,
+      unpriced_tokens: 0,
+      turns: 1,
+      timed_turns: 1,
+      duration_ms: 1000,
+      compactions: 0,
+    }
+    await answers(page, 'usage_stats', {
+      range: 'all',
+      filter: {},
+      until: 0,
+      step: 'day',
+      buckets: [],
+      totals,
+      agents: [{ key: 'claude', totals }],
+      models: [],
+      projects: [],
+      threads: [],
+      more_threads: 0,
+    })
     await sent(page, 'changes')
     for (const status of ['offline', 'connected'] as const) await becomes(page, 'machine', 'awake', { status })
     assert.deepEqual(await sent(page, 'changes'), { op: 'changes', thread: 'c' })
@@ -303,4 +331,7 @@ test('once its machine is back, a thread shows the changes on its branch and the
     const card = page.getByRole('dialog', { name: 'Thread details' })
     assert.equal(await card.getByRole('link', { name: /#31/ }).getAttribute('href'), 'https://code.test/31')
     await card.getByText('+12').waitFor()
+    const { range, thread } = await sent(page, 'usage_stats')
+    assert.deepEqual([range, thread], ['all', 'c'])
+    await card.getByRole('button', { name: /\$1\.25/ }).waitFor()
   }))

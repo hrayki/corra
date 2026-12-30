@@ -5,7 +5,7 @@ import type { Machine } from '../src/proto/Machine'
 import type { Project } from '../src/proto/Project'
 import type { Thread } from '../src/proto/Thread'
 
-export type Call = { op: string; [field: string]: unknown }
+export type Call = { op: string; action?: { do?: string; text?: string }; [field: string]: unknown }
 
 export type Known = { machine: Machine; project: Project; thread: Thread }
 

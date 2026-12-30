@@ -416,6 +416,7 @@ test('a refused variable stays in its form, and a removed one leaves the list', 
     await press(page, 'Add')
     await gone(name)
 
+    assert.deepEqual(await sent(page, 'list_env'), { op: 'list_env' })
     const row = await opened(page, 'SHOP_KEY')
     await press(row, 'Remove')
     assert.ok(await unsent(page, 'delete_env'))
@@ -430,6 +431,7 @@ test('a refused variable stays in its form, and a removed one leaves the list', 
 
 test('a key is saved, replaced and removed, and a refused one stays typed', () =>
   onSettings('accounts', async (page) => {
+    assert.deepEqual(await sent(page, 'list_secrets'), { op: 'list_secrets' })
     const exa = await opened(page, 'Exa')
     const field = exa.getByLabel('Exa API key')
     await field.fill('mistyped')
@@ -562,46 +564,51 @@ test('GitHub and ChatGPT sign in with a code, which can be called off, and sign 
       {
         title: 'Services',
         name: 'GitHub',
-        ops: ['github_auth', 'github_sign_in', 'github_cancel_sign_in', 'github_sign_out'],
+        asks: { op: 'github_auth' },
+        starts: { op: 'github_sign_in' },
+        cancels: { op: 'github_cancel_sign_in' },
+        ends: { op: 'github_sign_out' },
         code: { state: 'waiting', user_code: 'CODE-42', verification_uri: 'https://code.test/device', expires_at },
         signedIn: { t: 'github_auth', auth: { state: 'signed_in', login: 'octo' } },
       },
       {
         title: 'Agents',
         name: 'Codex',
-        ops: ['chatgpt_auth', 'chatgpt_sign_in', 'chatgpt_cancel_sign_in', 'chatgpt_sign_out'],
+        asks: { op: 'chatgpt_auth' },
+        starts: { op: 'chatgpt_sign_in' },
+        cancels: { op: 'chatgpt_cancel_sign_in' },
+        ends: { op: 'chatgpt_sign_out' },
         code: { state: 'waiting', code: 'CODE-42', url: 'https://chat.test/device', expires_at },
         signedIn: { t: 'chatgpt_auth', auth: { state: 'signed_in', email: 'octo@mail.test' } },
       },
     ] as const
-    for (const { title, name, ops, code, signedIn } of services) {
-      const [auth, signIn, cancel, signOut] = ops
-      assert.deepEqual(await sent(page, auth), { op: auth })
+    for (const { title, name, asks, starts, cancels, ends, code, signedIn } of services) {
+      assert.deepEqual(await sent(page, asks.op), asks)
       const service = await opened(page, name)
-      const starts = section(page, title).getByRole('button', { name: 'Sign in', exact: true })
-      await refusing(page, signIn, async (why) => {
-        await starts.click()
+      const signIn = section(page, title).getByRole('button', { name: 'Sign in', exact: true })
+      await refusing(page, starts.op, async (why) => {
+        await signIn.click()
         await page.getByText(why).waitFor()
       })
-      await answers(page, signIn, code)
-      await starts.click()
-      assert.deepEqual(await sent(page, signIn), { op: signIn })
+      await answers(page, starts.op, code)
+      await signIn.click()
+      assert.deepEqual(await sent(page, starts.op), starts)
       await service.getByText('CODE-42').waitFor()
       await press(service, 'Cancel')
-      assert.deepEqual(await sent(page, cancel), { op: cancel })
+      assert.deepEqual(await sent(page, cancels.op), cancels)
       await gone(service.getByText('CODE-42'))
 
       await says(page, signedIn)
       await press(service, 'Sign out')
-      assert.ok(await unsent(page, signOut))
-      await refusing(page, signOut, async (why) => {
+      assert.ok(await unsent(page, ends.op))
+      await refusing(page, ends.op, async (why) => {
         await press(service, 'Sign out')
         await page.getByText(why).waitFor()
       })
       await press(service, 'Sign out')
-      assert.deepEqual(await sent(page, signOut), { op: signOut })
-      await starts.waitFor()
-      assert.ok(await unsent(page, auth), `${auth} was asked again`)
+      assert.deepEqual(await sent(page, ends.op), ends)
+      await signIn.waitFor()
+      assert.ok(await unsent(page, asks.op), `${asks.op} was asked again`)
     }
   }))
 

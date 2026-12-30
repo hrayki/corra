@@ -49,6 +49,7 @@ RULES = {
     "keydown-listener": "register the shortcut through web/src/lib/keymap.ts (create it if it isn't there yet), the one module that listens for keydown, so shortcuts can't collide or outlive their component",
     "unsafe-cast": "`as any`, `as never` and `as unknown as` switch the type checker off: fix the type instead (narrow it with a check, add the missing field to the type, or validate unknown input where it enters)",
     "skipped-await": "`f?.(await work())` never does the work when f is missing: await it into a variable first, then call f?.(result)",
+    "untested-op": "no test in web/tests expects this to reach the hub, so it could break without anyone noticing: press the real button in a test and check the request with sent(page, 'the_op') from web/tests/hub.ts, then what the screen shows",
     "empty-catch": "an empty catch hides the failure: handle it (show it, log it, or return a fallback the caller can tell apart), or let it propagate",
 }
 
@@ -919,6 +920,60 @@ def scan_ts_tests(mode, found):
                         found["own-words"][rel(p)].append(u.line)
 
 
+def sent_ops(tokens):
+    for i, t in enumerate(tokens[:-2]):
+        if t.text != "op" or tokens[i + 1].text != ":":
+            continue
+        for u in tokens[i + 2 :]:
+            if u.text in (",", ";", "}", ")"):
+                break
+            if u.kind == "str":
+                yield string_body(u), u.line
+
+
+def opener(tokens, i):
+    depth = 0
+    for j in range(i - 1, 0, -1):
+        depth += (tokens[j].text in (")", "]", "}")) - (tokens[j].text in ("(", "[", "{"))
+        if depth < 0:
+            return j
+    return 0
+
+
+def picks_an_answer(tokens, i):
+    depth = 0
+    for t in tokens[i + 1 :]:
+        depth += (t.text in ("(", "[", "{")) - (t.text in (")", "]", "}"))
+        if depth < 0 or (depth == 0 and t.text in (",", ";")):
+            return False
+        if depth == 0 and t.text == "?":
+            return True
+    return False
+
+
+def expected_ops(tokens):
+    for i, t in enumerate(tokens):
+        if t.kind != "str" or i < 2:
+            continue
+        at = opener(tokens, i)
+        caller = [u.text for u in tokens[max(0, at - 2) : at]]
+        named = [u.text for u in tokens[i - 2 : i]] in (["op", "==="], ["op", ":"])
+        plays_a_side = caller[-1:] == ["if"] or caller == ["call", "("] or picks_an_answer(tokens, i)
+        if caller[-1:] in (["sent"], ["refusing"]) or (named and not plays_a_side):
+            yield string_body(t)
+
+
+def scan_ops(found):
+    expected = set()
+    for p in sorted((ROOT / "web" / "tests").rglob("*.test.ts")):
+        expected.update(expected_ops(lex_ts(p.read_text(), rel(p))))
+    for p in sorted((ROOT / "web" / "src").rglob("*.ts*")):
+        if GENERATED_TS not in p.parents:
+            for op, line in sent_ops(lex_ts(p.read_text(), rel(p))):
+                if op not in expected:
+                    found["untested-op"][rel(p)].append(f"{line} sends {op}")
+
+
 def scan_ts(mode, found):
     files = sorted(
         p for p in (ROOT / mode / "src").rglob("*") if p.suffix in (".ts", ".tsx") and GENERATED_TS not in p.parents
@@ -1167,6 +1222,8 @@ def main():
         if mode in modes:
             scan_ts(mode, found)
             scan_ts_tests(mode, found)
+    if "web" in modes:
+        scan_ops(found)
     failures = []
     unsure = set()
     messages = defaultdict(set)

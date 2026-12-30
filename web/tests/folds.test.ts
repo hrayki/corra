@@ -7,6 +7,7 @@ import type { ViteDevServer } from 'vite'
 import type { Browser, Page } from 'playwright'
 import type { StoredEvent } from '../src/proto/StoredEvent.ts'
 import type { FoldBlock } from '../src/proto/FoldBlock.ts'
+import type { FoldRange } from '../src/proto/FoldRange.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 let server: ViteDevServer
@@ -45,7 +46,7 @@ type Route = {
 async function withFoldedPage(route: Route, run: (page: Page, send: (msg: unknown) => void) => Promise<void>) {
   const context = await browser.newContext({ viewport: { width: 900, height: 720 } })
   const page = await context.newPage()
-  const fetches: Array<Array<{ from_seq: number; to_seq: number }>> = []
+  const asked: { op: string; ranges?: FoldRange[] }[] = []
   let socket: { send(data: string): void } | null = null
   await page.routeWebSocket('**/app*', (ws) => {
     socket = ws
@@ -54,8 +55,9 @@ async function withFoldedPage(route: Route, run: (page: Page, send: (msg: unknow
         id?: number
         op: string
         thread?: string
-        ranges?: Array<{ from_seq: number; to_seq: number }>
+        ranges?: FoldRange[]
       }
+      asked.push({ op: msg.op, ranges: msg.ranges })
       if (msg.op === 'subscribe') {
         ws.send(
           JSON.stringify({
@@ -71,7 +73,6 @@ async function withFoldedPage(route: Route, run: (page: Page, send: (msg: unknow
         ws.send(JSON.stringify({ t: 'queue', thread: route.thread, items: [] }))
         ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: { last_seq: route.events.at(-1)?.seq ?? 0 } }))
       } else if (msg.op === 'fold_events') {
-        fetches.push(msg.ranges ?? [])
         ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: route.hidden }))
       } else if (msg.op === 'usage_stats' || msg.op === 'changes') {
         ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: {} }))
@@ -84,7 +85,7 @@ async function withFoldedPage(route: Route, run: (page: Page, send: (msg: unknow
   } finally {
     await context.close()
   }
-  return fetches
+  return asked.filter((c) => c.op === 'fold_events').map((c) => c.ranges)
 }
 
 test('unfolding a completed turn fetches its steps and keeps the fold open', async () => {

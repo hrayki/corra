@@ -5,6 +5,7 @@ import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Page } from 'playwright'
+import { sent, unsent } from './hub.ts'
 import type { SearchHit } from '../src/proto/SearchHit.ts'
 import type { Searched } from '../src/proto/Searched.ts'
 
@@ -72,7 +73,8 @@ const hit = (seq: number, text: string, marked: string): SearchHit => {
 
 const field = (page: Page) => page.getByRole('combobox')
 const answer = (page: Page, query: string, found: Searched) => page.evaluate(([q, f]) => window.answer(q, f), [query, found] as const)
-const asked = (page: Page, query: string) => page.waitForFunction((q) => window.asked.includes(q), query)
+const asked = (page: Page, query: string) =>
+  page.waitForFunction((q) => window.heard.some((c) => c.op === 'search' && c.query === q), query)
 const rows = (page: Page) =>
   page.locator('[data-entry]').evaluateAll((els) => els.map((el) => `${el.getAttribute('data-entry')} ${el.getBoundingClientRect().top}`))
 
@@ -191,4 +193,22 @@ test('on a phone, the quick switcher has a 44 px close button in place of Esc', 
     assert.equal(await page.locator('[role="dialog"] kbd').isVisible(), true)
     assert.equal(await page.getByRole('button', { name: 'Close' }).isVisible(), false)
   })
+})
+
+test('the thread you leave is followed a little longer, in case you come back, and then let go', async () => {
+  const page = await browser.newPage()
+  await page.clock.install()
+  try {
+    await page.goto(`${base}tests/palette/index.html#/t/a`)
+    assert.equal((await sent(page, 'subscribe')).thread, 'a')
+    await page.evaluate(() => (location.hash = '#/t/b'))
+    assert.equal((await sent(page, 'subscribe')).thread, 'b')
+    await page.clock.runFor(20_000)
+    assert.ok(await unsent(page, 'unsubscribe'))
+    await page.clock.runFor(20_000)
+    assert.deepEqual(await sent(page, 'unsubscribe'), { op: 'unsubscribe', thread: 'a' })
+    assert.ok(await unsent(page, 'unsubscribe'), 'the open thread was let go')
+  } finally {
+    await page.close()
+  }
 })

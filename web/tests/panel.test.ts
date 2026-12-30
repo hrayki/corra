@@ -64,6 +64,7 @@ test('the terminal comes back after its panel closes, and once it ended a new on
     const side = page.locator('[data-ui="side-panel"]')
     const tab = (name: string) => side.getByRole('tab', { name })
     await opened(() => tab('Terminal').click())
+    assert.equal((await sent(page, 'term_open')).thread, 't1')
     await tab('Files').click()
     await opened(() => tab('Terminal').click())
     assert.equal(await side.getByRole('button', { name: 'New terminal' }).count(), 0)
@@ -113,7 +114,13 @@ test('a terminal that comes back never takes the keys of someone typing elsewher
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } })
   const page = await context.newPage()
   const resizes = () => page.evaluate(() => window.heard.filter((c) => c.op === 'term_resize').length)
-  const sent = () => page.evaluate(() => window.heard.flatMap((c) => (c.op === 'term_input' ? [c.data] : [])).join(''))
+  const sent = () =>
+    page.evaluate(() =>
+      window.heard
+        .filter((c) => c.op === 'term_input')
+        .map((c) => c.data)
+        .join(''),
+    )
   try {
     await page.goto(`${base}tests/panel/index.html`)
     await page.locator('[data-ui="side-panel"]').getByRole('tab', { name: 'Terminal' }).click()
@@ -147,6 +154,7 @@ test('a very long diff draws its first lines and the rest when asked, and copies
     await page.goto(`${base}tests/panel/index.html`)
     await page.getByRole('tab', { name: 'Changes' }).click()
     await page.getByRole('button', { name: /lock\.yaml/ }).click()
+    assert.equal((await sent(page, 'git')).args.at(-1), 'lock.yaml')
     const lines = page.locator('[data-line]')
     const more = page.getByRole('button', { name: /^Show more/ })
     await more.waitFor()

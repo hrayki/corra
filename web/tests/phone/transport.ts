@@ -1,18 +1,9 @@
+import { hear, type Call } from '../heard'
+
 export * from '../../src/lib/transport'
 
 import type { HubSettings } from '../../src/proto/HubSettings.ts'
 import type { PhoneStatus } from '../../src/proto/PhoneStatus.ts'
-
-export type Call = { op: string; action?: { do?: string; text?: string }; input?: unknown }
-
-declare global {
-  interface Window {
-    phoneCalls: Call[]
-  }
-}
-
-const calls: Call[] = []
-window.phoneCalls = calls
 
 const settings: HubSettings = {
   retention_days: 30,
@@ -62,12 +53,11 @@ export function initialSettings(): HubSettings {
   return settings
 }
 
-export function call(c: Call): Promise<unknown> {
-  calls.push(c)
-  if (c.op === 'phone_open' || c.op === 'phone_status' || c.op === 'phone_close') return Promise.resolve(structuredClone(current))
+function answer(c: Call): unknown {
+  if (c.op === 'phone_open' || c.op === 'phone_status' || c.op === 'phone_close') return structuredClone(current)
   if (c.op === 'phone_take_over') {
     current = current.user ? { ...base, user: false } : { ...base, user: true }
-    return Promise.resolve(structuredClone(current))
+    return structuredClone(current)
   }
   if (c.op === 'phone') {
     if (c.action?.do === 'shot') {
@@ -78,10 +68,11 @@ export function call(c: Call): Promise<unknown> {
       }
       const gate = shotGate
       shotGate = undefined
-      return gate ? gate.then(() => shot) : Promise.resolve(shot)
+      return gate ? gate.then(() => shot) : shot
     }
-    return Promise.resolve(null)
+    return null
   }
-  if (c.op === 'phone_input') return Promise.resolve(null)
-  return Promise.resolve(null)
+  return null
 }
+
+export const call = (c: Call) => hear(c, answer)

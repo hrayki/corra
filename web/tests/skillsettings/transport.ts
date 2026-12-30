@@ -1,24 +1,10 @@
+import { hear, type Call } from '../heard'
+
 export * from '../../src/lib/transport'
 
 import { decodeBytes, encodeBytes } from '../../src/lib/skills.ts'
 import type { HubSettings } from '../../src/proto/HubSettings.ts'
 import type { SkillFile } from '../../src/proto/SkillFile.ts'
-
-export type RecordedCall = {
-  op: string
-  name?: string
-  files?: SkillFile[]
-  [k: string]: unknown
-}
-
-declare global {
-  interface Window {
-    calls: RecordedCall[]
-  }
-}
-
-const calls: RecordedCall[] = []
-window.calls = calls
 
 function encode(text: string): string {
   return encodeBytes(new TextEncoder().encode(text))
@@ -88,30 +74,30 @@ export function initialSettings(): HubSettings {
   return settings()
 }
 
-export function call(c: RecordedCall): Promise<unknown> {
-  calls.push(c)
-  if (c.op === 'get_skill') {
-    const files = store.get(c.name ?? '')
-    if (!files) return Promise.reject(new Error(`no skill is named ${c.name}`))
-    return Promise.resolve({
-      name: c.name,
-      files: files.map((f) => ({
-        path: f.path,
-        size: decodeBytes(f.data).length,
-        executable: f.executable,
-        data: f.data,
-      })),
-    })
+function answer(c: Call): unknown {
+  const name = String(c.name)
+  switch (c.op) {
+    case 'get_skill': {
+      const files = store.get(name)
+      if (!files) throw new Error(`no skill is named ${name}`)
+      return {
+        name,
+        files: files.map((f) => ({ path: f.path, size: decodeBytes(f.data).length, executable: f.executable, data: f.data })),
+      }
+    }
+    case 'set_skill':
+      store.set(name, c.files as SkillFile[])
+      return settings()
+    case 'delete_skill':
+      store.delete(name)
+      return settings()
+    case 'list_secrets':
+      return []
+    case 'chatgpt_auth':
+      return { state: 'signed_out' }
+    default:
+      return null
   }
-  if (c.op === 'set_skill') {
-    store.set(c.name ?? '', c.files ?? [])
-    return Promise.resolve(settings())
-  }
-  if (c.op === 'delete_skill') {
-    store.delete(c.name ?? '')
-    return Promise.resolve(settings())
-  }
-  if (c.op === 'list_secrets') return Promise.resolve([])
-  if (c.op === 'chatgpt_auth') return Promise.resolve({ state: 'signed_out' })
-  return Promise.resolve(null)
 }
+
+export const call = (c: Call) => hear(c, answer)

@@ -6,6 +6,7 @@ import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser } from 'playwright'
 import { decodeBytes } from '../src/lib/skills.ts'
+import { refusing, sent, unsent } from './hub.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -43,13 +44,6 @@ after(async () => {
   await server?.close()
 })
 
-const savedCall = async (page: import('playwright').Page, name: string) => {
-  await page.waitForFunction((skill) => window.calls.some((c) => c.op === 'set_skill' && c.name === skill), name)
-  const call = await page.evaluate((skill) => window.calls.filter((c) => c.op === 'set_skill' && c.name === skill).at(-1), name)
-  assert.ok(call)
-  return call
-}
-
 test('a skill file can be edited and saved', async () => {
   const context = await browser.newContext()
   const page = await context.newPage()
@@ -59,11 +53,12 @@ test('a skill file can be edited and saved', async () => {
     await page.getByRole('link', { name: 'SKILL.md', exact: true }).click()
     const editor = page.getByRole('textbox', { name: 'SKILL.md' })
     await editor.waitFor()
+    assert.deepEqual(await sent(page, 'get_skill'), { op: 'get_skill', name: 'review' })
     const next = '---\nname: review\ndescription: Review changes carefully\n---\nCheck every line.\n'
     await editor.fill(next)
     await editor.locator('..').getByRole('button', { name: 'Save' }).click()
-    const call = await savedCall(page, 'review')
-    const files = call.files ?? []
+    const { name, files } = await sent(page, 'set_skill')
+    assert.equal(name, 'review')
     const saved = files.find((f) => f.path === 'SKILL.md')
     assert.ok(saved)
     assert.equal(new TextDecoder().decode(decodeBytes(saved.data)), next)
@@ -98,5 +93,26 @@ test('unsaved skill file text stays with its own file across file switches', asy
     await skill.locator('..').getByRole('button', { name: 'Save' }).waitFor({ timeout: 1000 })
   } finally {
     await context.close()
+  }
+})
+
+test('a skill is removed after a yes, and stays when the hub says no', async () => {
+  const page = await browser.newPage()
+  try {
+    await page.goto(`${base}tests/skillsettings/index.html#/settings/agents`)
+    await page.getByRole('link', { name: 'review', exact: true }).click()
+    const remove = page.getByRole('button', { name: 'Remove skill' })
+    await remove.click()
+    assert.ok(await unsent(page, 'delete_skill'))
+    await refusing(page, 'delete_skill', async (why) => {
+      await remove.click()
+      await page.getByText(why).waitFor()
+    })
+    await remove.click()
+    assert.deepEqual(await sent(page, 'delete_skill'), { op: 'delete_skill', name: 'review' })
+    await page.getByRole('heading', { name: 'Agents', level: 1 }).waitFor()
+    assert.equal(await page.getByRole('link', { name: 'review', exact: true }).count(), 0)
+  } finally {
+    await page.close()
   }
 })
