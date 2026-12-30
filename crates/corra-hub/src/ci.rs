@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
+
 use anyhow::{Result, anyhow};
 use corra_core::{Readable, uuid};
 use corra_proto::*;
+use futures_util::StreamExt;
 use rusqlite::params;
 use serde_json::{Value, json};
 
@@ -11,6 +14,7 @@ const GIVE_UP_MS: i64 = 3 * 3600 * 1000;
 const STARTS_WITHIN_MS: i64 = 3 * 60 * 1000;
 const LOOK_EVERY_MS: i64 = 20 * 1000;
 const LOOK_AGAIN_AFTER_ERROR_MS: i64 = 60 * 1000;
+const COMMITS_AT_ONCE: usize = 4;
 
 struct Wait {
     reminder: String,
@@ -140,52 +144,98 @@ async fn due(hub: &Hub, now: i64) -> Result<Vec<Wait>> {
         .await
 }
 
-async fn result(hub: &HubRef, w: &Wait, now: i64) -> Result<Option<String>> {
-    let Some(t) = hub.db().thread(w.thread).await? else {
-        return Ok(None);
-    };
-    let p = hub.project_of(&t).await?;
-    let repos = crate::tools::repos_of(hub, &t, &p).await?;
-    let gh = Gh::new(hub, &repos, &json!({ "repo": w.repo })).await?;
-    let place = place(&w.repo, &w.sha, &w.of);
-    let checks = checks_summary(&gh, &w.sha).await?;
-    let busy = checks["pending"] != 0 || unfinished(&gh, &w.sha).await?;
-    Ok(if busy {
-        None
-    } else if checks["total"].as_u64().unwrap_or(0) > 0 {
-        Some(verdict(&place, &checks))
-    } else if now - w.since > STARTS_WITHIN_MS {
-        Some(format!("No CI checks started on {place} within 3 minutes."))
-    } else {
-        None
-    })
+struct Looked {
+    checks: Value,
+    busy: bool,
 }
 
-pub async fn watch(hub: &HubRef, now: i64) -> Result<()> {
-    for w in due(hub, now).await? {
-        let (said, next) = match result(hub, &w, now).await {
+impl Looked {
+    async fn at(gh: &Gh<'_>, sha: &str) -> Result<Looked> {
+        let checks = checks_summary(gh, sha).await?;
+        let busy = checks["pending"] != 0 || unfinished(gh, sha).await?;
+        Ok(Looked { checks, busy })
+    }
+
+    fn says(&self, w: &Wait, now: i64) -> Option<String> {
+        let place = place(&w.repo, &w.sha, &w.of);
+        if self.busy {
+            None
+        } else if self.checks["total"].as_u64().unwrap_or(0) > 0 {
+            Some(verdict(&place, &self.checks))
+        } else if now - w.since > STARTS_WITHIN_MS {
+            Some(format!("No CI checks started on {place} within 3 minutes."))
+        } else {
+            None
+        }
+    }
+}
+
+async fn look_at(hub: &HubRef, waits: Vec<Wait>, now: i64) {
+    let mut looked: Option<Looked> = None;
+    for w in waits {
+        let result = async {
+            let Some(t) = hub.db().thread(w.thread).await? else {
+                return Ok(None);
+            };
+            let p = hub.project_of(&t).await?;
+            let repos = crate::tools::repos_of(hub, &t, &p).await?;
+            let gh = Gh::new(hub, &repos, &json!({ "repo": w.repo })).await?;
+            let seen = match looked.take() {
+                Some(seen) => seen,
+                None => Looked::at(&gh, &w.sha).await?,
+            };
+            anyhow::Ok(looked.insert(seen).says(&w, now))
+        };
+        let (said, next) = match result.await {
             Ok(said) => (said, now + LOOK_EVERY_MS),
             Err(e) => {
                 tracing::info!(thread = %w.thread, "couldn't look at CI on {}: {e:#}", w.repo);
                 (None, now + LOOK_AGAIN_AFTER_ERROR_MS)
             }
         };
-        let id = w.reminder.clone();
-        hub.db()
-            .write(move |c| -> rusqlite::Result<()> {
-                if said.is_some() {
-                    c.execute(
-                        "UPDATE reminders SET at = ?2 WHERE id = ?1",
-                        params![id, now],
-                    )?;
-                }
-                c.execute(
-                    "UPDATE ci_waits SET said = ?2, next_at = ?3 WHERE reminder = ?1",
-                    params![id, said, next],
-                )?;
-                Ok(())
-            })
-            .await?;
+        if let Err(e) = keep(hub, w.reminder, said, next, now).await {
+            tracing::warn!(thread = %w.thread, "couldn't keep what CI on {} said: {e:#}", w.repo);
+        }
     }
+}
+
+async fn keep(
+    hub: &Hub,
+    reminder: String,
+    said: Option<String>,
+    next: i64,
+    now: i64,
+) -> Result<()> {
+    hub.db()
+        .write(move |c| -> rusqlite::Result<()> {
+            if said.is_some() {
+                c.execute(
+                    "UPDATE reminders SET at = ?2 WHERE id = ?1",
+                    params![reminder, now],
+                )?;
+            }
+            c.execute(
+                "UPDATE ci_waits SET said = ?2, next_at = ?3 WHERE reminder = ?1",
+                params![reminder, said, next],
+            )?;
+            Ok(())
+        })
+        .await
+}
+
+pub async fn watch(hub: &HubRef, now: i64) -> Result<()> {
+    let mut commits: BTreeMap<(String, String), Vec<Wait>> = BTreeMap::new();
+    for w in due(hub, now).await? {
+        let commit = (w.repo.clone(), w.sha.clone());
+        commits.entry(commit).or_default().push(w);
+    }
+    let looks: Vec<_> = commits
+        .into_values()
+        .map(|waits| look_at(hub, waits, now))
+        .collect();
+    futures_util::stream::iter(looks)
+        .buffer_unordered(COMMITS_AT_ONCE)
+        .collect::<()>()
+        .await;
     Ok(())
 }

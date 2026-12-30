@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use anyhow::{Result, anyhow, bail};
 use corra_proto::Project;
 use corra_proto::reply::{BranchPr, ChecksSummary, GithubRepo};
@@ -6,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::hub::{Hub, HubRef};
+use crate::providers::http::spelled;
 
 const ANSWERS_BYTES: usize = 4 << 20;
 const PER_PAGE: usize = 100;
@@ -13,6 +16,9 @@ const MOST_PAGES: usize = 30;
 const LISTED: usize = 30;
 const COMMENTS: usize = 50;
 const LOG_LINES: usize = 300;
+const READS_WITHIN: Duration = Duration::from_secs(30);
+const CHANGES_WITHIN: Duration = Duration::from_secs(60);
+const LOG_WITHIN: Duration = Duration::from_secs(5 * 60);
 
 struct Answer {
     url: String,
@@ -79,12 +85,14 @@ impl<'a> Api<'a> {
         path: &str,
         body: Option<&Value>,
         etag: Option<&str>,
+        within: Duration,
     ) -> Result<reqwest::Response> {
         let build = |token: &str| {
             let mut rb = self
                 .hub
                 .http()
                 .request(method.clone(), self.url(path))
+                .timeout(within)
                 .bearer_auth(token)
                 .header("user-agent", "corra")
                 .header("accept", "application/vnd.github+json")
@@ -98,13 +106,13 @@ impl<'a> Api<'a> {
             }
         };
         let token = self.token.lock().unwrap().clone();
-        let r = build(&token).send().await?;
+        let r = build(&token).send().await.map_err(|e| late(e, within))?;
         if r.status() != reqwest::StatusCode::UNAUTHORIZED {
             return Ok(r);
         }
         let fresh = crate::github_auth::token_after_rejected(self.hub, &token).await?;
         *self.token.lock().unwrap() = fresh.clone();
-        Ok(build(&fresh).send().await?)
+        build(&fresh).send().await.map_err(|e| late(e, within))
     }
 
     pub async fn call(
@@ -117,7 +125,8 @@ impl<'a> Api<'a> {
         let reads = method == reqwest::Method::GET;
         let known = reads.then(|| answers.known(&self.url(path))).flatten();
         let etag = known.as_ref().map(|(etag, _)| etag.as_str());
-        let r = self.request(method, path, body, etag).await?;
+        let within = if reads { READS_WITHIN } else { CHANGES_WITHIN };
+        let r = self.request(method, path, body, etag, within).await?;
         let status = r.status();
         if status == reqwest::StatusCode::NOT_MODIFIED
             && let Some((_, text)) = &known
@@ -127,7 +136,7 @@ impl<'a> Api<'a> {
         let etag = r.headers().get(ETAG).and_then(|v| v.to_str().ok());
         let etag = etag.filter(|_| reads && status.is_success());
         let etag = etag.map(String::from);
-        let text = r.text().await?;
+        let text = r.text().await.map_err(|e| late(e, within))?;
         if let Some(etag) = etag {
             answers.keep(self.url(path), etag, &text);
         }
@@ -147,12 +156,20 @@ impl<'a> Api<'a> {
     }
 
     pub async fn text(&self, path: &str) -> Result<String> {
-        let r = self.request(reqwest::Method::GET, path, None, None).await?;
+        let get = reqwest::Method::GET;
+        let r = self.request(get, path, None, None, LOG_WITHIN).await?;
         if !r.status().is_success() {
             bail!("GitHub answered {}", r.status());
         }
         Ok(r.text().await?)
     }
+}
+
+fn late(e: reqwest::Error, within: Duration) -> anyhow::Error {
+    if e.is_timeout() && !e.is_connect() {
+        return anyhow!("GitHub didn't answer within {}", spelled(within));
+    }
+    e.into()
 }
 
 pub struct Gh<'a> {
@@ -946,7 +963,13 @@ pub async fn reachable(hub: &HubRef, name: &str) -> Result<Option<Reachable>> {
     }
     let r = Api::new(hub)
         .await?
-        .request(reqwest::Method::GET, &format!("/repos/{name}"), None, None)
+        .request(
+            reqwest::Method::GET,
+            &format!("/repos/{name}"),
+            None,
+            None,
+            READS_WITHIN,
+        )
         .await?;
     if matches!(
         r.status(),

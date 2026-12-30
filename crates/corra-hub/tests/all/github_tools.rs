@@ -206,6 +206,11 @@ async fn setup_with_ci() -> (tempfile::TempDir, HubRef, Thread, Ci, Counted) {
             counted.clone(),
             count_what_github_counts,
         ));
+    let (dir, hub, t) = with_github(app).await;
+    (dir, hub, t, ci, counted)
+}
+
+async fn with_github(app: Router) -> (tempfile::TempDir, HubRef, Thread) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -255,7 +260,7 @@ async fn setup_with_ci() -> (tempfile::TempDir, HubRef, Thread, Ci, Counted) {
         worktree: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
-    (dir, hub, t, ci, counted)
+    (dir, hub, t)
 }
 
 async fn call(hub: &HubRef, t: &Thread, action: &str, input: Value) -> anyhow::Result<Value> {
@@ -423,4 +428,108 @@ async fn a_wait_for_ci_that_never_starts_or_ends_still_wakes_the_thread() {
     ask().await.unwrap();
     let said = woken(&hub, &t, minute(181)).await.unwrap();
     assert!(said.contains("o/r"), "{said}");
+}
+
+#[derive(Clone)]
+struct Slow {
+    waits: Arc<std::sync::atomic::AtomicBool>,
+    asked: Arc<tokio::sync::Semaphore>,
+    answers: Arc<tokio::sync::Semaphore>,
+}
+
+impl Slow {
+    fn new() -> Slow {
+        Slow {
+            waits: Arc::default(),
+            asked: Arc::new(tokio::sync::Semaphore::new(0)),
+            answers: Arc::new(tokio::sync::Semaphore::new(0)),
+        }
+    }
+
+    fn github(&self) -> Router {
+        let commit = |Path(sha): Path<String>| async move { Json(json!({ "sha": sha })) };
+        let statuses = || async { Json(json!({ "statuses": [] })) };
+        let runs = || async { Json(json!({ "workflow_runs": [{ "status": "completed" }] })) };
+        let slow = self.clone();
+        let checks = move || async move {
+            let waits = slow.waits.load(std::sync::atomic::Ordering::SeqCst);
+            if waits {
+                slow.asked.add_permits(1);
+                slow.answers.acquire().await.unwrap().forget();
+            }
+            let status = if waits { "completed" } else { "in_progress" };
+            let run = json!({ "name": "lint", "status": status, "conclusion": "success" });
+            Json(json!({ "check_runs": [run] }))
+        };
+        Router::new()
+            .route("/repos/o/r/commits/{sha}/check-runs", get(checks))
+            .route("/repos/o/r/commits/{sha}/status", get(statuses))
+            .route("/repos/o/r/commits/{sha}", get(commit))
+            .route("/repos/o/r/actions/runs", get(runs))
+    }
+
+    fn starts(&self) {
+        self.waits.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    async fn asked(&self, times: u32) {
+        let asked = self.asked.acquire_many(times);
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(5), asked).await;
+        asked.expect("GitHub wasn't asked").unwrap().forget();
+    }
+}
+
+#[tokio::test]
+async fn ci_on_two_commits_is_looked_at_together_and_one_commit_once_for_all_who_wait() {
+    let slow = Slow::new();
+    let (_dir, hub, t) = with_github(slow.github()).await;
+    let other = Thread {
+        id: new_id(),
+        ..t.clone()
+    };
+    hub.db().insert_thread(&other).await.unwrap();
+    for (t, sha) in [(&t, "aaaa"), (&t, "bbbb"), (&other, "bbbb")] {
+        let wait = json!({ "ref": sha, "wake": true });
+        call(&hub, t, "github.checks", wait).await.unwrap();
+    }
+    slow.starts();
+    let watching = {
+        let hub = hub.clone();
+        tokio::spawn(async move { corra_hub::ci::watch(&hub, now_ms() + 60_000).await })
+    };
+    slow.asked(2).await;
+    slow.answers.add_permits(2);
+    watching.await.unwrap().unwrap();
+    for (t, waits) in [(&t, 2), (&other, 1)] {
+        let told = corra_hub::reminders::list(&hub, t.id).await.unwrap();
+        assert_eq!(told.iter().filter(|r| r.said.is_some()).count(), waits);
+    }
+}
+
+#[tokio::test]
+async fn a_github_that_never_answers_holds_up_no_reminder() {
+    let slow = Slow::new();
+    let (dir, hub, t) = with_github(slow.github()).await;
+    let wait = json!({ "ref": "aaaa", "wake": true });
+    call(&hub, &t, "github.checks", wait).await.unwrap();
+    let now = now_ms();
+    let r = corra_hub::reminders::schedule(&hub, t.id, now + 20_000, "Look again", now)
+        .await
+        .unwrap();
+    slow.starts();
+    crate::db_file(dir.path())
+        .execute_batch(&format!(
+            "UPDATE reminders SET at = 1 WHERE id = '{}'; UPDATE ci_waits SET next_at = 1;",
+            r.id
+        ))
+        .unwrap();
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(11)).await;
+    tokio::time::resume();
+    slow.asked(1).await;
+    crate::until(&hub, "the reminder", || async {
+        let left = corra_hub::reminders::list(&hub, t.id).await.unwrap();
+        left.iter().all(|left| left.id != r.id)
+    })
+    .await;
 }

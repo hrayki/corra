@@ -1386,7 +1386,8 @@ wake a sleeping machine when due.
 
 `github.checks` with `wake` tells a thread when CI on a commit is done, so it can end its turn and its machine can
 sleep. The wait (`ci.rs`) is a reminder with a row in `ci_waits`, which is why it shows in the thread and can be
-cancelled like one. The hub asks GitHub every 20 seconds, for every check run and commit status, counts a workflow run with jobs still to
+cancelled like one. The hub asks GitHub every 20 seconds, at most four commits at a time and one commit once for all who
+wait on it, for every check run and commit status, counts a workflow run with jobs still to
 come as unfinished, and sends the thread one message with the result. It also sends one when no check starts within 3 minutes or CI isn't
 done after 3 hours. Settling the thread ends the wait.
 

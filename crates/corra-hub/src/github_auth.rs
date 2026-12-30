@@ -12,6 +12,7 @@ use crate::hub::{Hub, HubRef, Outbound};
 pub const DEFAULT_CLIENT_ID: &str = "Ov23lijJlo3xM7rgmIzV";
 pub const SCOPE: &str = "repo workflow read:org gist delete_repo write:packages admin:org";
 const REFRESH_AHEAD_MS: i64 = 5 * 60 * 1000;
+const ANSWERS_WITHIN: Duration = Duration::from_secs(15);
 const SIGN_IN_AGAIN: &str = "GitHub sign-in expired; sign in again in Settings › Accounts";
 pub(crate) const SIGNED_OUT: &str =
     "the hub isn't signed in to GitHub; sign in with GitHub in Settings › Accounts";
@@ -127,6 +128,7 @@ async fn post_form(hub: &Hub, path: &str, fields: &[(&str, &str)]) -> reqwest::R
         .finish();
     hub.http()
         .post(format!("{}{path}", web(hub)))
+        .timeout(ANSWERS_WITHIN)
         .header("accept", "application/json")
         .header("user-agent", "corra")
         .header("content-type", "application/x-www-form-urlencoded")

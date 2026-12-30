@@ -52,15 +52,21 @@ pub async fn spawn(hub: Arc<Hub>) {
         Duration::ZERO,
         Duration::from_secs(10),
         |hub| async move {
-            if let Err(e) = crate::ci::watch(&hub, now_ms()).await {
-                tracing::warn!("looking at CI for waiting threads failed: {e:#}");
-            }
-            if let Err(e) = crate::reminders::fire_due(&hub, now_ms()).await {
-                tracing::warn!("firing reminders failed: {e:#}");
-            }
+            fire_reminders(&hub).await;
             if let Err(e) = hub.end_due_access(now_ms()).await {
                 tracing::warn!("ending access whose time is up failed: {e:#}");
             }
+        },
+    );
+    every(
+        &hub,
+        Duration::ZERO,
+        Duration::from_secs(10),
+        |hub| async move {
+            if let Err(e) = crate::ci::watch(&hub, now_ms()).await {
+                tracing::warn!("looking at CI for waiting threads failed: {e:#}");
+            }
+            fire_reminders(&hub).await;
         },
     );
     watch_changes(&hub);
@@ -159,6 +165,12 @@ pub async fn spawn(hub: Arc<Hub>) {
         }
     });
     hourly(&hub, soon);
+}
+
+async fn fire_reminders(hub: &Arc<Hub>) {
+    if let Err(e) = crate::reminders::fire_due(hub, now_ms()).await {
+        tracing::warn!("firing reminders failed: {e:#}");
+    }
 }
 
 fn watch_changes(hub: &Arc<Hub>) {
