@@ -7,10 +7,13 @@ use serde_json::{Value, json};
 use super::super::child::{EndedTurn, stopped, with_output};
 use super::super::session::{Lasts, ModelSwitch};
 use super::super::{Message, SessionCmd, SessionCtx, SessionLost, mcp};
-use super::children::{self, Kids, Next};
+use super::children::{self, Kids, Next, Running};
 use super::client::{self, Rpc};
+use super::commands::Place;
 use super::install;
-use super::stream::{Ask, AskKind, State, close_plan, on_item_completed, tool_view, windows_of};
+use super::stream::{
+    Ask, AskKind, State, close_plan, complete_tool, on_item_completed, tool_view, windows_of,
+};
 use super::{
     config_for, is_compact, mode_policy, refused_mode, sandbox_policy, thread_params, user_input,
 };
@@ -28,6 +31,8 @@ enum RpcKind {
     Interrupt { thread: String, turn: String },
     Compact,
     Limits,
+    Terminals { thread: String },
+    Terminate,
 }
 
 #[derive(Clone)]
@@ -63,6 +68,7 @@ struct Driver {
     current: mcp::CurrentTurn,
     instructions: Option<String>,
     last: Option<String>,
+    look: Vec<String>,
 }
 
 impl Driver {
@@ -222,6 +228,7 @@ async fn talk(
         current: current.clone(),
         instructions: None,
         last: None,
+        look: vec![],
     };
     if let Some(msg) = ctx.initial.take() {
         driver.reserved = Some(driver.msg(msg));
@@ -376,10 +383,10 @@ async fn step(
 
 fn exited(ctx: &SessionCtx, st: &mut State, driver: &mut Driver) -> anyhow::Error {
     give_back_all(ctx, st, driver);
-    driver.kids.clear(ctx);
     let open = st.turns.is_open();
     let text = stopped("Codex", "");
     finish_turn(ctx, st, TurnOutcome::Failed, Some(text.clone()));
+    nothing_runs(ctx, st);
     if open {
         EndedTurn(text).into()
     } else {
@@ -707,13 +714,48 @@ async fn on_command(
         }
         SessionCmd::Stop => {
             give_back_all(ctx, st, driver);
-            driver.kids.clear(ctx);
             finish_turn(ctx, st, TurnOutcome::Interrupted, None);
+            nothing_runs(ctx, st);
             return Ok(false);
         }
-        SessionCmd::StopTask { .. } | SessionCmd::SignIn { .. } => {}
+        SessionCmd::StopTask { tool } => stop_task(rpc, st, driver, &tool).await?,
+        SessionCmd::SignIn { .. } => {}
     }
     Ok(true)
+}
+
+fn nothing_runs(ctx: &SessionCtx, st: &mut State) {
+    st.commands.clear(&ctx.out, &mut st.work);
+    st.work.set(&ctx.out, vec![]);
+}
+
+async fn stop_task(rpc: &mut Rpc, st: &State, driver: &mut Driver, tool: &str) -> Result<()> {
+    for (child, turn) in driver.kids.running_under(tool) {
+        interrupt(rpc, driver, child, turn).await?;
+    }
+    if let Some((thread, process)) = st.commands.process(tool) {
+        let id = rpc
+            .request(
+                "thread/backgroundTerminals/terminate",
+                json!({ "threadId": thread, "processId": process }),
+            )
+            .await?;
+        driver.pending.insert(id, RpcKind::Terminate);
+    }
+    Ok(())
+}
+
+async fn look(rpc: &mut Rpc, driver: &mut Driver) -> Result<()> {
+    for thread in std::mem::take(&mut driver.look) {
+        let id = rpc
+            .request(
+                "thread/backgroundTerminals/list",
+                json!({ "threadId": thread }),
+            )
+            .await?;
+        driver.pending.insert(id, RpcKind::Terminals { thread });
+    }
+    Ok(())
 }
 
 fn refuse(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, msg: Message, text: String) {
@@ -951,6 +993,7 @@ async fn settle(
     st: &mut State,
     driver: &mut Driver,
 ) -> Result<()> {
+    look(rpc, driver).await?;
     if st.turns.is_open() || !st.asks.is_empty() || driver.steering() {
         return Ok(());
     }
@@ -1093,7 +1136,12 @@ async fn on_reply(
                 }
             }
             RpcKind::Limits => show_limits(ctx, st, &msg["result"], true),
-            RpcKind::Interrupt { .. } | RpcKind::Compact => {}
+            RpcKind::Terminals { thread } => {
+                let listed = msg["result"]["data"].as_array().into_iter().flatten();
+                let running: Vec<&str> = listed.filter_map(|t| t["processId"].as_str()).collect();
+                st.commands.only(&ctx.out, &mut st.work, &thread, &running);
+            }
+            RpcKind::Interrupt { .. } | RpcKind::Compact | RpcKind::Terminate => {}
         }
         return Ok(());
     };
@@ -1126,6 +1174,14 @@ async fn on_reply(
             }
         }
         RpcKind::Limits => tracing::debug!("codex gave no limits: {text}"),
+        RpcKind::Terminals { thread } => {
+            tracing::debug!("codex listed no commands: {text}");
+            st.commands.only(&ctx.out, &mut st.work, &thread, &[]);
+        }
+        RpcKind::Terminate => ctx.out.notice(
+            NoticeLevel::Warning,
+            format!("Codex didn't stop it: {text}"),
+        ),
         RpcKind::TurnStart | RpcKind::Compact => {
             st.compacting = false;
             st.failed = Some(text);
@@ -1164,6 +1220,10 @@ fn ended_turn(
         driver.hold(m);
     }
     let failed = error.is_some();
+    let thread = &driver.thread_id;
+    if st.commands.left_behind(&ctx.out, &mut st.work, thread) {
+        driver.look.push(thread.clone());
+    }
     finish_turn_at(ctx, st, outcome, error, anchor, resets_at);
     driver.after = Some(if failed {
         ThreadStatus::Error
@@ -1371,11 +1431,20 @@ async fn on_notification(
     }
     if let Some(child) = driver.child_of(params) {
         let child = child.to_string();
-        if let Next::Interrupt(turn) = driver
+        let running = Running {
+            work: &mut st.work,
+            commands: &mut st.commands,
+        };
+        match driver
             .kids
-            .on_notification(ctx, &st.turns, &child, method, params)
+            .on_notification(ctx, &st.turns, running, &child, method, params)
         {
-            interrupt(rpc, driver, child, turn).await?;
+            Next::Interrupt(turn) => interrupt(rpc, driver, child, turn).await?,
+            Next::Look => {
+                driver.look.push(child);
+                look(rpc, driver).await?;
+            }
+            Next::Nothing => {}
         }
         return Ok(());
     }
@@ -1399,20 +1468,43 @@ async fn on_notification(
         }
         _ => {}
     }
-    if !st.turns.is_open() || !driver.owns(params) {
+    if method == "item/commandExecution/outputDelta"
+        && let (Some(id), Some(more)) = (params["itemId"].as_str(), params["delta"].as_str())
+    {
+        st.commands.printed(id, more);
+    }
+    let here = st.turns.is_open() && driver.owns(params);
+    if method == "item/completed"
+        && let Some(id) = params["item"]["id"].as_str()
+        && let Some(turn) = st.commands.ended(&ctx.out, &mut st.work, id)
+        && !here
+    {
+        if let Some(view) = tool_view(&params["item"]) {
+            complete_tool(ctx, &turn, id, view);
+        }
+        return Ok(());
+    }
+    if !here {
         tracing::debug!("codex: dropped {method} for a turn that isn't running");
         return Ok(());
     }
     match method {
         "item/started" => {
             if let Some(turn) = st.turns.open().cloned() {
-                driver.kids.adopt(ctx, &turn, &params["item"]);
+                driver.kids.adopt(ctx, &mut st.work, &turn, &params["item"]);
             }
-            on_item_started(ctx, st, &params["item"]);
+            if matches!(
+                params["item"]["type"].as_str(),
+                Some("agentMessage" | "reasoning")
+            ) {
+                st.commands
+                    .left_behind(&ctx.out, &mut st.work, &driver.thread_id);
+            }
+            on_item_started(ctx, st, &driver.thread_id, &params["item"]);
         }
         "item/completed" => {
             if let Some(turn) = st.turns.open().cloned() {
-                driver.kids.adopt(ctx, &turn, &params["item"]);
+                driver.kids.adopt(ctx, &mut st.work, &turn, &params["item"]);
             }
             st.retries = 0;
             on_item_completed(ctx, st, &params["item"]);
@@ -1503,7 +1595,7 @@ fn on_reroute(ctx: &SessionCtx, st: &mut State, driver: &Driver, params: &Value)
     announce(ctx, st, driver);
 }
 
-fn on_item_started(ctx: &SessionCtx, st: &mut State, item: &Value) {
+fn on_item_started(ctx: &SessionCtx, st: &mut State, thread: &str, item: &Value) {
     let id = item["id"].as_str().unwrap_or_default().to_string();
     if id.is_empty() {
         return;
@@ -1520,6 +1612,15 @@ fn on_item_started(ctx: &SessionCtx, st: &mut State, item: &Value) {
         _ => {
             if let Some(view) = tool_view(item) {
                 let turn = st.current_turn(ctx);
+                st.commands.began(
+                    Place {
+                        thread,
+                        turn: &turn,
+                        id: id.clone(),
+                        parent: None,
+                    },
+                    item,
+                );
                 st.tools.insert(
                     id.clone(),
                     super::stream::ToolInfo {

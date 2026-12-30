@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::super::SessionCtx;
 use super::super::session::{Turns, Work};
+use super::commands::{Commands, Place};
 use super::stream::{agent_name, plain_error, tool_view};
 
 struct Owner {
@@ -30,13 +31,18 @@ struct Kid {
 #[derive(Default)]
 pub struct Kids {
     map: HashMap<String, Kid>,
-    work: Work,
     stopped: bool,
 }
 
 pub enum Next {
     Nothing,
     Interrupt(String),
+    Look,
+}
+
+pub struct Running<'a> {
+    pub work: &'a mut Work,
+    pub commands: &'a mut Commands,
 }
 
 enum Reach {
@@ -122,20 +128,27 @@ fn work_of(kid: &Kid, since: i64) -> BackgroundWork {
 }
 
 impl Kids {
-    pub fn adopt(&mut self, ctx: &SessionCtx, turn: &str, item: &Value) {
+    pub fn adopt(&mut self, ctx: &SessionCtx, work: &mut Work, turn: &str, item: &Value) {
         if let Some(id) = item["id"].as_str() {
-            self.adopt_at(ctx, turn, id, item);
+            self.adopt_at(ctx, work, turn, id, item);
         }
     }
 
-    fn adopt_at(&mut self, ctx: &SessionCtx, turn: &str, anchor: &str, item: &Value) {
+    fn adopt_at(
+        &mut self,
+        ctx: &SessionCtx,
+        work: &mut Work,
+        turn: &str,
+        anchor: &str,
+        item: &Value,
+    ) {
         let Some((reach, children)) = reach_of(item) else {
             return;
         };
         if let Reach::Talks = reach {
             for child in children {
                 if let Some(kid) = self.map.get_mut(child).filter(|k| k.turn != turn) {
-                    move_to(ctx, &mut self.work, child, kid, turn, anchor, item);
+                    move_to(ctx, work, child, kid, turn, anchor, item);
                 }
             }
             return;
@@ -155,7 +168,7 @@ impl Kids {
                 error: None,
             });
             if kid.owned {
-                move_to(ctx, &mut self.work, child, kid, turn, anchor, item);
+                move_to(ctx, work, child, kid, turn, anchor, item);
             }
         }
     }
@@ -193,8 +206,29 @@ impl Kids {
         }
     }
 
-    pub fn clear(&mut self, ctx: &SessionCtx) {
-        self.work.set(&ctx.out, vec![]);
+    pub fn running_under(&self, tool: &str) -> Vec<(String, String)> {
+        let mut found: Vec<&String> = self
+            .map
+            .iter()
+            .filter(|(_, k)| k.owner.as_ref().map_or(&k.anchor, |o| &o.anchor) == tool)
+            .map(|(child, _)| child)
+            .collect();
+        let mut at = 0;
+        while let Some(parent) = found.get(at) {
+            let nested = item_id(parent, "");
+            let more: Vec<&String> = self
+                .map
+                .iter()
+                .filter(|(c, k)| k.anchor.starts_with(&nested) && !found.contains(c))
+                .map(|(child, _)| child)
+                .collect();
+            found.extend(more);
+            at += 1;
+        }
+        found
+            .into_iter()
+            .filter_map(|c| Some((c.clone(), self.map[c].native.clone()?)))
+            .collect()
     }
 
     fn known(&mut self, ctx: &SessionCtx, turns: &Turns, child: &str) -> Option<&mut Kid> {
@@ -233,10 +267,12 @@ impl Kids {
         &mut self,
         ctx: &SessionCtx,
         turns: &Turns,
+        running: Running,
         child: &str,
         method: &str,
         params: &Value,
     ) -> Next {
+        let Running { work, commands } = running;
         match method {
             "turn/started" => {
                 let Some(id) = params["turn"]["id"].as_str() else {
@@ -254,26 +290,42 @@ impl Kids {
                     anchor: kid.anchor.clone(),
                     since,
                 });
-                let work = work_of(kid, since);
+                let now = work_of(kid, since);
                 let stop = kid.stop;
                 if let Some(old) = old {
-                    self.work.end(&ctx.out, &old.anchor);
+                    work.end(&ctx.out, &old.anchor);
                 }
-                self.work.add(&ctx.out, work);
+                work.add(&ctx.out, now);
                 if stop {
                     return Next::Interrupt(id.to_string());
                 }
             }
-            "turn/completed" => self.ended(ctx, child, &params["turn"]),
+            "turn/completed" => {
+                self.ended(ctx, work, child, &params["turn"]);
+                if commands.left_behind(&ctx.out, work, child) {
+                    return Next::Look;
+                }
+            }
             "item/started" => {
                 if let Some(kid) = self.known(ctx, turns, child) {
-                    started(ctx, kid, child, &params["item"]);
-                    self.adopt_nested(ctx, child, &params["item"]);
+                    started(ctx, commands, kid, child, &params["item"]);
+                    self.adopt_nested(ctx, work, child, &params["item"]);
                 }
             }
             "item/completed" => {
+                let item = &params["item"];
+                if let Some(id) = item["id"].as_str() {
+                    commands.ended(&ctx.out, work, &item_id(child, id));
+                }
                 if let Some(kid) = self.known(ctx, turns, child) {
-                    completed(ctx, kid, child, &params["item"]);
+                    completed(ctx, kid, child, item);
+                }
+            }
+            "item/commandExecution/outputDelta" => {
+                if let (Some(id), Some(more)) =
+                    (params["itemId"].as_str(), params["delta"].as_str())
+                {
+                    commands.printed(&item_id(child, id), more);
                 }
             }
             "item/agentMessage/delta" | "item/plan/delta" => {
@@ -291,14 +343,14 @@ impl Kids {
         Next::Nothing
     }
 
-    fn adopt_nested(&mut self, ctx: &SessionCtx, parent: &str, item: &Value) {
+    fn adopt_nested(&mut self, ctx: &SessionCtx, work: &mut Work, parent: &str, item: &Value) {
         let turn = self.map.get(parent).map(|k| k.turn.clone());
         if let (Some(turn), Some(id)) = (turn, item["id"].as_str()) {
-            self.adopt_at(ctx, &turn, &item_id(parent, id), item);
+            self.adopt_at(ctx, work, &turn, &item_id(parent, id), item);
         }
     }
 
-    fn ended(&mut self, ctx: &SessionCtx, child: &str, turn: &Value) {
+    fn ended(&mut self, ctx: &SessionCtx, work: &mut Work, child: &str, turn: &Value) {
         if turn["status"] == "inProgress" {
             return;
         }
@@ -367,7 +419,7 @@ impl Kids {
                 },
             );
         }
-        self.work.end(&ctx.out, &owner);
+        work.end(&ctx.out, &owner);
     }
 }
 
@@ -406,7 +458,7 @@ fn move_to(
     }
 }
 
-fn started(ctx: &SessionCtx, kid: &mut Kid, child: &str, item: &Value) {
+fn started(ctx: &SessionCtx, commands: &mut Commands, kid: &mut Kid, child: &str, item: &Value) {
     let Some(id) = item["id"].as_str() else {
         return;
     };
@@ -416,6 +468,15 @@ fn started(ctx: &SessionCtx, kid: &mut Kid, child: &str, item: &Value) {
         }
         _ => {
             if let Some(view) = tool_view(item) {
+                commands.began(
+                    Place {
+                        thread: child,
+                        turn: &kid.turn,
+                        id: item_id(child, id),
+                        parent: Some(kid.anchor.clone()),
+                    },
+                    item,
+                );
                 ctx.out.started(
                     kid.turn.clone(),
                     Item {

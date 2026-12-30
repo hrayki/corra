@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec node --disable-warning=ExperimentalWarning "$(dirname "$0")/dev/agents/main.ts" "$@"

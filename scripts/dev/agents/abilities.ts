@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import type { AgentKind } from "../../../web/src/proto/AgentKind.ts";
+import type { Access } from "../../../web/src/proto/Access.ts";
+import type { BackgroundWork } from "../../../web/src/proto/BackgroundWork.ts";
+import { type Lab, SKILL, STRIPES, type Talk, running, until } from "./lab.ts";
+
+export type Ability = {
+  name: string;
+  without?: Partial<Record<AgentKind, string>>;
+  run: (lab: Lab, agent: AgentKind) => Promise<void>;
+};
+
+let seconds = 600;
+const nap = () => `sleep ${++seconds}`;
+
+const mode = (lab: Lab, agent: AgentKind, ...wanted: Access[]): string => {
+  const { modes, default_mode } = lab.harness(agent);
+  const fits = modes.filter(
+    (m) => m.access && wanted.includes(m.access) && m.id !== "plan",
+  );
+  const pick = fits.find((m) => m.id === default_mode) ?? fits[0];
+  assert.ok(pick, `${agent} has no mode with ${wanted.join(" or ")} access`);
+  return pick.id;
+};
+
+const free = (lab: Lab, agent: AgentKind) => ({
+  permission_mode: mode(lab, agent, "full"),
+});
+
+const rows = (t: Talk, name: string) =>
+  t.events.flatMap((e) =>
+    (e.kind === "item_started" || e.kind === "item_completed") &&
+    e.item.type === "tool_call" &&
+    e.item.name === name
+      ? [{ ...e.item, ended: e.kind === "item_completed", turn: e.turn }]
+      : [],
+  );
+
+const commandOf = (t: Talk, w: BackgroundWork) =>
+  rows(t, "Bash").find((r) => r.id === w.id)?.input as { command: string };
+
+const working = (t: Talk, kind: "agent" | "command", n: number) =>
+  until(`${n} ${kind}s run in the background`, () => {
+    const now = t.work.filter((w) => w.kind === kind);
+    return now.length === n && now;
+  });
+
+export const ABILITIES: Ability[] = [
+  {
+    name: "answers and remembers",
+    run: async (lab, agent) => {
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        "remember APPLE",
+        "say Hello.",
+      );
+      await t.over();
+      assert.equal(t.said(), "Hello.");
+      assert.match(await t.say("recall"), /APPLE/);
+    },
+  },
+  {
+    name: "shows a command left running, and stops just that one",
+    run: async (lab, agent) => {
+      const [one, two] = [nap(), nap()];
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        `leave ${one}`,
+        `leave ${two}`,
+        "say Left them.",
+      );
+      const both = await working(t, "command", 2);
+      assert.deepEqual([running(one), running(two)], [1, 1]);
+      const first = both.find((w) => commandOf(t, w)?.command.includes(one));
+      assert.ok(first, `one of them is ${one}: ${JSON.stringify(both)}`);
+      await t.stopTask(first.id);
+      await until("the first one ends", () => running(one) === 0);
+      const left = await working(t, "command", 1);
+      assert.ok(commandOf(t, left[0]).command.includes(two));
+      assert.equal(running(two), 1);
+      await until("its row ends", () =>
+        rows(t, "Bash").some((r) => r.id === first.id && r.ended),
+      );
+      await t.stopTask(left[0].id);
+      await working(t, "command", 0);
+      assert.equal(running(two), 0);
+    },
+  },
+  {
+    name: "shows a command a subagent left running, and stops it",
+    run: async (lab, agent) => {
+      const cmd = nap();
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        `agent Kid | leave ${cmd} ; say Kid left it.`,
+        "say Sent the kid.",
+      );
+      const [w] = await working(t, "command", 1);
+      assert.ok(commandOf(t, w)?.command.includes(cmd), "its row is there");
+      await t.stopTask(w.id);
+      await until("it ends", () => running(cmd) === 0);
+      await working(t, "command", 0);
+    },
+  },
+  {
+    name: "stops one subagent and leaves the other",
+    run: async (lab, agent) => {
+      const [one, two] = [nap(), nap()];
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        `agent First | run ${one}`,
+        `agent Second | run ${two}`,
+        "say Sent both.",
+      );
+      await until("both work", () => running(one) && running(two));
+      const kids = await working(t, "agent", 2);
+      const sent = rows(t, "Agent");
+      const first = kids.find((k) => {
+        const row = sent.find((r) => r.id === k.id);
+        return (
+          JSON.stringify(row?.input ?? {}).includes(one) || k.label === "First"
+        );
+      });
+      await t.stopTask((first ?? kids[0]).id);
+      await until("one stops", () => running(one) + running(two) === 1);
+      await working(t, "agent", 1);
+      await lab.app.stop(t.id);
+      for (const k of t.work) await t.stopTask(k.id);
+      await until("the other stops", () => running(one) + running(two) === 0);
+    },
+  },
+  {
+    name: "rewinds the conversation and the files",
+    run: async (lab, agent) => {
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        "remember APPLE",
+        "say One.",
+      );
+      await t.over();
+      const file = path.join(lab.notes(agent), "two.txt");
+      await t.say("remember BANANA", `write ${file} two`, "say Two.");
+      assert.ok(fs.existsSync(file), "the file was written");
+      await t.say("remember CHERRY", "say Three.");
+      await lab.app.call({
+        op: "rewind_thread",
+        thread: t.id,
+        turn: t.turns[1],
+      });
+      const said = await t.say("recall");
+      assert.match(said, /APPLE/);
+      assert.doesNotMatch(said, /BANANA|CHERRY/);
+      assert.ok(!fs.existsSync(file), "the file is gone again");
+      await t.say("remember DATE", "say Four.");
+      const later = await t.say("recall");
+      assert.match(later, /APPLE DATE/);
+    },
+  },
+  {
+    name: "forks from an earlier message",
+    run: async (lab, agent) => {
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        "remember APPLE",
+        "say One.",
+      );
+      await t.over();
+      await t.say("remember BANANA", "say Two.");
+      await t.say("remember CHERRY", "say Three.");
+      const fork = await lab.fork(t, t.turns[1]);
+      const said = await fork.say("recall");
+      assert.match(said, /APPLE BANANA/);
+      assert.doesNotMatch(said, /CHERRY/);
+      assert.match(await t.say("recall"), /APPLE BANANA CHERRY/);
+    },
+  },
+  {
+    name: "compacts when asked, and shows it",
+    run: async (lab, agent) => {
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        "remember APPLE",
+        "say One.",
+      );
+      await t.over();
+      await t.say("remember BANANA", "say Two.");
+      const { command } = lab.harness(agent).compaction;
+      assert.ok(command, "it has a command to compact");
+      await t.send(command);
+      await t.over();
+      const shown = t.events.filter(
+        (e) => e.kind === "item_completed" && e.item.type === "compaction",
+      );
+      assert.equal(shown.length, 1);
+      assert.match(await t.say("remember CHERRY", "recall"), /CHERRY/);
+    },
+  },
+  {
+    name: "asks before a command, and takes no for an answer",
+    run: async (lab, agent) => {
+      const file = path.join(lab.home, `${agent}-asked.txt`);
+      const t = await lab.talk(
+        agent,
+        { permission_mode: mode(lab, agent, "read") },
+        `run touch ${file}`,
+        "say Tried.",
+      );
+      const ask = await until("it asks", () => t.asks()[0]);
+      assert.equal(ask.request.type, "tool_approval");
+      await t.answer(ask.id, { type: "deny" });
+      await t.over();
+      assert.ok(!fs.existsSync(file), "it didn't run");
+      await t.send(`do: run touch ${file}\ndo: say Tried again.`);
+      const again = await until("it asks again", () => t.asks()[0]);
+      await t.answer(again.id, { type: "allow", always: false });
+      await t.over();
+      assert.ok(fs.existsSync(file), "it ran once allowed");
+    },
+  },
+  {
+    name: "edits files without asking, and asks for commands",
+    run: async (lab, agent) => {
+      const t = await lab.talk(
+        agent,
+        { permission_mode: mode(lab, agent, "edits") },
+        "say Ready.",
+      );
+      await t.over();
+      const wrote = path.join(lab.notes(agent), "wrote.txt");
+      const ran = path.join(lab.home, `${agent}-ran.txt`);
+      await t.say(`write ${wrote} hi`, "say Wrote it.");
+      assert.ok(fs.existsSync(wrote), "it wrote without asking");
+      await t.send(`do: run touch ${ran}\ndo: say Ran it.`);
+      const ask = await until("it asks for the command", () => t.asks()[0]);
+      await t.answer(ask.id, { type: "deny" });
+      await t.over();
+      assert.ok(!fs.existsSync(ran), "the command didn't run");
+    },
+  },
+  {
+    name: "offers your skills as commands, and follows them",
+    run: async (lab, agent) => {
+      const t = await lab.talk(agent, free(lab, agent), "say Ready.");
+      await t.over();
+      await until("the skill is offered", () =>
+        t.events.some(
+          (e) => e.kind === "session" && e.slash_commands.includes(SKILL),
+        ),
+      );
+      const before = lab.models.asked.length;
+      await t.send(`/${SKILL} please`);
+      await t.over();
+      assert.ok(
+        lab.models.asked
+          .slice(before)
+          .some((a) => a.seen.whole.includes(STRIPES)),
+        "the model got the skill's text",
+      );
+    },
+  },
+];

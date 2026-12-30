@@ -5,7 +5,8 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::super::SessionCtx;
-use super::super::session::{Asks, Turns, after_note};
+use super::super::session::{Asks, Turns, Work, after_note};
+use super::commands::Commands;
 use super::spend::{Limits, Meter};
 
 pub struct ToolInfo {
@@ -36,6 +37,8 @@ pub struct State {
     pub text: HashMap<String, String>,
     pub reasoning: HashMap<String, String>,
     pub tools: HashMap<String, ToolInfo>,
+    pub commands: Commands,
+    pub work: Work,
     pub asks: Asks<Ask>,
     pub failed: Option<String>,
     pub limited: bool,
@@ -59,6 +62,8 @@ impl State {
             text: HashMap::new(),
             reasoning: HashMap::new(),
             tools: HashMap::new(),
+            commands: Commands::default(),
+            work: Work::default(),
             asks: Asks::default(),
             failed: None,
             limited: false,
@@ -130,7 +135,7 @@ impl State {
         };
         let ids: Vec<String> = self.tools.keys().cloned().collect();
         for id in ids {
-            let Some(t) = self.tools.remove(&id) else {
+            let Some(t) = self.tools.remove(&id).filter(|_| !self.commands.runs(&id)) else {
                 continue;
             };
             ctx.out.event(Event::ItemCompleted {
@@ -301,7 +306,7 @@ fn plan_item(id: &str, plan: &str) -> Item {
     }
 }
 
-fn complete_tool(ctx: &SessionCtx, turn: &str, id: &str, view: ToolView) {
+pub fn complete_tool(ctx: &SessionCtx, turn: &str, id: &str, view: ToolView) {
     let images = ctx.out.take_tool_image(&view.name, &view.input);
     ctx.out.event(Event::ItemCompleted {
         turn: turn.to_string(),

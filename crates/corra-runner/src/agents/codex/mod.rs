@@ -1,6 +1,7 @@
 pub mod auth;
 mod children;
 pub mod client;
+mod commands;
 mod found;
 mod install;
 mod listed;
