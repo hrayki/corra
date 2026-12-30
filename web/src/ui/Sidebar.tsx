@@ -19,7 +19,7 @@ import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
 import { AgentMark, Doing, DoingLine } from './agentmark'
 import { NoProjects } from './NewThread'
-import { OutsideCard } from './OutsideCard'
+import { toOffer } from '../lib/outside'
 import { ProjectIcon, ProviderIcon } from './icons'
 import { StatusMark } from './status'
 import { ThreadHover, closeThreadHover, threadHover } from './ThreadHover'
@@ -48,6 +48,7 @@ import { href } from '../lib/route'
 import { keyLabel } from '../lib/keymap'
 import { clampScroll, scrollFor, type VirtualSpan } from '../lib/virtual'
 
+const OutsideCard = lazy(lazyPart(() => import('./OutsideCard').then((m) => ({ default: m.OutsideCard }))))
 const UpdateButton = lazy(lazyPart(() => import('./UpdateButton').then((m) => ({ default: m.UpdateButton }))))
 
 const SHOWN = 6
@@ -800,7 +801,11 @@ export function Sidebar() {
       <Show when={settledShown()}>
         <SettledList />
       </Show>
-      <OutsideCard />
+      <Show when={toOffer()}>
+        <LazyPane what="the threads on your computer">
+          <OutsideCard />
+        </LazyPane>
+      </Show>
       <HubRow />
       <div
         ref={atBottom}
