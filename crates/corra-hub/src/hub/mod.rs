@@ -995,7 +995,7 @@ impl Hub {
         }
     }
 
-    pub async fn snapshot_with_sent(&self) -> Result<(HubToApp, Vec<HubToApp>)> {
+    pub async fn snapshot(&self) -> Result<HubToApp> {
         let load = self.db.read(move |c| -> rusqlite::Result<_> {
             let projects = crate::db::select_projects(c)?;
             let machines = crate::db::select_machines(c, "status != 'destroyed'")?;
@@ -1016,11 +1016,11 @@ impl Hub {
             let sent = c
                 .prepare_cached("SELECT id, sent_at FROM threads WHERE sent_at IS NOT NULL")?
                 .query_map([], |r| Ok((corra_core::uuid(r.get(0)?), r.get(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+                .collect::<rusqlite::Result<_>>()?;
             Ok((projects, machines, removed, threads, picks, sent))
         });
         let (data, providers) = tokio::join!(load, self.providers.info(self));
-        let (projects, mut machines, removed, threads, raw_picks, raw_sent) = data?;
+        let (projects, mut machines, removed, threads, raw_picks, sent) = data?;
         machines.extend(removed.into_iter().filter(|m| self.paired(m)));
         for m in &mut machines {
             self.decorate_machine(m);
@@ -1037,11 +1037,7 @@ impl Hub {
                     })
             })
             .collect();
-        let sent = raw_sent
-            .into_iter()
-            .map(|(thread, at)| HubToApp::Sent { thread, at })
-            .collect();
-        let snap = HubToApp::Snapshot {
+        Ok(HubToApp::Snapshot {
             projects,
             deleted_projects: self.db.deleted_projects().await?,
             machines,
@@ -1058,12 +1054,8 @@ impl Hub {
             choices: self.agent_choices().await,
             phone: Some(Box::new(crate::phone::status(self).await)),
             speech: Some(Box::new(self.speech())),
-        };
-        Ok((snap, sent))
-    }
-
-    pub async fn snapshot(&self) -> Result<HubToApp> {
-        Ok(self.snapshot_with_sent().await?.0)
+            sent: Some(sent),
+        })
     }
 
     pub fn touch_machine(&self, machine: MachineId) {
@@ -1648,26 +1640,6 @@ impl Hub {
             tracing::warn!(%thread, "couldn't record when a message was last sent: {e:#}");
         }
         self.publish(Outbound::All(HubToApp::Sent { thread, at }));
-    }
-
-    pub async fn sent_messages(&self) -> Vec<HubToApp> {
-        let sent = self
-            .db
-            .read(move |c| {
-                c.prepare("SELECT id, sent_at FROM threads WHERE sent_at IS NOT NULL")?
-                    .query_map([], |r| {
-                        Ok(HubToApp::Sent {
-                            thread: corra_core::uuid(r.get(0)?),
-                            at: r.get(1)?,
-                        })
-                    })?
-                    .collect()
-            })
-            .await;
-        sent.unwrap_or_else(|e| {
-            tracing::warn!("couldn't read when messages were last sent: {e:#}");
-            vec![]
-        })
     }
 
     pub fn retention_days(&self) -> Option<i64> {

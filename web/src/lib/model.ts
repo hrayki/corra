@@ -352,6 +352,7 @@ export function reduce(s: State, m: StateMessage) {
       for (const p of m.deleted_projects ?? []) s.deletedProjects[p.id] = p
       for (const mc of m.machines) s.machines[mc.id] = connectedMachine(s, mc)
       for (const t of m.threads) putThread(s, t)
+      Object.assign(s.sent, m.sent)
       s.hubLoaded = true
       if (known) return
       if (m.settings) s.settings = m.settings

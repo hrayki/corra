@@ -120,7 +120,10 @@ with the monotonic one, which stops while the machine does, and connects again w
 
 `web/src/lib` holds the app's state and `web/src/ui` its screens; `lib` never imports `ui`. What the app's one
 connection sends lands in one store, `state.ts`. How each message changes it is one pure function, `reduce` in
-`model.ts`, and a thread's events go through `feed.ts`, which subscribes to the threads on screen and builds each one's
+`model.ts`. Messages that change the lists wait for the next frame and are applied together, since each change sorts the
+sidebar again; a thread's events and every answer apply what waits first, so the order stays. What the hub tells about
+every thread at the start, like when a message was last sent in each, goes in the snapshot, never one message a thread.
+A thread's events go through `feed.ts`, which subscribes to the threads on screen and builds each one's
 timeline with `timeline.ts`. `connect.ts` opens one connection, the hub's WebSocket or, on Desktop, the runner's pipe
 (`chooseConnection` in `runner.ts`), and follows the hub's sign-in; `transport.ts` sends every call over it. Which
 screen shows at start (loading, hub setup, sign-in, can't reach the hub, or the app) follows from that state alone,

@@ -412,13 +412,12 @@ impl Forwarder {
 }
 
 async fn send_initial(hub: &HubRef, tx: &AppTx) -> Result<()> {
-    let (snap_res, statuses, usages) = tokio::join!(
-        hub.snapshot_with_sent(),
+    let (snap, statuses, usages) = tokio::join!(
+        hub.snapshot(),
         hub.project_status_messages(),
         crate::usage::all_messages(hub),
     );
-    let (snap, sent) = snap_res?;
-    tx.send(&snap).await;
+    tx.send(&snap?).await;
     for status in statuses {
         tx.send(&status).await;
     }
@@ -433,9 +432,6 @@ async fn send_initial(hub: &HubRef, tx: &AppTx) -> Result<()> {
     }
     for doing in hub.doing_messages().await {
         tx.send(&doing).await;
-    }
-    for item in sent {
-        tx.send(&item).await;
     }
     if let Some(update) = crate::update::told() {
         tx.send(&update).await;

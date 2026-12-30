@@ -327,6 +327,7 @@ export class Conn {
       return
     }
     if (msg.t === 'reply') {
+      this.onMessage(msg)
       const p = this.pending.get(msg.id)
       if (!p) return
       this.pending.delete(msg.id)

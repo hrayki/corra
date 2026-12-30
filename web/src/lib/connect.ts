@@ -20,6 +20,7 @@ const NOTICE_GRACE_MS = 1_500
 const SNAPSHOT_SAVE_MS = 300
 const SNAPSHOT_INITIAL_SAVE_MS = 80
 const SW_REGISTER_MS = 500
+const FLUSH_WITHIN_MS = 100
 
 const noticeListeners = new Set<(n: unknown) => void>()
 export function listenNotices(f: (n: unknown) => void) {
@@ -50,7 +51,8 @@ export function b64bytes(s: string): Uint8Array {
 
 type QueuedMsg = { m: StateMessage }
 let queuedMsgs: QueuedMsg[] = []
-let flushScheduled = false
+let flushTimer: ReturnType<typeof setTimeout> | undefined
+let flushFrame = 0
 let snapSaveTimer: ReturnType<typeof setTimeout> | undefined
 let activeScope = ''
 let swRegistered = false
@@ -138,8 +140,17 @@ function registerAssetSw() {
 
 const serverPlaces = () => JSON.stringify(state.servers.filter((s) => s.joined).map((s) => [s.id, s.name]))
 
+function flushSoon() {
+  if (flushTimer !== undefined) return
+  flushTimer = setTimeout(flushQueued, FLUSH_WITHIN_MS)
+  if (typeof requestAnimationFrame === 'function') flushFrame = requestAnimationFrame(flushQueued)
+}
+
 function flushQueued() {
-  flushScheduled = false
+  clearTimeout(flushTimer)
+  flushTimer = undefined
+  if (flushFrame) cancelAnimationFrame(flushFrame)
+  flushFrame = 0
   if (!queuedMsgs.length) return
   const batch = queuedMsgs
   queuedMsgs = []
@@ -193,6 +204,7 @@ function receive(m: HubToApp) {
       for (const f of phoneListeners) f(m)
       return
     case 'reply':
+      return flushQueued()
     case 'signed_out':
       return
   }
@@ -202,10 +214,7 @@ function receive(m: HubToApp) {
   }
   if (m.t === 'chatgpt_auth') noteChatgptPush()
   queuedMsgs.push({ m })
-  if (!flushScheduled) {
-    flushScheduled = true
-    queueMicrotask(flushQueued)
-  }
+  flushSoon()
 }
 
 let connGen = 0

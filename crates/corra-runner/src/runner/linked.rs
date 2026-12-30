@@ -302,6 +302,7 @@ impl Runner {
             choices: vec![],
             phone: None,
             speech: None,
+            sent: None,
         }
     }
 

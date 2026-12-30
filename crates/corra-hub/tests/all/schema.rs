@@ -910,10 +910,10 @@ async fn thread_records_kept_beside_their_threads_move_into_them() {
         .map(|(id, d)| (id, d.thread))
         .collect();
     assert_eq!(deliveries, [("d1".to_string(), lead)]);
-    assert!(hub.sent_messages().await.iter().any(|m| matches!(
-        m,
-        corra_proto::app::HubToApp::Sent { thread, at } if *thread == lead && *at == 1_764_000_002_000
-    )));
+    let corra_proto::app::HubToApp::Snapshot { sent, .. } = hub.snapshot().await.unwrap() else {
+        panic!("expected a snapshot");
+    };
+    assert_eq!(sent.unwrap().get(&lead), Some(&1_764_000_002_000));
     let notes = hub.launch_notes(lead).await.unwrap();
     assert_eq!(notes.resume_at.as_deref(), Some("msg-7"));
     assert_eq!(

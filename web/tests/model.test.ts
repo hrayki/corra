@@ -185,6 +185,14 @@ test('a snapshot forgets working and sent markers', () => {
   assert.equal(s.threads['t-hub'], undefined)
 })
 
+test('a snapshot from a side that does not know when messages were sent keeps the times the app has', () => {
+  const s = initialState()
+  const first = snapshot([project('p-hub')], [], [thread('t-hub', 'p-hub', 'm-laptop', 'idle')])
+  reduce(s, wire({ ...first, sent: { 't-hub': 9 } }))
+  reduce(s, first)
+  assert.equal(s.sent['t-hub'], 9)
+})
+
 test('a message the hub could not deliver comes back to the draft', () => {
   const s = initialState()
   s.pending['t'] = [
