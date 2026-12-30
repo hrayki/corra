@@ -8,6 +8,7 @@ import type { HarnessInfo } from "../../../web/src/proto/HarnessInfo.ts";
 import type { StoredEvent } from "../../../web/src/proto/StoredEvent.ts";
 import type { AgentRequest } from "../../../web/src/proto/AgentRequest.ts";
 import type { RequestResponse } from "../../../web/src/proto/RequestResponse.ts";
+import { runningWork } from "../../../web/src/lib/agents.ts";
 import { App } from "../stress/app.ts";
 import { Computer } from "../stress/computer.ts";
 import { HubProcess } from "../stress/hubprocess.ts";
@@ -149,7 +150,7 @@ export class Lab {
   private settle() {
     const { home } = this.computer;
     const { installs } = this.opts;
-    fs.mkdirSync(path.join(home, ".corra"), { recursive: true });
+    fs.mkdirSync(path.join(home, ".corra/recordings"), { recursive: true });
     for (const agent of ["claude", "codex", "opencode", "agy"]) {
       fs.mkdirSync(path.join(installs, agent), { recursive: true });
       fs.symlinkSync(
@@ -267,7 +268,7 @@ export class Talk {
   }
 
   get work(): BackgroundWork[] {
-    return this.lab.app.state.live[this.id]?.work ?? [];
+    return runningWork(this.lab.app.state.live[this.id]) ?? [];
   }
 
   known() {

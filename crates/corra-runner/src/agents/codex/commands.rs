@@ -117,6 +117,14 @@ impl Commands {
         Some((c.thread.clone(), c.process.clone()))
     }
 
+    pub fn left_in(&self, thread: &str) -> Vec<String> {
+        self.open
+            .values()
+            .filter(|c| c.thread == thread && c.left)
+            .map(|c| c.process.clone())
+            .collect()
+    }
+
     fn close(&mut self, out: &Out, work: &mut Work, id: &str) {
         let Some(c) = self.open.remove(id) else {
             return;

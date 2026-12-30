@@ -97,7 +97,7 @@ async fn a_mode_codex_doesnt_offer_fails_the_turn_instead_of_running_with_worksp
     let mut rig = start(
         "basic",
         key(),
-        |s| s.settings.permission_mode = Some("acceptEdits".into()),
+        |s| s.settings.permission_mode = Some("dontAsk".into()),
         say("hello"),
     );
     rig.until(|e| e.iter().any(|o| matches!(o, AgentOut::Exited { .. })))

@@ -94,6 +94,10 @@ pub fn item_id(child: &str, id: &str) -> String {
     format!("{child}:{id}")
 }
 
+pub fn says(item: &Value) -> bool {
+    matches!(item["type"].as_str(), Some("agentMessage" | "reasoning"))
+}
+
 fn stand_in(child: &str) -> Subagent {
     Subagent {
         description: "Subagent".into(),
@@ -307,6 +311,9 @@ impl Kids {
                 }
             }
             "item/started" => {
+                if says(&params["item"]) {
+                    commands.left_behind(&ctx.out, work, child);
+                }
                 if let Some(kid) = self.known(ctx, turns, child) {
                     started(ctx, commands, kid, child, &params["item"]);
                     self.adopt_nested(ctx, work, child, &params["item"]);

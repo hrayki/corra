@@ -11,6 +11,7 @@ use super::children::{self, Kids, Next, Running};
 use super::client::{self, Rpc};
 use super::commands::Place;
 use super::install;
+use super::skills::Skill;
 use super::stream::{
     Ask, AskKind, State, close_plan, complete_tool, on_item_completed, tool_view, windows_of,
 };
@@ -27,11 +28,21 @@ const LIMITS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 enum RpcKind {
     TurnStart,
-    Steer { msg: Msg, stopped: bool },
-    Interrupt { thread: String, turn: String },
+    Steer {
+        msg: Msg,
+        stopped: bool,
+    },
+    Interrupt {
+        thread: String,
+        turn: String,
+        keep: Vec<String>,
+    },
     Compact,
     Limits,
-    Terminals { thread: String },
+    Terminals {
+        thread: String,
+        keep: Option<Vec<String>>,
+    },
     Terminate,
 }
 
@@ -68,7 +79,7 @@ struct Driver {
     current: mcp::CurrentTurn,
     instructions: Option<String>,
     last: Option<String>,
-    look: Vec<String>,
+    look: Vec<(String, Option<Vec<String>>)>,
 }
 
 impl Driver {
@@ -316,6 +327,9 @@ async fn start(
             st.model = super::listed::default_model(&models);
         }
     }
+    if let Ok(Ok(found)) = rpc.call("skills/list", json!({ "cwds": [ctx.cwd] })).await {
+        st.skills = super::skills::listed(&found);
+    }
     let limits = rpc.request("account/rateLimits/read", json!({})).await?;
     driver.pending.insert(limits, RpcKind::Limits);
     driver.kept = ctx.spec.resume_session.is_some() || ctx.spec.fork_of.is_some();
@@ -446,7 +460,9 @@ fn announce(ctx: &SessionCtx, st: &State, driver: &Driver) {
         model: current_model,
         cwd: ctx.cwd.to_string_lossy().to_string(),
         tools: vec![],
-        slash_commands: vec!["compact".into()],
+        slash_commands: std::iter::once("compact".to_string())
+            .chain(st.skills.iter().map(|s| s.name.clone()))
+            .collect(),
         permission_mode: st.settings.permission_mode.clone(),
         models: st.models.clone(),
         efforts,
@@ -504,7 +520,7 @@ async fn prompt(
     })?;
     let mut params = json!({
         "threadId": driver.thread_id,
-        "input": user_input(note, input, &crate::images::Shelf::here()),
+        "input": user_input(note, input, &crate::images::Shelf::here(), &st.skills),
         "approvalPolicy": policy.approval,
         "approvalsReviewer": policy.reviewer,
         "sandboxPolicy": sandbox_policy(policy.sandbox, &ctx.cwd, &ctx.extra_dirs),
@@ -551,13 +567,19 @@ fn show(ctx: &SessionCtx, st: &State, msg: &mut Msg) {
     }
 }
 
-async fn steer(rpc: &mut Rpc, driver: &mut Driver, msg: Msg, expected: String) -> Result<()> {
+async fn steer(
+    rpc: &mut Rpc,
+    skills: &[Skill],
+    driver: &mut Driver,
+    msg: Msg,
+    expected: String,
+) -> Result<()> {
     let id = rpc
         .request(
             "turn/steer",
             json!({
                 "threadId": driver.thread_id,
-                "input": user_input(msg.note.as_deref(), &msg.input, &crate::images::Shelf::here()),
+                "input": user_input(msg.note.as_deref(), &msg.input, &crate::images::Shelf::here(), skills),
                 "expectedTurnId": expected,
                 "clientUserMessageId": msg.id,
             }),
@@ -573,16 +595,34 @@ async fn steer(rpc: &mut Rpc, driver: &mut Driver, msg: Msg, expected: String) -
     Ok(())
 }
 
-async fn interrupt(rpc: &mut Rpc, driver: &mut Driver, thread: String, turn: String) -> Result<()> {
+async fn terminate(rpc: &mut Rpc, driver: &mut Driver, thread: &str, process: &str) -> Result<()> {
+    let id = rpc
+        .request(
+            "thread/backgroundTerminals/terminate",
+            json!({ "threadId": thread, "processId": process }),
+        )
+        .await?;
+    driver.pending.insert(id, RpcKind::Terminate);
+    Ok(())
+}
+
+async fn interrupt(
+    rpc: &mut Rpc,
+    st: &State,
+    driver: &mut Driver,
+    thread: String,
+    turn: String,
+) -> Result<()> {
     let id = rpc
         .request(
             "turn/interrupt",
             json!({ "threadId": thread, "turnId": turn }),
         )
         .await?;
+    let keep = st.commands.left_in(&thread);
     driver
         .pending
-        .insert(id, RpcKind::Interrupt { thread, turn });
+        .insert(id, RpcKind::Interrupt { thread, turn, keep });
     Ok(())
 }
 
@@ -611,7 +651,7 @@ async fn on_send(
     match &driver.native {
         Native::Active(turn) => {
             let turn = turn.clone();
-            steer(rpc, driver, msg, turn).await
+            steer(rpc, &st.skills, driver, msg, turn).await
         }
         Native::Awaiting => {
             driver.early.push(msg);
@@ -645,14 +685,14 @@ async fn on_interrupt(
         answer(ctx, rpc, st, &id, RequestResponse::CANCELLED).await?;
     }
     for (child, turn) in driver.kids.stop_all() {
-        interrupt(rpc, driver, child, turn).await?;
+        interrupt(rpc, st, driver, child, turn).await?;
     }
     if st.turns.is_open() {
         driver.stopping = true;
         match &driver.native {
             Native::Active(turn) => {
                 let (thread, turn) = (driver.thread_id.clone(), turn.clone());
-                interrupt(rpc, driver, thread, turn).await?;
+                interrupt(rpc, st, driver, thread, turn).await?;
             }
             Native::Awaiting => driver.stop_asked = true,
             Native::None => {
@@ -731,29 +771,25 @@ fn nothing_runs(ctx: &SessionCtx, st: &mut State) {
 
 async fn stop_task(rpc: &mut Rpc, st: &State, driver: &mut Driver, tool: &str) -> Result<()> {
     for (child, turn) in driver.kids.running_under(tool) {
-        interrupt(rpc, driver, child, turn).await?;
+        interrupt(rpc, st, driver, child, turn).await?;
     }
     if let Some((thread, process)) = st.commands.process(tool) {
-        let id = rpc
-            .request(
-                "thread/backgroundTerminals/terminate",
-                json!({ "threadId": thread, "processId": process }),
-            )
-            .await?;
-        driver.pending.insert(id, RpcKind::Terminate);
+        terminate(rpc, driver, &thread, &process).await?;
     }
     Ok(())
 }
 
 async fn look(rpc: &mut Rpc, driver: &mut Driver) -> Result<()> {
-    for thread in std::mem::take(&mut driver.look) {
+    for (thread, keep) in std::mem::take(&mut driver.look) {
         let id = rpc
             .request(
                 "thread/backgroundTerminals/list",
                 json!({ "threadId": thread }),
             )
             .await?;
-        driver.pending.insert(id, RpcKind::Terminals { thread });
+        driver
+            .pending
+            .insert(id, RpcKind::Terminals { thread, keep });
     }
     Ok(())
 }
@@ -794,7 +830,7 @@ async fn asks_moved(
             Native::Active(turn) => {
                 let turn = turn.clone();
                 let msg = driver.held.pop_front().unwrap();
-                steer(rpc, driver, msg, turn).await?;
+                steer(rpc, &st.skills, driver, msg, turn).await?;
             }
             Native::Awaiting => {
                 let msg = driver.held.pop_front().unwrap();
@@ -1136,12 +1172,21 @@ async fn on_reply(
                 }
             }
             RpcKind::Limits => show_limits(ctx, st, &msg["result"], true),
-            RpcKind::Terminals { thread } => {
+            RpcKind::Terminals { thread, keep } => {
                 let listed = msg["result"]["data"].as_array().into_iter().flatten();
                 let running: Vec<&str> = listed.filter_map(|t| t["processId"].as_str()).collect();
                 st.commands.only(&ctx.out, &mut st.work, &thread, &running);
+                if let Some(keep) = keep {
+                    for process in running.iter().filter(|p| !keep.iter().any(|k| k == *p)) {
+                        terminate(rpc, driver, &thread, process).await?;
+                    }
+                }
             }
-            RpcKind::Interrupt { .. } | RpcKind::Compact | RpcKind::Terminate => {}
+            RpcKind::Interrupt { thread, keep, .. } => {
+                driver.look.push((thread, Some(keep)));
+                look(rpc, driver).await?;
+            }
+            RpcKind::Compact | RpcKind::Terminate => {}
         }
         return Ok(());
     };
@@ -1157,7 +1202,7 @@ async fn on_reply(
                 give_back(ctx, st, msg);
             }
         }
-        RpcKind::Interrupt { thread, turn } => {
+        RpcKind::Interrupt { thread, turn, .. } => {
             if thread != driver.thread_id || driver.has_ended(&turn) {
                 tracing::debug!("codex didn't interrupt {thread} {turn}: {text}");
             } else if text.contains("no active turn")
@@ -1174,7 +1219,7 @@ async fn on_reply(
             }
         }
         RpcKind::Limits => tracing::debug!("codex gave no limits: {text}"),
-        RpcKind::Terminals { thread } => {
+        RpcKind::Terminals { thread, .. } => {
             tracing::debug!("codex listed no commands: {text}");
             st.commands.only(&ctx.out, &mut st.work, &thread, &[]);
         }
@@ -1222,7 +1267,7 @@ fn ended_turn(
     let failed = error.is_some();
     let thread = &driver.thread_id;
     if st.commands.left_behind(&ctx.out, &mut st.work, thread) {
-        driver.look.push(thread.clone());
+        driver.look.push((thread.clone(), None));
     }
     finish_turn_at(ctx, st, outcome, error, anchor, resets_at);
     driver.after = Some(if failed {
@@ -1242,14 +1287,14 @@ async fn known(rpc: &mut Rpc, st: &mut State, driver: &mut Driver, turn: &str) -
     if driver.stop_asked {
         driver.stop_asked = false;
         let thread = driver.thread_id.clone();
-        return interrupt(rpc, driver, thread, turn.to_string()).await;
+        return interrupt(rpc, st, driver, thread, turn.to_string()).await;
     }
     let early = std::mem::take(&mut driver.early);
     for msg in early {
         if st.compacting {
             driver.hold(msg);
         } else {
-            steer(rpc, driver, msg, turn.to_string()).await?;
+            steer(rpc, &st.skills, driver, msg, turn.to_string()).await?;
         }
     }
     Ok(())
@@ -1429,6 +1474,7 @@ async fn on_notification(
         on_reroute(ctx, st, driver, params);
         return Ok(());
     }
+    note_changes(st, driver, method, params);
     if let Some(child) = driver.child_of(params) {
         let child = child.to_string();
         let running = Running {
@@ -1439,9 +1485,9 @@ async fn on_notification(
             .kids
             .on_notification(ctx, &st.turns, running, &child, method, params)
         {
-            Next::Interrupt(turn) => interrupt(rpc, driver, child, turn).await?,
+            Next::Interrupt(turn) => interrupt(rpc, st, driver, child, turn).await?,
             Next::Look => {
-                driver.look.push(child);
+                driver.look.push((child, None));
                 look(rpc, driver).await?;
             }
             Next::Nothing => {}
@@ -1493,10 +1539,7 @@ async fn on_notification(
             if let Some(turn) = st.turns.open().cloned() {
                 driver.kids.adopt(ctx, &mut st.work, &turn, &params["item"]);
             }
-            if matches!(
-                params["item"]["type"].as_str(),
-                Some("agentMessage" | "reasoning")
-            ) {
+            if children::says(&params["item"]) {
                 st.commands
                     .left_behind(&ctx.out, &mut st.work, &driver.thread_id);
             }
@@ -1549,6 +1592,23 @@ async fn on_notification(
         _ => {}
     }
     Ok(())
+}
+
+fn note_changes(st: &mut State, driver: &Driver, method: &str, params: &Value) {
+    let item = &params["item"];
+    let (Some(id), "fileChange") = (item["id"].as_str(), item["type"].as_str().unwrap_or(""))
+    else {
+        return;
+    };
+    let id = match driver.child_of(params) {
+        Some(child) => children::item_id(child, id),
+        None => id.to_string(),
+    };
+    if method == "item/started" {
+        st.changes.insert(id, item["changes"].clone());
+    } else {
+        st.changes.remove(&id);
+    }
 }
 
 fn on_reroute(ctx: &SessionCtx, st: &mut State, driver: &Driver, params: &Value) {
@@ -1750,18 +1810,24 @@ async fn on_file_approval(
         rpc.reply(id, json!({ "decision": "accept" })).await?;
         return Ok(());
     }
-    let tracked = route
-        .child
-        .is_none()
-        .then(|| params["itemId"].as_str().and_then(|i| st.tools.get(i)))
-        .flatten();
-    let input =
-        tracked
-            .map(|t| t.input.clone())
-            .unwrap_or_else(|| match params["grantRoot"].as_str() {
-                Some(root) => json!({ "file_path": root }),
-                None => json!({}),
-            });
+    let tool_call = route.tool_call(params);
+    let changes = tool_call.as_ref().and_then(|t| st.changes.get(t));
+    let accepts = st.settings.permission_mode.as_deref() == Some(super::ACCEPT_EDITS);
+    if accepts && params["grantRoot"].is_null() {
+        let mut roots = vec![ctx.cwd.clone()];
+        roots.extend(ctx.extra_dirs.iter().cloned());
+        if changes.is_some_and(|c| super::edits::stay_in(c, &roots)) {
+            return rpc.reply(id, json!({ "decision": "accept" })).await;
+        }
+    }
+    let mut input = json!({});
+    if let Some(changes) = changes {
+        input["changes"] = changes.clone();
+    }
+    let path = changes.and_then(|c| c[0]["path"].as_str());
+    if let Some(path) = path.or(params["grantRoot"].as_str()) {
+        input["file_path"] = json!(path);
+    }
     let turn = route.turn.clone();
     let request_id = format!("codex-{}", uuid::Uuid::now_v7());
     st.asks.ask(
@@ -1772,7 +1838,7 @@ async fn on_file_approval(
             tool: "Edit".into(),
             input,
             reason: params["reason"].as_str().map(String::from),
-            tool_call: route.tool_call(params),
+            tool_call,
             for_session: true,
         },
         Ask {

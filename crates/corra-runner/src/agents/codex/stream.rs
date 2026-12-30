@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::super::SessionCtx;
 use super::super::session::{Asks, Turns, Work, after_note};
 use super::commands::Commands;
+use super::skills::Skill;
 use super::spend::{Limits, Meter};
 
 pub struct ToolInfo {
@@ -38,6 +39,8 @@ pub struct State {
     pub reasoning: HashMap<String, String>,
     pub tools: HashMap<String, ToolInfo>,
     pub commands: Commands,
+    pub changes: HashMap<String, Value>,
+    pub skills: Vec<Skill>,
     pub work: Work,
     pub asks: Asks<Ask>,
     pub failed: Option<String>,
@@ -63,6 +66,8 @@ impl State {
             reasoning: HashMap::new(),
             tools: HashMap::new(),
             commands: Commands::default(),
+            changes: HashMap::new(),
+            skills: vec![],
             work: Work::default(),
             asks: Asks::default(),
             failed: None,

@@ -1,7 +1,7 @@
 import http from "node:http";
 
 export type Call =
-  | { do: "run"; command: string; left: boolean }
+  | { do: "run"; command: string; left: boolean; asks: boolean }
   | { do: "write"; path: string; text: string }
   | { do: "agent"; name: string; prompt: string };
 
@@ -29,7 +29,13 @@ function call(step: string): Call | null {
   switch (verb) {
     case "run":
     case "leave":
-      return { do: "run", command: after, left: verb === "leave" };
+    case "ask":
+      return {
+        do: "run",
+        command: after,
+        left: verb === "leave",
+        asks: verb === "ask",
+      };
     case "write":
       return { do: "write", path: rest[0], text: rest.slice(1).join(" ") };
     case "agent": {
@@ -41,6 +47,8 @@ function call(step: string): Call | null {
 }
 
 export function decide(seen: Seen): Reply {
+  if (seen.users.at(-1)?.startsWith("Write a short title"))
+    return { text: "Scripted thread" };
   const plan = steps(seen.users.at(-1) ?? "");
   const calls = plan.map(call);
   const next = calls.filter((c) => c !== null)[seen.calls];
@@ -183,8 +191,13 @@ const responses: Wire = {
     seen(
       (b.input ?? []).map((i: Json) => ({
         user:
-          i.type === "message" && i.role === "user"
-            ? texts(i.content)
+          (i.type === "message" && i.role === "user") ||
+          i.type === "agent_message"
+            ? texts(
+                i.content.map((c: Json) => ({
+                  text: c.text ?? c.encrypted_content,
+                })),
+              )
             : undefined,
         calls: ["function_call", "custom_tool_call"].includes(i.type) ? 1 : 0,
       })),
@@ -209,7 +222,16 @@ const responses: Wire = {
       });
       const given = (v: Json) => JSON.stringify(v);
       if (c.do === "run") {
-        const args = { cmd: c.command, yield_time_ms: c.left ? 250 : 30_000 };
+        const args = {
+          cmd: c.command,
+          yield_time_ms: c.left ? 250 : 30_000,
+          ...(c.asks
+            ? {
+                sandbox_permissions: "require_escalated",
+                justification: "May I?",
+              }
+            : {}),
+        };
         return script(`text(await tools.exec_command(${given(args)}))`);
       }
       if (c.do === "write")

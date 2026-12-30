@@ -12,7 +12,7 @@ export type Ability = {
   run: (lab: Lab, agent: AgentKind) => Promise<void>;
 };
 
-let seconds = 600;
+let seconds = 100_000 + process.pid;
 const nap = () => `sleep ${++seconds}`;
 
 const mode = (lab: Lab, agent: AgentKind, ...wanted: Access[]): string => {
@@ -39,7 +39,10 @@ const rows = (t: Talk, name: string) =>
   );
 
 const commandOf = (t: Talk, w: BackgroundWork) =>
-  rows(t, "Bash").find((r) => r.id === w.id)?.input as { command: string };
+  until("its row is there", () => {
+    const row = rows(t, "Bash").find((r) => r.id === w.id);
+    return (row?.input as { command: string } | undefined)?.command;
+  });
 
 const working = (t: Talk, kind: "agent" | "command", n: number) =>
   until(`${n} ${kind}s run in the background`, () => {
@@ -75,12 +78,13 @@ export const ABILITIES: Ability[] = [
       );
       const both = await working(t, "command", 2);
       assert.deepEqual([running(one), running(two)], [1, 1]);
-      const first = both.find((w) => commandOf(t, w)?.command.includes(one));
+      const commands = await Promise.all(both.map((w) => commandOf(t, w)));
+      const first = both[commands.findIndex((c) => c.includes(one))];
       assert.ok(first, `one of them is ${one}: ${JSON.stringify(both)}`);
       await t.stopTask(first.id);
       await until("the first one ends", () => running(one) === 0);
       const left = await working(t, "command", 1);
-      assert.ok(commandOf(t, left[0]).command.includes(two));
+      assert.ok((await commandOf(t, left[0])).includes(two));
       assert.equal(running(two), 1);
       await until("its row ends", () =>
         rows(t, "Bash").some((r) => r.id === first.id && r.ended),
@@ -88,6 +92,24 @@ export const ABILITIES: Ability[] = [
       await t.stopTask(left[0].id);
       await working(t, "command", 0);
       assert.equal(running(two), 0);
+    },
+  },
+  {
+    name: "ends the command it waits for when you stop it",
+    run: async (lab, agent) => {
+      const cmd = nap();
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        `run ${cmd}`,
+        "say Waited.",
+      );
+      await until("it runs", () => running(cmd) === 1);
+      await lab.app.stop(t.id);
+      const end = await t.over();
+      assert.equal(end.outcome, "interrupted");
+      await until("the command ends", () => running(cmd) === 0);
+      assert.equal(await t.say("say Still here."), "Still here.");
     },
   },
   {
@@ -101,7 +123,7 @@ export const ABILITIES: Ability[] = [
         "say Sent the kid.",
       );
       const [w] = await working(t, "command", 1);
-      assert.ok(commandOf(t, w)?.command.includes(cmd), "its row is there");
+      assert.ok((await commandOf(t, w)).includes(cmd));
       await t.stopTask(w.id);
       await until("it ends", () => running(cmd) === 0);
       await working(t, "command", 0);
@@ -211,7 +233,7 @@ export const ABILITIES: Ability[] = [
       const t = await lab.talk(
         agent,
         { permission_mode: mode(lab, agent, "read") },
-        `run touch ${file}`,
+        `ask touch ${file}`,
         "say Tried.",
       );
       const ask = await until("it asks", () => t.asks()[0]);
@@ -219,7 +241,7 @@ export const ABILITIES: Ability[] = [
       await t.answer(ask.id, { type: "deny" });
       await t.over();
       assert.ok(!fs.existsSync(file), "it didn't run");
-      await t.send(`do: run touch ${file}\ndo: say Tried again.`);
+      await t.send(`do: ask touch ${file}\ndo: say Tried again.`);
       const again = await until("it asks again", () => t.asks()[0]);
       await t.answer(again.id, { type: "allow", always: false });
       await t.over();
@@ -239,7 +261,7 @@ export const ABILITIES: Ability[] = [
       const ran = path.join(lab.home, `${agent}-ran.txt`);
       await t.say(`write ${wrote} hi`, "say Wrote it.");
       assert.ok(fs.existsSync(wrote), "it wrote without asking");
-      await t.send(`do: run touch ${ran}\ndo: say Ran it.`);
+      await t.send(`do: ask touch ${ran}\ndo: say Ran it.`);
       const ask = await until("it asks for the command", () => t.asks()[0]);
       await t.answer(ask.id, { type: "deny" });
       await t.over();

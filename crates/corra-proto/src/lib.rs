@@ -516,6 +516,7 @@ impl HarnessInfo {
                 modes: vec![
                     mode("agent", "Auto review", Reviewed),
                     mode("read-only", "Read-only", Read),
+                    mode("acceptEdits", "Accept edits", Edits),
                     mode("workspace-write", "Workspace access", Workspace),
                     mode("plan", "Plan", Read),
                     mode("bypassPermissions", "Full access", Full),

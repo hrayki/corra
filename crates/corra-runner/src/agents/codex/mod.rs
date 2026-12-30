@@ -2,11 +2,13 @@ pub mod auth;
 mod children;
 pub mod client;
 mod commands;
+mod edits;
 mod found;
 mod install;
 mod listed;
 mod rewind;
 mod session;
+mod skills;
 mod spend;
 mod stream;
 mod titled;
@@ -286,6 +288,8 @@ fn telemetry_off(env: &[(String, String)], telemetry: bool) -> bool {
     !telemetry || given_var(env, "CODEX_TELEMETRY_OFF").is_some()
 }
 
+pub(super) const ACCEPT_EDITS: &str = "acceptEdits";
+
 pub(super) struct Policy {
     pub approval: &'static str,
     pub sandbox: &'static str,
@@ -298,7 +302,7 @@ fn mode_policy(permission_mode: Option<&str>) -> Option<Policy> {
         "bypassPermissions" => ("never", "danger-full-access", "user"),
         "agent" => ("on-request", "workspace-write", "auto_review"),
         "workspace-write" => ("on-request", "workspace-write", "user"),
-        "read-only" | "plan" => ("on-request", "read-only", "user"),
+        "read-only" | "plan" | ACCEPT_EDITS => ("on-request", "read-only", "user"),
         _ => return None,
     };
     Some(Policy {
@@ -363,6 +367,7 @@ fn user_input(
     note: Option<&str>,
     input: &[corra_proto::InputPart],
     shelf: &crate::images::Shelf,
+    skills: &[skills::Skill],
 ) -> Vec<Value> {
     let mut out = super::session::content(note, input, shelf, |i, shelf| {
         let path = shelf
@@ -377,6 +382,7 @@ fn user_input(
     for block in out.iter_mut().filter(|b| b["type"] == "text") {
         block["text_elements"] = json!([]);
     }
+    skills::named(&mut out, skills);
     out
 }
 
