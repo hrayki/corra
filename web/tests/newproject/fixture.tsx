@@ -1,6 +1,6 @@
 import '../../src/index.css'
 import { render } from 'solid-js/web'
-import { setState } from '../../src/lib/state'
+import { setState, state } from '../../src/lib/state'
 import { NewProject } from '../../src/ui/NewProject'
 import { ProjectPage } from '../../src/ui/ProjectPage'
 import type { Machine } from '../../src/proto/Machine'
@@ -122,6 +122,16 @@ const threadOn = (machine: Machine): Thread => ({
   updated_at: 0,
   nested: false,
 })
+
+declare global {
+  interface Window {
+    projectNow: () => Project
+    machineNow: () => Machine
+  }
+}
+
+window.projectNow = () => state.projects[shown!]!
+window.machineNow = () => state.machines[cloud.id]!
 
 const params = new URLSearchParams(location.search)
 const shown = params.get('project')
