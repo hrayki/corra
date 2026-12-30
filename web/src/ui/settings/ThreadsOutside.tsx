@@ -85,7 +85,8 @@ function SignInHere(props: { machine: string; where: string; missed: Missed }) {
     setError('')
     setBusy(true)
     try {
-      setStarted(await agentSignIn(props.machine, props.missed.agent))
+      const s = setStarted(await agentSignIn(props.machine, props.missed.agent))
+      if (s?.code) void finish('')
     } catch (e) {
       setError(errorText(e))
     } finally {
@@ -132,10 +133,10 @@ function SignInHere(props: { machine: string; where: string; missed: Missed }) {
         {(s) => (
           <SignInForm
             title={`Sign in to ${name()} on ${props.where}`}
-            detail="Sign in on the page, then paste the code it shows you, or the address it lands on."
-            link="Open the sign-in page"
             note={`The code goes straight to ${props.where}.`}
             url={s().url}
+            code={s().code}
+            expires={s().expires_at}
             onSend={finish}
             onCancel={cancel}
           />

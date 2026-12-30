@@ -14,6 +14,7 @@ import { Computer } from "../stress/computer.ts";
 import { HubProcess } from "../stress/hubprocess.ts";
 import { Link, freePort } from "../stress/link.ts";
 import { sleep } from "../stress/processes.ts";
+import { Issuer } from "./issuer.ts";
 import { Models, program } from "./models.ts";
 
 export const AGENTS: AgentKind[] = [
@@ -43,20 +44,23 @@ type Ended = Extract<StoredEvent, { kind: "turn_completed" }>;
 
 export class Lab {
   readonly models: Models;
+  readonly issuer: Issuer;
   private readonly opts: LabOptions;
   app!: App;
   private hub!: HubProcess;
   private computer!: Computer;
+  private away!: Computer;
   private readonly projects = new Map<AgentKind, string>();
 
-  private constructor(opts: LabOptions, models: Models) {
+  private constructor(opts: LabOptions, models: Models, issuer: Issuer) {
     this.opts = opts;
     this.models = models;
+    this.issuer = issuer;
   }
 
   static async open(opts: LabOptions): Promise<Lab> {
-    const lab = new Lab(opts, await Models.open());
-    await lab.start();
+    const lab = new Lab(opts, await Models.open(), await Issuer.open());
+    await lab.open();
     return lab;
   }
 
@@ -79,7 +83,7 @@ export class Lab {
     };
   }
 
-  private async start() {
+  private async open() {
     fs.mkdirSync(this.logs, { recursive: true });
     const port = await freePort();
     const note = (what: string) =>
@@ -95,21 +99,24 @@ export class Lab {
     await this.hub.start();
     const link = await Link.open(port);
     this.app = await App.open({ name: "agents", hub: this.hub.url, link });
-    this.computer = await Computer.open({
-      name: "bench",
-      dir: path.join(this.opts.state, "bench"),
-      logs: this.logs,
-      hubPort: port,
-      env: {
-        ...this.env(),
-        RUST_LOG: "corra_runner=debug",
-        ANTHROPIC_BASE_URL: this.models.url,
-        GOOGLE_GEMINI_BASE_URL: this.models.url,
-      },
-      runner: () => this.hub.runnerBin(),
-      note,
-    });
-    this.settle();
+    const computer = (name: string) =>
+      Computer.open({
+        name,
+        dir: path.join(this.opts.state, name),
+        logs: this.logs,
+        hubPort: port,
+        env: {
+          ...this.env(),
+          RUST_LOG: "corra_runner=debug",
+          ANTHROPIC_BASE_URL: this.models.url,
+          GOOGLE_GEMINI_BASE_URL: this.models.url,
+          CODEX_APP_SERVER_LOGIN_ISSUER: this.issuer.url,
+        },
+        runner: () => this.hub.runnerBin(),
+        note,
+      });
+    this.computer = await computer("bench");
+    this.away = await computer("away");
     for (const name of KEYS)
       await this.app.call({
         op: "set_secret",
@@ -120,19 +127,22 @@ export class Lab {
       op: "set_settings",
       settings: { auto_compact_window: { tokens: COMPACTS_AT } },
     });
-    const { code } = await this.app.call({ op: "create_pairing_code" });
-    await this.computer.pair(code);
-    this.computer.start();
-    await until("the computer connects", () =>
-      Object.values(this.app.state.machines).some(
-        (m) => m.id === this.computer.machine && m.status === "connected",
-      ),
-    );
-    await this.app.call({
-      op: "update_machine",
-      machine: this.computer.machine,
-      use_hub_logins: true,
-    });
+    for (const c of [this.computer, this.away]) {
+      this.settle(c.home);
+      const { code } = await this.app.call({ op: "create_pairing_code" });
+      await c.pair(code);
+      c.start();
+      await until(`${c.name} connects`, () =>
+        Object.values(this.app.state.machines).some(
+          (m) => m.id === c.machine && m.status === "connected",
+        ),
+      );
+      await this.app.call({
+        op: "update_machine",
+        machine: c.machine,
+        use_hub_logins: c === this.computer,
+      });
+    }
     for (const agent of AGENTS) {
       const { id } = await this.app.call({
         op: "create_project",
@@ -152,8 +162,7 @@ export class Lab {
     return path.join(this.home, "projects", agent, "notes");
   }
 
-  private settle() {
-    const { home } = this.computer;
+  private settle(home: string) {
     const { installs } = this.opts;
     fs.mkdirSync(path.join(home, ".corra/recordings"), { recursive: true });
     for (const agent of ["claude", "codex", "opencode", "agy"]) {
@@ -172,6 +181,7 @@ export class Lab {
       ".codex/config.toml",
       [
         `model_provider = "scripted"`,
+        `chatgpt_base_url = "${this.issuer.url}/backend-api"`,
         `[model_providers.scripted]`,
         `name = "scripted"`,
         `base_url = "${this.models.url}/v1"`,
@@ -209,14 +219,36 @@ export class Lab {
     return h;
   }
 
-  async talk(
+  async signedOut(agent: AgentKind, ...lines: string[]): Promise<Talk> {
+    const { id } = await this.app.call({
+      op: "create_project",
+      name: `${agent}-away`,
+      repos: [],
+      machine: this.away.machine,
+      rules: "",
+      script: "",
+      env: [],
+    });
+    return this.start(id, agent, {}, lines);
+  }
+
+  talk(
     agent: AgentKind,
     settings: Partial<AgentSettings>,
     ...lines: string[]
   ): Promise<Talk> {
+    return this.start(this.projects.get(agent)!, agent, settings, lines);
+  }
+
+  private async start(
+    project: string,
+    agent: AgentKind,
+    settings: Partial<AgentSettings>,
+    lines: string[],
+  ): Promise<Talk> {
     const t = await this.app.call({
       op: "create_thread",
-      project: this.projects.get(agent)!,
+      project,
       agent,
       settings: { model: MODEL[agent], ...settings } as AgentSettings,
       input: [{ type: "text", text: program(...lines) }],
@@ -241,6 +273,8 @@ export class Lab {
   async close() {
     this.app.close();
     await this.computer.close();
+    await this.away.close();
+    this.issuer.close();
     await this.hub.stop("SIGTERM");
     this.models.close();
   }

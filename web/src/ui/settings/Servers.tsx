@@ -20,7 +20,8 @@ import { AddRow, Btn, InlineConfirm, inputClass, takesFocus } from '../controls'
 import { ProviderIcon } from '../icons'
 import { Card, Fold, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
-import { ExtLink, code, hasSecret, listed, panelText, refreshKeys, secretsKnown } from './shared'
+import { ExtLink } from '../SignInCode'
+import { code, hasSecret, listed, panelText, refreshKeys, secretsKnown } from './shared'
 
 const gb = (mb: number) => Math.round(mb / 1024)
 

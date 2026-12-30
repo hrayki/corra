@@ -6,9 +6,11 @@
   },
   "include": [
     "../scripts/dev/stress",
+    "../scripts/dev/agents",
     "../desktop/src/shared/bridge.ts",
     "../desktop/src/main/localPipe.ts",
     "../desktop/src/main/localSocket.ts",
+    "src/lib/agents.ts",
     "src/lib/conn.ts",
     "src/lib/model.ts",
     "src/lib/reply.ts",

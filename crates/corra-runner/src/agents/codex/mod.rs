@@ -8,6 +8,7 @@ mod install;
 mod listed;
 mod rewind;
 mod session;
+mod sign_in;
 mod skills;
 mod spend;
 mod stream;
@@ -27,7 +28,7 @@ use corra_proto::reply::FoundSession;
 
 pub struct Codex;
 
-pub const SIGN_IN: &str = "Codex isn't signed in here. Sign in with ChatGPT or add an OpenAI API key in Settings › Accounts. A paired computer that keeps its own logins needs `codex login` run on it, or the hub's agent logins turned on for it in Settings › Machines.";
+pub const SIGN_IN: &str = "Codex isn't signed in here. Sign in with ChatGPT or add an OpenAI API key in Settings › Accounts. A paired computer that keeps its own logins asks for its own sign-in when you send a message.";
 
 pub const REFUSED: &str =
     "Codex couldn't sign in to OpenAI: check the OpenAI API key in Settings › Accounts.";
@@ -87,6 +88,18 @@ impl Harness for Codex {
 
     fn bring_in(&'static self, wanted: Wanted) -> BoxFuture<'static, Result<Loaded>> {
         Box::pin(found::load(wanted))
+    }
+
+    fn signs_in_here(&self) -> bool {
+        true
+    }
+
+    fn sign_in(
+        &'static self,
+        launch: AgentLaunch,
+    ) -> BoxFuture<'static, Result<Option<(super::acp::login::Login, super::acp::login::Asks)>>>
+    {
+        Box::pin(async move { sign_in::on_this_machine(launch).await.map(Some) })
     }
 
     fn title(

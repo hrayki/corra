@@ -192,7 +192,7 @@ pub(super) async fn sign_in(ctx: &mut SessionCtx, bin: &Path, st: &mut State) ->
     let Some(cmd) = st.agent.login(bin, ctx) else {
         return Ok(false);
     };
-    let (mut login, url) = Login::start(cmd, st.agent.program()).await?;
+    let (mut login, asks) = Login::start(cmd, st.agent.program()).await?;
     let label = st.agent.kind().name();
     let turn = match st.turns.open().cloned() {
         Some(t) => t,
@@ -210,7 +210,7 @@ pub(super) async fn sign_in(ctx: &mut SessionCtx, bin: &Path, st: &mut State) ->
         turn,
         request: AgentRequest::HubAction {
             action: "agent.sign_in".into(),
-            input: json!({ "agent": label, "url": url }),
+            input: json!({ "agent": label, "url": asks.url }),
         },
     });
     ctx.out.status(ThreadStatus::Waiting);

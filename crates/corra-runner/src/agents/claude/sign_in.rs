@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use super::{State, claude_command, config_dir, start_turn};
-use crate::agents::acp::login::Login;
+use crate::agents::acp::login::{Asks, Login};
 use crate::agents::{Message, SessionCmd, SessionCtx, session_env};
 
 const LOGINS: [&str; 3] = [
@@ -69,7 +69,7 @@ async fn signed_out(ctx: &SessionCtx) -> bool {
     serde_json::from_slice(&out.stdout).is_ok_and(|v| says_signed_out(&v))
 }
 
-pub(super) async fn start(env: &[(String, String)]) -> Result<(Login, String)> {
+pub(super) async fn start(env: &[(String, String)]) -> Result<(Login, Asks)> {
     let mut cmd = command(env, ["auth", "login"]);
     cmd.current_dir(crate::paths::home()).stdin(Stdio::piped());
     Login::start(cmd, "claude").await
@@ -91,14 +91,14 @@ pub(super) async fn first(ctx: &mut SessionCtx, st: &mut State) -> Result<Ready>
     start_turn(ctx, st, turn.clone(), msg.input.clone());
     let mut held = vec![];
     loop {
-        let (login, url) = start(&ctx.spec.agent_env).await?;
+        let (login, asks) = start(&ctx.spec.agent_env).await?;
         let request = format!("signin-{}", uuid::Uuid::now_v7());
         ctx.out.event(Event::Request {
             id: request.clone(),
             turn: turn.clone(),
             request: AgentRequest::HubAction {
                 action: "agent.sign_in".into(),
-                input: json!({ "agent": AgentKind::Claude.name(), "url": url }),
+                input: json!({ "agent": AgentKind::Claude.name(), "url": asks.url }),
             },
         });
         ctx.out.status(ThreadStatus::Waiting);

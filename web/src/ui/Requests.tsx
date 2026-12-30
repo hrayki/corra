@@ -118,7 +118,7 @@ function Answered(props: { r: RequestView; cwd?: string }) {
     return r.type === 'hub_action' ? r.action : ''
   }
   const label = () => {
-    if (action() === 'agent.sign_in') return props.r.response?.type === 'allow' ? 'Sent a sign-in code' : 'Sign-in cancelled'
+    if (action() === 'agent.sign_in') return props.r.response?.type === 'allow' ? 'Signed in' : 'Sign-in cancelled'
     return resolvedLabel(props.r.response)
   }
   return (
@@ -295,14 +295,14 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
           </Match>
           <Match when={isSignIn() && req()}>
             {(r) => {
-              const x = r() as { input: { agent?: string; url?: string } }
+              const x = r() as { input: { agent?: string; url?: string; code?: string; expires_at?: number } }
               return (
                 <SignInForm
                   title={`Sign in to ${String(x.input?.agent ?? 'the agent')} on this machine`}
-                  detail="Sign in on that page, then paste the code it shows you, or the address it lands on."
-                  link="Open the sign-in page"
                   note="The code goes straight to this machine and isn't kept in the conversation."
                   url={String(x.input?.url ?? '')}
+                  code={x.input?.code}
+                  expires={x.input?.expires_at}
                   disabled={sending()}
                   onSend={(code) =>
                     call({ op: 'answer_secret', thread: props.thread, request: props.r.id, value: code }).catch((e) =>

@@ -4,6 +4,7 @@ import path from "node:path";
 import type { AgentKind } from "../../../web/src/proto/AgentKind.ts";
 import type { Access } from "../../../web/src/proto/Access.ts";
 import type { BackgroundWork } from "../../../web/src/proto/BackgroundWork.ts";
+import { DEVICE_CODE } from "./issuer.ts";
 import {
   type Lab,
   COMPACTS_AT,
@@ -324,6 +325,27 @@ export const ABILITIES: Ability[] = [
         lab.models.asked.slice(before).some((a) => given(a.seen.whole)),
         "the model got the skill's text",
       );
+    },
+  },
+  {
+    name: "signs in from a thread on a computer of your own",
+    without: {
+      antigravity: "Google's sign-in page can't be scripted",
+      claude: "Anthropic's sign-in page can't be scripted",
+      opencode: "runs its free models without a sign-in",
+    },
+    run: async (lab, agent) => {
+      const t = await lab.signedOut(agent, "remember APPLE", "say Hello.");
+      const ask = await until("it asks to sign in", () => t.asks()[0]);
+      assert.ok(ask.request.type === "hub_action");
+      const asks = ask.request.input as Record<string, unknown>;
+      assert.equal(asks.code, DEVICE_CODE);
+      assert.ok(String(asks.url).startsWith(lab.issuer.url));
+      lab.issuer.allowed = true;
+      await t.over();
+      assert.equal(t.said(), "Hello.");
+      assert.equal(t.asks().length, 0);
+      assert.match(await t.say("recall"), /APPLE/);
     },
   },
 ];

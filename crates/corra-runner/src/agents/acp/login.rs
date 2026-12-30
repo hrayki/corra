@@ -1,16 +1,53 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
+use futures_util::future::BoxFuture;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-pub struct Login {
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Asks {
+    pub url: String,
+    pub code: Option<String>,
+    pub expires_at: Option<i64>,
+}
+
+pub struct Paste {
     child: tokio::process::Child,
     stdin: tokio::process::ChildStdin,
 }
 
+pub enum Login {
+    Paste(Box<Paste>),
+    Device(BoxFuture<'static, Result<Option<String>>>),
+}
+
 impl Login {
-    pub async fn start(mut cmd: Command, program: &str) -> Result<(Login, String)> {
+    pub async fn start(cmd: Command, program: &str) -> Result<(Login, Asks)> {
+        let (paste, url) = Paste::start(cmd, program).await?;
+        let asks = Asks {
+            url,
+            ..Asks::default()
+        };
+        Ok((Login::Paste(Box::new(paste)), asks))
+    }
+
+    pub async fn finish(&mut self, code: &str) -> Result<Option<String>> {
+        match self {
+            Login::Paste(p) => p.finish(code).await,
+            Login::Device(done) => done.await,
+        }
+    }
+
+    pub async fn stop(&mut self) {
+        if let Login::Paste(p) = self {
+            p.stop().await;
+        }
+    }
+}
+
+impl Paste {
+    async fn start(mut cmd: Command, program: &str) -> Result<(Paste, String)> {
         let mut child = cmd
             .spawn()
             .with_context(|| format!("starting {program} acp --login"))?;
@@ -29,10 +66,10 @@ impl Login {
         .ok()
         .flatten()
         .ok_or_else(|| anyhow!("{program} didn't print a sign-in link"))?;
-        Ok((Login { child, stdin }, url))
+        Ok((Paste { child, stdin }, url))
     }
 
-    pub async fn finish(&mut self, code: &str) -> Result<Option<String>> {
+    async fn finish(&mut self, code: &str) -> Result<Option<String>> {
         self.stdin
             .write_all(format!("{}\n", code.trim()).as_bytes())
             .await?;
@@ -59,7 +96,7 @@ impl Login {
         ))
     }
 
-    pub async fn stop(&mut self) {
+    async fn stop(&mut self) {
         if let Err(e) = self.child.kill().await {
             tracing::debug!("couldn't stop the sign-in: {e}");
         }

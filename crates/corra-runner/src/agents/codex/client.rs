@@ -195,7 +195,7 @@ pub async fn authenticate(rpc: &mut Rpc) -> Result<()> {
     }
 }
 
-pub async fn open(
+pub async fn start(
     launch: &AgentLaunch,
     tokens: Option<crate::agent_token::Client>,
     cwd: &Path,
@@ -211,12 +211,20 @@ pub async fn open(
         super::telemetry_off(env, launch.telemetry),
     );
     let mut rpc = Rpc::spawn(cmd, auth, None)?;
-    let opened = async {
-        initialize(&mut rpc).await?;
-        authenticate(&mut rpc).await
+    if let Err(e) = initialize(&mut rpc).await {
+        rpc.kill().await;
+        return Err(e);
     }
-    .await;
-    if let Err(e) = opened {
+    Ok(rpc)
+}
+
+pub async fn open(
+    launch: &AgentLaunch,
+    tokens: Option<crate::agent_token::Client>,
+    cwd: &Path,
+) -> Result<Rpc> {
+    let mut rpc = start(launch, tokens, cwd).await?;
+    if let Err(e) = authenticate(&mut rpc).await {
         rpc.kill().await;
         return Err(e);
     }

@@ -305,7 +305,7 @@ pub trait Harness: Sync {
     fn sign_in(
         &'static self,
         _launch: AgentLaunch,
-    ) -> BoxFuture<'static, Result<Option<(acp::login::Login, String)>>> {
+    ) -> BoxFuture<'static, Result<Option<(acp::login::Login, acp::login::Asks)>>> {
         Box::pin(async { Ok(None) })
     }
 

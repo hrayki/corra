@@ -100,7 +100,8 @@ impl Harness for Claude {
     fn sign_in(
         &'static self,
         launch: AgentLaunch,
-    ) -> BoxFuture<'static, Result<Option<(super::acp::login::Login, String)>>> {
+    ) -> BoxFuture<'static, Result<Option<(super::acp::login::Login, super::acp::login::Asks)>>>
+    {
         Box::pin(async move {
             install::install(&Places::here(false), drop).await?;
             sign_in::start(&launch.env).await.map(Some)

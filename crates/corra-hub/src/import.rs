@@ -14,6 +14,7 @@ const LISTING_FOR: Duration = Duration::from_secs(90);
 const BRINGING_IN_FOR: Duration = Duration::from_secs(300);
 const SIGNING_IN_FOR: Duration = Duration::from_secs(90);
 const FINISHING_SIGN_IN_FOR: Duration = Duration::from_secs(120);
+const WAITING_FOR_A_DEVICE: Duration = Duration::from_secs(16 * 60);
 const LOOK_AGAIN_MS: i64 = 86_400_000;
 
 #[derive(Default)]
@@ -175,7 +176,12 @@ pub async fn sign_in(hub: &HubRef, machine: MachineId, agent: AgentKind) -> Resu
         .as_str()
         .ok_or_else(|| anyhow!("{} didn't give a sign-in link", agent.name()))?
         .to_string();
-    Ok(AgentSignIn { attempt, url })
+    Ok(AgentSignIn {
+        attempt,
+        url,
+        code: started["code"].as_str().map(String::from),
+        expires_at: started["expires_at"].as_i64(),
+    })
 }
 
 pub async fn finish_sign_in(
@@ -185,10 +191,15 @@ pub async fn finish_sign_in(
     code: String,
 ) -> Result<()> {
     awake(hub, machine, "sign in there").await?;
+    let wait = if code.is_empty() {
+        WAITING_FOR_A_DEVICE
+    } else {
+        FINISHING_SIGN_IN_FOR
+    };
     hub.runner_request_timeout(
         machine,
         RunnerRequest::AgentSignInCode { id: attempt, code },
-        FINISHING_SIGN_IN_FOR,
+        wait,
     )
     .await?;
     look_soon(hub, machine);

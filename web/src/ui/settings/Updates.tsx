@@ -25,7 +25,8 @@ import { SwitchConfirm, going } from '../HubSwitch'
 import { LogBox } from '../LogBox'
 import { Card, Fold, Line, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
-import { ExtLink, panelText } from './shared'
+import { ExtLink } from '../SignInCode'
+import { panelText } from './shared'
 
 const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/([^.])$/, '$1.')
 

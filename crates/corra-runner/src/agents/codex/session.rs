@@ -4,9 +4,9 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use super::super::child::{EndedTurn, stopped, with_output};
+use super::super::child::{EndedTurn, GaveUp, stopped, with_output};
 use super::super::session::{Lasts, ModelSwitch};
-use super::super::{Message, SessionCmd, SessionCtx, SessionLost, mcp};
+use super::super::{Message, SessionCmd, SessionCtx, SessionLost, SignedOut, mcp};
 use super::children::{self, Kids, Next, Running};
 use super::client::{self, Rpc};
 use super::commands::Place;
@@ -47,10 +47,10 @@ enum RpcKind {
 }
 
 #[derive(Clone)]
-struct Msg {
-    id: String,
+pub(super) struct Msg {
+    pub(super) id: String,
     seq: u64,
-    input: Vec<InputPart>,
+    pub(super) input: Vec<InputPart>,
     note: Option<String>,
     shown: bool,
 }
@@ -62,7 +62,7 @@ enum Native {
     Active(String),
 }
 
-struct Driver {
+pub(super) struct Driver {
     thread_id: String,
     native: Native,
     ended: VecDeque<String>,
@@ -72,7 +72,7 @@ struct Driver {
     early: Vec<Msg>,
     pending: HashMap<u64, RpcKind>,
     held: VecDeque<Msg>,
-    reserved: Option<Msg>,
+    pub(super) reserved: Option<Msg>,
     after: Option<ThreadStatus>,
     seq: u64,
     kids: Kids,
@@ -83,7 +83,7 @@ struct Driver {
 }
 
 impl Driver {
-    fn msg(&mut self, msg: Message) -> Msg {
+    pub(super) fn msg(&mut self, msg: Message) -> Msg {
         let Message { id, input, note } = msg;
         self.seq += 1;
         Msg {
@@ -95,7 +95,7 @@ impl Driver {
         }
     }
 
-    fn hold(&mut self, msg: Msg) {
+    pub(super) fn hold(&mut self, msg: Msg) {
         let at = self
             .held
             .iter()
@@ -144,7 +144,7 @@ impl Driver {
 }
 
 pub async fn run(mut ctx: SessionCtx) {
-    let failed = drive(&mut ctx).await.err();
+    let failed = drive(&mut ctx).await.err().filter(|e| !e.is::<GaveUp>());
     let shown = failed.as_ref().is_some_and(|e| e.is::<EndedTurn>());
     let error = failed.map(|e| format!("{e:#}"));
     if let Some(e) = error.as_ref().filter(|_| !shown) {
@@ -207,7 +207,7 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
     drop(server);
     match result {
         Ok(()) => Ok(()),
-        Err(e) if e.is::<EndedTurn>() => Err(e),
+        Err(e) if e.is::<EndedTurn>() || e.is::<GaveUp>() => Err(e),
         Err(e) => {
             let tail = rpc.tail().await;
             Err(anyhow!(with_output(format!("{e:#}"), &tail)))
@@ -250,7 +250,19 @@ async fn talk(
         return start_failed(ctx, &mut st, &mut driver, e).await;
     }
     if let Some(msg) = driver.reserved.take() {
-        begin(ctx, rpc, &mut st, &mut driver, msg).await?;
+        if st.turns.is_open() {
+            prompt(
+                ctx,
+                rpc,
+                &mut st,
+                &mut driver,
+                msg.note.as_deref(),
+                &msg.input,
+            )
+            .await?;
+        } else {
+            begin(ctx, rpc, &mut st, &mut driver, msg).await?;
+        }
     }
     while let Some(msg) = rpc.early.pop_front() {
         on_message(ctx, rpc, &mut st, &mut driver, msg).await?;
@@ -271,7 +283,12 @@ async fn start(
     mcp_servers: Option<Value>,
 ) -> Result<()> {
     client::initialize(rpc).await?;
-    client::authenticate(rpc).await?;
+    if let Err(e) = client::authenticate(rpc).await {
+        if ctx.managed || driver.reserved.is_none() || !e.is::<SignedOut>() {
+            return Err(e);
+        }
+        super::sign_in::in_the_thread(ctx, rpc, st, driver).await?;
+    }
     let config = config_for(
         &ctx.out,
         &ctx.spec.agent_env,
@@ -358,8 +375,8 @@ async fn start_failed(
     driver: &mut Driver,
     e: anyhow::Error,
 ) -> Result<()> {
-    let reserved = driver.reserved.take();
-    if reserved.is_none() && !st.turns.is_open() {
+    let reserved = driver.reserved.take().filter(|_| !st.turns.is_open());
+    if e.is::<GaveUp>() || reserved.is_none() && !st.turns.is_open() {
         return Err(e);
     }
     let lost = e.is::<SessionLost>();
@@ -417,7 +434,7 @@ fn give_back(ctx: &SessionCtx, st: &State, msg: Msg) {
     ctx.out.unread(&msg.id);
 }
 
-fn give_back_all(ctx: &SessionCtx, st: &State, driver: &mut Driver) {
+pub(super) fn give_back_all(ctx: &SessionCtx, st: &State, driver: &mut Driver) {
     let mut msgs = std::mem::take(&mut driver.early);
     msgs.extend(driver.held.drain(..));
     let steering: Vec<u64> = driver
@@ -472,7 +489,7 @@ fn announce(ctx: &SessionCtx, st: &State, driver: &Driver) {
     });
 }
 
-fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPart>) {
+pub(super) fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPart>) {
     st.failed = None;
     st.limited = false;
     st.began = Some(std::time::Instant::now());
@@ -1002,7 +1019,12 @@ async fn decide_plan(
     prompt(ctx, rpc, st, driver, None, &[go]).await
 }
 
-fn finish_turn(ctx: &SessionCtx, st: &mut State, outcome: TurnOutcome, error: Option<String>) {
+pub(super) fn finish_turn(
+    ctx: &SessionCtx,
+    st: &mut State,
+    outcome: TurnOutcome,
+    error: Option<String>,
+) {
     finish_turn_at(ctx, st, outcome, error, None, None);
 }
 

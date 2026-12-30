@@ -7,7 +7,7 @@ use corra_proto::*;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::login::Login;
+use super::login::{Asks, Login};
 use super::open::{initialize_acp, is_replay_update};
 use super::turn::{NOT_THE_USER, finish_turn, start_turn};
 use super::{Acp, AcpAgent, State, on_session_update};
@@ -88,7 +88,7 @@ pub(super) async fn opened(agent: &'static dyn AcpAgent, ctx: &SessionCtx) -> Re
 pub async fn sign_in(
     agent: &'static dyn AcpAgent,
     launch: AgentLaunch,
-) -> Result<Option<(Login, String)>> {
+) -> Result<Option<(Login, Asks)>> {
     let (ctx, _seen) = detached(agent, crate::paths::home(), launch);
     let bin = agent.install(&ctx).await?;
     let Some(cmd) = agent.login(&bin, &ctx) else {

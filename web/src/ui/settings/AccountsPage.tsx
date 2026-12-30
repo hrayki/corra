@@ -16,7 +16,8 @@ import { Menu } from '../menus'
 import { Dot } from '../status'
 import { AgentAccounts } from './AgentAccounts'
 import { EnvVars } from './EnvVars'
-import { CHECKING, ExtLink, KeyRow, SignInCode, counted, hasSecret, panelText, refreshKeys, secretsKnown } from './shared'
+import { ExtLink, SignInCode } from '../SignInCode'
+import { CHECKING, KeyRow, counted, hasSecret, panelText, refreshKeys, secretsKnown } from './shared'
 
 export function AccountsPage() {
   return (

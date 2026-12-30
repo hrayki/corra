@@ -9,7 +9,7 @@ import type { Tone } from '../../lib/status'
 import { Btn, InlineConfirm, inputClass, takesFocus } from '../controls'
 import { Row } from '../kit'
 import { Dot } from '../status'
-import { SignInCode } from './shared'
+import { SignInCode } from '../SignInCode'
 
 type Login = { key: string; name: string; paste?: string }
 

@@ -10,7 +10,8 @@ import { Btn, InlineConfirm } from '../controls'
 import { Fold, Row } from '../kit'
 import { Dot } from '../status'
 import { MoreAccounts } from './MoreAccounts'
-import { CHECKING, ExtLink, KeyRow, SignInCode, code, counted, hasSecret, panelText, secretsKnown } from './shared'
+import { ExtLink, SignInCode } from '../SignInCode'
+import { CHECKING, KeyRow, code, counted, hasSecret, panelText, secretsKnown } from './shared'
 
 type Standing = { tone: Tone; text: string }
 

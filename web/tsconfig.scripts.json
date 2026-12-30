@@ -18,5 +18,5 @@
     "noUnusedParameters": true
   },
   "include": ["../scripts/dev", "src/proto"],
-  "exclude": ["../scripts/dev/stress"]
+  "exclude": ["../scripts/dev/stress", "../scripts/dev/agents"]
 }

@@ -14,7 +14,7 @@ use futures_util::future::BoxFuture;
 
 use super::Harness;
 use super::SessionCtx;
-use super::acp::login::Login;
+use super::acp::login::{Asks, Login};
 use super::acp::{ASKED, AcpAgent, Side, Task, Watch, WatchCall};
 use super::updates::{
     Download, MAX_DOWNLOAD, PART, Places, Release, fetch_checked, try_binary, unpack_one,
@@ -105,7 +105,7 @@ impl Harness for Antigravity {
     fn sign_in(
         &'static self,
         launch: AgentLaunch,
-    ) -> BoxFuture<'static, Result<Option<(Login, String)>>> {
+    ) -> BoxFuture<'static, Result<Option<(Login, Asks)>>> {
         Box::pin(super::acp::found::sign_in(self, launch))
     }
 

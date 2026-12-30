@@ -1,12 +1,9 @@
-import { Show, createEffect, createRoot, createSignal, onCleanup, untrack, type JSX } from 'solid-js'
-import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
+import { Show, createRoot, createSignal, onCleanup, untrack, type JSX } from 'solid-js'
 import Check from 'lucide-solid/icons/check'
-import Copy from '~glyph/copy-simple'
 import { createKept } from '../../lib/kept'
 import { call } from '../../lib/transport'
 import { hubConnected, state } from '../../lib/state'
 import { refreshCatalog } from '../../lib/catalog'
-import { now } from '../../lib/now'
 import { useAction } from '../../lib/action'
 import type { HarnessInfo } from '../../proto/HarnessInfo'
 import type { Reach } from '../../proto/Reach'
@@ -182,52 +179,6 @@ export function KeyRow(props: { name: string; label: string; hint?: JSX.Element;
   )
 }
 
-export function SignInCode(props: { code: string; url: string; expires: number; note?: string }) {
-  const [copied, setCopied] = createSignal(false)
-  const [error, setError] = createSignal('')
-  let timer = 0
-  onCleanup(() => window.clearTimeout(timer))
-  createEffect(() => {
-    if (props.code) setCopied(false)
-  })
-  const copy = async () => {
-    window.clearTimeout(timer)
-    try {
-      await navigator.clipboard.writeText(props.code)
-      setError('')
-      setCopied(true)
-      timer = window.setTimeout(() => setCopied(false), 2000)
-    } catch {
-      setError("Couldn't copy the code. Type it there instead.")
-    }
-  }
-  const left = () => {
-    const ms = props.expires - now()
-    return ms <= 0 ? 'Code expired. Cancel and start again.' : `Code expires in ${Math.ceil(ms / 60000)} min`
-  }
-  return (
-    <div class="px-4 py-3 text-[12.5px] text-mute sm:pl-[var(--indent,1rem)]">
-      <div>
-        Enter this code at <ExtLink href={props.url} label={props.url.replace(/^https?:\/\//, '')} />
-        {props.note ? ` ${props.note}` : '.'}
-      </div>
-      <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span class="font-mono text-[19px] font-semibold tracking-[0.14em] text-ink select-all">{props.code}</span>
-        <Btn small kind="ghost" class="max-md:h-10" onClick={() => void copy()}>
-          <Show when={copied()} fallback={<Copy size={13} />}>
-            <Check size={13} class="text-ok" />
-          </Show>
-          {copied() ? 'Copied' : 'Copy'}
-        </Btn>
-        <span class="tabular-nums">{left()}</span>
-      </div>
-      <Show when={error()}>
-        <p class="mt-1 text-bad">{error()}</p>
-      </Show>
-    </div>
-  )
-}
-
 export const code = 'font-mono text-[12px] whitespace-nowrap'
 
 export const panelText = 'px-4 py-3 text-[12.5px] text-mute sm:pl-[var(--indent,1rem)]'
@@ -239,20 +190,6 @@ export function LinkBtn(props: { href: string; children: JSX.Element }) {
       class="inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[12.5px] font-medium whitespace-nowrap transition-colors duration-100 hover:border-faint max-md:h-10"
     >
       {props.children}
-    </a>
-  )
-}
-
-export function ExtLink(props: { href: string; label: string }) {
-  return (
-    <a
-      href={props.href}
-      target="_blank"
-      rel="noreferrer"
-      class="inline-flex items-center gap-0.5 text-ink underline decoration-line underline-offset-2 hover:decoration-ink"
-    >
-      {props.label}
-      <ArrowUpRight size={12} />
     </a>
   )
 }

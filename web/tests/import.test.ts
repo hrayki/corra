@@ -82,6 +82,31 @@ test('an agent signed out on the computer is offered a sign-in', () =>
     assert.deepEqual(finished.at(-1), { op: 'agent_finish_sign_in', machine: 'aa01', attempt: 'sign-in-1', code: 'good-code' })
   }))
 
+test('an agent that signs in with a code of its own shows it and finishes by itself', () =>
+  withPage(async (page) => {
+    await page.evaluate(() =>
+      window.outside({
+        count: 0,
+        asks: false,
+        looking: false,
+        missed: [{ agent: 'codex', error: 'Codex needs a sign-in', sign_in: true }],
+      }),
+    )
+    await page.getByRole('button', { name: 'Sign in' }).click()
+    await page.getByText('ABCD-1234').waitFor()
+    assert.equal(await page.getByRole('link', { name: 'example.test/device' }).getAttribute('href'), 'https://example.test/device')
+    assert.equal(await page.getByRole('textbox').count(), 0)
+    assert.deepEqual(await sent(page, 'agent_finish_sign_in'), {
+      op: 'agent_finish_sign_in',
+      machine: 'aa01',
+      attempt: 'sign-in-2',
+      code: '',
+    })
+    await page.evaluate(() => window.signedIn())
+    await page.getByText('ABCD-1234').waitFor({ state: 'detached' })
+    assert.ok(await unsent(page, 'agent_cancel_sign_in'))
+  }))
+
 test('a sign-in called off, or left behind when its row goes, ends on the computer too', () =>
   withPage(async (page) => {
     const signIn = page.getByRole('button', { name: 'Sign in' })
