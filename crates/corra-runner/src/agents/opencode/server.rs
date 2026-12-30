@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use futures_util::StreamExt;
 use serde_json::Value;
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{MutexGuard, Notify, mpsc, watch};
 
 use crate::agents::child::JsonlChild;
 
@@ -17,6 +17,7 @@ const ANSWERS_IN: Duration = Duration::from_secs(60);
 const CLOSES_IN: Duration = Duration::from_secs(3);
 const RECONNECTS_AFTER: Duration = Duration::from_millis(200);
 const MOST_RECONNECTS: u32 = 50;
+const MOST_STARTS: u32 = 3;
 pub(super) const PASSWORD: &str = "OPENCODE_PASSWORD";
 
 const HEARD: &[&str] = &[
@@ -67,6 +68,7 @@ const HEARD: &[&str] = &[
 
 static SERVERS: LazyLock<Mutex<HashMap<String, Vec<Arc<Server>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static FIRST_START: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 pub(super) enum Heard {
@@ -135,7 +137,7 @@ pub(super) fn attach(
     key: String,
     folder: &Path,
     password: String,
-    spawn: impl FnOnce(&str) -> Result<JsonlChild>,
+    spawn: impl FnMut(&str) -> Result<JsonlChild> + Send + 'static,
 ) -> Result<Link> {
     let folder = canonical(folder);
     let mut all = SERVERS.lock().unwrap();
@@ -145,7 +147,6 @@ pub(super) fn attach(
             return Ok(attach_to(server, &mut route, folder));
         }
     }
-    let io = spawn(&password)?;
     let server = Arc::new(Server {
         id: NEXT.fetch_add(1, Ordering::Relaxed),
         key: key.clone(),
@@ -158,7 +159,7 @@ pub(super) fn attach(
     let link = attach_to(&server, &mut server.route.lock().unwrap(), folder);
     all.entry(key).or_default().push(server.clone());
     drop(all);
-    tokio::spawn(keep(server, io));
+    tokio::spawn(keep(server, spawn));
     Ok(link)
 }
 
@@ -189,34 +190,59 @@ fn forget(server: &Server) {
     }
 }
 
-async fn keep(server: Arc<Server>, mut io: JsonlChild) {
-    let failed = tokio::select! {
-        () = server.stop.notified() => None,
-        served = serve(&server, &mut io) => served.err().map(|e| format!("{e:#}")),
+async fn keep(server: Arc<Server>, mut spawn: impl FnMut(&str) -> Result<JsonlChild>) {
+    let mut tries = 0;
+    let (code, tail, failed) = loop {
+        tries += 1;
+        let first = FIRST_START.lock().await;
+        let first = (!database_made()).then_some(first);
+        let mut io = match spawn(&server.password) {
+            Ok(io) => io,
+            Err(e) => break (None, String::new(), format!("{e:#}")),
+        };
+        let mut stopped = false;
+        let failed = tokio::select! {
+            () = server.stop.notified() => {
+                stopped = true;
+                None
+            }
+            served = serve(&server, &mut io, first) => served.err(),
+        };
+        io.close(CLOSES_IN).await;
+        let code = io.wait().await.ok().and_then(|s| s.code());
+        let tail = io.stderr_tail().await;
+        let began = !matches!(*server.start.borrow(), Start::Starting);
+        if stopped || began || tries == MOST_STARTS {
+            let failed = failed.map_or_else(|| "it stopped".into(), |e| format!("{e:#}"));
+            break (code, tail, failed);
+        }
+        tracing::warn!("OpenCode's server didn't start, trying again: {tail}");
     };
     forget(&server);
-    io.close(CLOSES_IN).await;
-    let code = io.wait().await.ok().and_then(|s| s.code());
-    let tail = io.stderr_tail().await;
-    {
-        let mut route = server.route.lock().unwrap();
-        *route = Route {
-            dead: true,
-            code,
-            tail,
-            ..Route::default()
-        };
-    }
+    *server.route.lock().unwrap() = Route {
+        dead: true,
+        code,
+        tail,
+        ..Route::default()
+    };
     server.start.send_if_modified(|s| {
         let waiting = matches!(s, Start::Starting);
         if waiting {
-            *s = Start::Failed(failed.unwrap_or_else(|| "it stopped".into()));
+            *s = Start::Failed(failed);
         }
         waiting
     });
 }
 
-async fn serve(server: &Arc<Server>, io: &mut JsonlChild) -> Result<()> {
+fn database_made() -> bool {
+    super::database::folder().is_none_or(|f| f.join("opencode.db").exists())
+}
+
+async fn serve(
+    server: &Arc<Server>,
+    io: &mut JsonlChild,
+    first: Option<MutexGuard<'_, ()>>,
+) -> Result<()> {
     let said = tokio::time::timeout(STARTS_IN, io.next_json())
         .await
         .map_err(|_| anyhow!("OpenCode's server took too long to start"))??;
@@ -224,6 +250,7 @@ async fn serve(server: &Arc<Server>, io: &mut JsonlChild) -> Result<()> {
         bail!("OpenCode's server didn't start");
     };
     let mut events = server.listen(url).await?;
+    drop(first);
     server.start.send_replace(Start::Ready(url.to_string()));
     loop {
         tokio::select! {

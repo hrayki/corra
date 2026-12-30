@@ -336,6 +336,10 @@ const CHILD_UPDATE: &str = "opencode/session/child_update";
 
 const CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
 
+const NO_WATCHERS: &str = "OPENCODE_DISABLE_FILEWATCHER";
+
+const SPARE_WATCHERS: usize = 16;
+
 pub fn installed() -> Option<PathBuf> {
     Opencode.installed()
 }
@@ -364,21 +368,42 @@ fn serve(ctx: &SessionCtx, bin: &Path) -> Result<server::Link> {
     let key = super::acp::process_key(AgentKind::Opencode, ctx);
     let part = || uuid::Uuid::now_v7().simple().to_string();
     let password = part() + &part();
-    server::attach(key, &ctx.cwd, password, |password| {
-        let mut cmd = Command::new(bin);
-        cmd.args(["serve", "--stdio", "--port", "0"])
-            .current_dir(&ctx.cwd)
-            .env_remove("CORRA_TOKEN")
-            .env_remove("CORRA_TOKEN_FILE")
-            .env("OPENCODE_DISABLE_AUTOUPDATE", "1");
-        for (k, v) in &ctx.spec.agent_env {
-            cmd.env(k, v);
-        }
-        super::session_env_with_thread(&mut cmd, ctx, None);
-        context(&mut cmd, ctx, false);
+    let mut cmd = Command::new(bin);
+    cmd.args(["serve", "--stdio", "--port", "0"])
+        .current_dir(&ctx.cwd)
+        .env_remove("CORRA_TOKEN")
+        .env_remove("CORRA_TOKEN_FILE")
+        .env("OPENCODE_DISABLE_AUTOUPDATE", "1");
+    for (k, v) in &ctx.spec.agent_env {
+        cmd.env(k, v);
+    }
+    super::session_env_with_thread(&mut cmd, ctx, None);
+    context(&mut cmd, ctx, false);
+    server::attach(key, &ctx.cwd, password, move |password| {
         cmd.env(server::PASSWORD, password);
-        super::child::JsonlChild::spawn(cmd, "opencode serve", "opencode", None)
+        if !watchers_left() {
+            tracing::warn!(
+                "this machine is almost out of file watchers, so OpenCode starts without them"
+            );
+            cmd.env(NO_WATCHERS, "1");
+        }
+        super::child::JsonlChild::spawn_again(&mut cmd, "opencode serve", "opencode", None)
     })
+}
+
+#[cfg(target_os = "linux")]
+fn watchers_left() -> bool {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let spare = std::iter::repeat_with(|| unsafe { libc::inotify_init1(libc::IN_CLOEXEC) })
+        .take(SPARE_WATCHERS)
+        .take_while(|fd| *fd >= 0)
+        .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+    spare.collect::<Vec<_>>().len() == SPARE_WATCHERS
+}
+
+#[cfg(not(target_os = "linux"))]
+fn watchers_left() -> bool {
+    true
 }
 
 async fn install(say: super::Say) -> Result<PathBuf> {

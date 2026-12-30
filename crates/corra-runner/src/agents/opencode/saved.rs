@@ -18,6 +18,7 @@ use tokio::process::{ChildStderr, Command};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
+use super::NO_WATCHERS;
 use super::database::{self, Seen};
 use crate::agents::updates::stamp;
 
@@ -352,6 +353,7 @@ async fn run<S: AsRef<std::ffi::OsStr>>(
         .env_remove("CORRA_TOKEN")
         .env_remove("CORRA_TOKEN_FILE")
         .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+        .env(NO_WATCHERS, "1")
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(Stdio::piped())

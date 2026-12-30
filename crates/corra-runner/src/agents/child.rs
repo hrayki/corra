@@ -33,6 +33,15 @@ impl JsonlChild {
         log_target: &'static str,
         rec: Option<Recorder>,
     ) -> Result<Self> {
+        Self::spawn_again(&mut cmd, label, log_target, rec)
+    }
+
+    pub fn spawn_again(
+        cmd: &mut Command,
+        label: &str,
+        log_target: &'static str,
+        rec: Option<Recorder>,
+    ) -> Result<Self> {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

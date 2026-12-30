@@ -146,9 +146,15 @@ async fn open(mode: &str, model: &str) -> Lab {
         note: None,
     });
     let key = uuid::Uuid::now_v7().to_string();
-    let link = server::attach(key, folder.path(), "pw".into(), |_| {
+    let mut died = false;
+    let link = server::attach(key, folder.path(), "pw".into(), move |_| {
+        let url = url.clone();
         let (mut says, reader) = tokio::io::duplex(1024);
+        let dies = !std::mem::replace(&mut died, true);
         tokio::spawn(async move {
+            if dies {
+                return;
+            }
             let line = format!("{}\n", json!({ "url": url }));
             says.write_all(line.as_bytes()).await.unwrap();
             std::future::pending::<()>().await;

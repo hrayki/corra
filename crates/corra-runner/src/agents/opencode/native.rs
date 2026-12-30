@@ -220,7 +220,7 @@ fn start_failed(
     let Some(msg) = initial else {
         return Err(e);
     };
-    let text = format!("{e:#}");
+    let text = with_output(format!("{e:#}"), &st.link.ended().1);
     st.turns.session_lost = e.is::<SessionLost>();
     st.turns.start(&ctx.out, msg.id, msg.input, &st.settings);
     let failed = TurnOutcome::Failed;

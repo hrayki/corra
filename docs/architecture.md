@@ -112,7 +112,10 @@ before OpenCode 2) and gives each of that project's OpenCode threads its own ses
 servers, model, effort and mode. The server listens on loopback with a password made for that one process, and stops
 when the runner does. The driver sends requests to its [API](https://opencode.ai/docs/build/api) and hears one stream of
 events, which `opencode/server.rs` splits by thread, subagents included. When the stream breaks, each thread reads what
-it missed back from its session's messages, so a turn never hangs on a lost event. Codex
+it missed back from its session's messages, so a turn never hangs on a lost event. OpenCode watches its config, skills
+and instructions, and hangs at its start when the user's inotify instances (`fs.inotify.max_user_instances`, often 128)
+are used up, so when few are left the runner starts it with `OPENCODE_DISABLE_FILEWATCHER`: it then hears of such changes
+only at its next start. Codex
 and Antigravity keep one process per thread. OpenCode has one set of MCP servers per folder, so a second session there
 would answer the first one's Corra tools as the wrong thread: a thread whose folder another one works in gets a process
 of its own. A process exits when its last thread is done with it, and if it dies, each of its threads fails as it would alone and starts a fresh one at its next turn. A git helper on that process's

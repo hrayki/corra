@@ -104,7 +104,9 @@ fn request(
             (name, json!({ "title": resources.join("\n") }))
         }
     };
-    tools::add_changes(&st.folder, &mut input, &p["metadata"]);
+    if tool != "Write" {
+        tools::add_changes(&st.folder, &mut input, &p["metadata"]);
+    }
     let outside = action == "external_directory";
     let reason = outside.then(|| {
         let at: Vec<&str> = resources.iter().map(|r| r.trim_end_matches("/*")).collect();
