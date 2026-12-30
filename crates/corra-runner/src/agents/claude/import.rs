@@ -240,14 +240,15 @@ fn utc_ms(t: &str) -> Option<i64> {
     Some(((days * 24 + h) * 60 + mi) * 60_000 + sec * 1000 + ms)
 }
 
+fn lines(path: &Path) -> std::io::Result<impl Iterator<Item = std::io::Result<Value>>> {
+    let lines = BufReader::new(std::fs::File::open(path)?).split(b'\n');
+    Ok(lines.filter_map(|line| line.map(|l| serde_json::from_slice(&l).ok()).transpose()))
+}
+
 fn history(s: &ClaudeSession) -> Result<Vec<(i64, Event)>> {
-    let text = std::fs::read_to_string(&s.path)?;
-    let lines: Vec<Value> = text
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect();
     let mut results: HashMap<String, (String, bool)> = HashMap::new();
-    for v in &lines {
+    for v in lines(&s.path)? {
+        let v = v?;
         if v["type"] != "user" {
             continue;
         }
@@ -293,7 +294,8 @@ fn history(s: &ClaudeSession) -> Result<Vec<(i64, Event)>> {
             ));
         }
     };
-    for v in &lines {
+    for v in lines(&s.path)? {
+        let v = &v?;
         if v["isSidechain"] == true {
             continue;
         }

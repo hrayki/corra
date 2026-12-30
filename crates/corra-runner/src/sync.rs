@@ -70,6 +70,7 @@ pub(crate) fn unsent<T>(e: reqwest::Error) -> Tried<T, anyhow::Error> {
 #[derive(Clone)]
 enum Source {
     File(PathBuf, u64),
+    Copy(Arc<std::fs::File>),
     Bytes(Arc<Vec<u8>>),
 }
 
@@ -83,6 +84,10 @@ impl Source {
                     tokio::task::spawn_blocking(move || read_chunk(&path, idx)).await??;
                 bytes.truncate(left);
                 Ok(bytes)
+            }
+            Source::Copy(file) => {
+                let file = file.clone();
+                Ok(tokio::task::spawn_blocking(move || chunk_at(&file, idx)).await??)
             }
             Source::Bytes(data) => {
                 let start = (idx as u64 * CHUNK) as usize;
@@ -121,13 +126,16 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn hash_file(path: &Path, keep: &[String]) -> std::io::Result<Hashed> {
-    let mut f = std::fs::File::open(path)?;
+    hash_open(&mut std::fs::File::open(path)?, keep)
+}
+
+fn hash_open(f: &mut std::fs::File, keep: &[String]) -> std::io::Result<Hashed> {
     let mut size = keep.len() as u64 * CHUNK;
     f.seek(SeekFrom::Start(size))?;
     let mut chunks = keep.to_vec();
     let mut buf = vec![0u8; CHUNK as usize];
     loop {
-        let n = read_full(&mut f, &mut buf)?;
+        let n = read_full(f, &mut buf)?;
         if n == 0 {
             break;
         }
@@ -164,6 +172,15 @@ fn read_chunk(path: &Path, idx: usize) -> std::io::Result<Vec<u8>> {
     let mut buf = vec![0u8; CHUNK as usize];
     let n = read_full(&mut f, &mut buf)?;
     buf.truncate(n);
+    Ok(buf)
+}
+
+fn chunk_at(file: &std::fs::File, idx: usize) -> std::io::Result<Vec<u8>> {
+    use std::os::unix::fs::FileExt;
+    let at = idx as u64 * CHUNK;
+    let left = file.metadata()?.len().saturating_sub(at).min(CHUNK);
+    let mut buf = vec![0u8; left as usize];
+    file.read_exact_at(&mut buf, at)?;
     Ok(buf)
 }
 
@@ -931,11 +948,31 @@ async fn snapshot(file: PathBuf, keep: Vec<String>) -> Result<(Source, Hashed)> 
             let hashed = hash_file(&file, if grown { &keep } else { &[] })?;
             return Ok((Source::File(file, hashed.size), hashed));
         }
+        if std::fs::metadata(&file)?.len() > CHUNK {
+            match copied(&file) {
+                Ok((copy, hashed)) => return Ok((Source::Copy(Arc::new(copy)), hashed)),
+                Err(e) => tracing::warn!("couldn't copy {} to send it: {e}", file.display()),
+            }
+        }
         let data = std::fs::read(&file)?;
         let hashed = hash_bytes(&data);
         Ok((Source::Bytes(Arc::new(data)), hashed))
     })
     .await?
+}
+
+fn copied(file: &Path) -> std::io::Result<(std::fs::File, Hashed)> {
+    let mut from = std::fs::File::open(file)?;
+    let nameless = Partial::beside(file);
+    let mut copy = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&nameless.0)?;
+    drop(nameless);
+    std::io::copy(&mut from, &mut copy)?;
+    let hashed = hash_open(&mut copy, &[])?;
+    Ok((copy, hashed))
 }
 
 fn gone(e: &anyhow::Error) -> bool {
@@ -1097,6 +1134,25 @@ pub(crate) mod tests {
             )
             .await;
         assert!(matches!(sent, Tried::Done(())));
+    }
+
+    #[tokio::test]
+    async fn a_database_that_changes_while_it_is_sent_sends_what_was_hashed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("conv.db");
+        let before = noise(2 * CHUNK as usize + 1000, 5);
+        std::fs::write(&file, &before).unwrap();
+        let (source, hashed) = snapshot(file.clone(), vec![]).await.unwrap();
+        assert!(matches!(source, Source::Copy(_)), "it was held in memory");
+        std::fs::write(&file, noise(500, 6)).unwrap();
+        let mut sent = vec![];
+        for (i, sha) in hashed.chunks.iter().enumerate() {
+            let chunk = source.chunk(i).await.unwrap();
+            assert_eq!(&sha256_hex(&chunk), sha);
+            sent.extend(chunk);
+        }
+        assert!(sent == before);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     fn noise(n: usize, seed: u32) -> Vec<u8> {

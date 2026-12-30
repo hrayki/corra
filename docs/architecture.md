@@ -870,7 +870,8 @@ the event keeps only a reference (name, media type, size, dimensions and each co
 matches its name, and retries anything else; an image that never reached the hub shows as a notice in its place. A
 project's icon is a PNG of at most 2 MB, kept as one blob the project names by its sha256. A thread's session files, each agent's own transcript and state that let the thread resume on any machine, are a manifest
 in the database (path, size and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. The runner sends
-only the chunks the hub lacks, and a restore fetches only the chunks the machine lacks, each once, and writes them in
+only the chunks the hub lacks. A file over 64 KiB that isn't an append-only log is sent from a copy beside it on disk,
+since a database changes meanwhile. A restore fetches only the chunks the machine lacks, each once, and writes them in
 order as they arrive, so it holds a few chunks at a time, never a whole file; with a bucket, both go straight to it
 through links the hub signs for 15 minutes, asked for a thousand at a time and again for one that ran out. A restore
 copies many files at once, as many as the transfer gate below allows. A file takes its name only once it's complete, and
