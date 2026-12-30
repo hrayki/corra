@@ -85,6 +85,8 @@ const keep = (sent: Sent, e: unknown) => {
   if (e instanceof Withdrawn) focusComposer()
 }
 
+const newestThread = () => Object.values(state.threads).sort((a, b) => b.updated_at - a.updated_at)[0]
+
 const [chosen, setAgentRaw] = createSignal<AgentKind>()
 const [picked, setPicked] = createSignal<AgentSettings>({})
 const [fresh, setFresh] = createSignal(false)
@@ -117,7 +119,7 @@ export function NewThread(props: { project?: string }) {
   const [selectedId, setSelectedId] = createSignal<string>()
   const [pinned, setPinned] = createSignal(false)
   const recentProject = () => {
-    const t = Object.values(state.threads).sort((a, b) => b.updated_at - a.updated_at)[0]
+    const t = newestThread()
     return t ? state.projects[t.project] : undefined
   }
   const wantedProject = (list: Project[]) => {
@@ -190,12 +192,12 @@ export function NewThread(props: { project?: string }) {
     ]
   })
 
-  const lastAgent = prefs.lastAgent.get()
+  const lastHere = prefs.lastAgent.get()
   const hubLogins = () => {
     const m = machine()
     return m && paired(m.provider) && !m.use_hub_logins ? [] : state.logins
   }
-  const agent = (): AgentKind => defaultAgent(chosen(), lastAgent, state.harnesses, machine(), hubLogins())
+  const agent = (): AgentKind => defaultAgent(chosen(), lastHere ?? newestThread()?.agent, state.harnesses, machine(), hubLogins())
   const agents = createMemo(() => offers(state.harnesses, machine()))
   createEffect(
     on(

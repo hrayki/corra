@@ -98,7 +98,8 @@ projects' setup scripts and install the shared skills there. Either way it clone
 there and installs the tools their own mise files name. `corra-runner pair --service` runs the runner as a user service
 with a local socket, so Corra Desktop can talk to it directly when offline; started by hand, pass `--local-socket PATH`,
 or `--local` for `~/.corra/local.sock`. `CORRA_PARK_MINUTES` sets how long an idle agent process with nothing running in
-the background is kept (default 30), and `CORRA_CLAUDE_BIN` where to find Claude Code. Settings › Machines removes a
+the background is kept (default 30), and `CORRA_AGY_BIN`, `CORRA_CLAUDE_BIN`,
+`CORRA_CODEX_BIN` and `CORRA_OPENCODE_BIN` where to find an agent. Settings › Machines removes a
 paired machine and revokes its token.
 
 ## A server split into machines

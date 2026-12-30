@@ -117,8 +117,8 @@ pub enum AgentKind {
 
 impl AgentKind {
     pub const ALL: [AgentKind; 4] = [
-        AgentKind::Claude,
         AgentKind::Antigravity,
+        AgentKind::Claude,
         AgentKind::Codex,
         AgentKind::Opencode,
     ];
@@ -497,7 +497,6 @@ impl HarnessInfo {
                 protocol: HarnessProtocol::CodexAppServer,
                 sessions_change_account: true,
                 versions_bring_models: true,
-                titles_itself: true,
                 title_model: Some("gpt-6-luna".into()),
                 images: images::codex(),
                 supports_effort: true,

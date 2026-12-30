@@ -880,8 +880,8 @@ async fn stored_modes_move_onto_ones_their_harness_offers() {
     assert_eq!(
         picked(hub.picks().await),
         [
-            (AgentKind::Claude, None),
             (AgentKind::Antigravity, Some("acceptEdits".into())),
+            (AgentKind::Claude, None),
             (AgentKind::Codex, Some("read-only".into())),
             (AgentKind::Opencode, Some("docs".into())),
         ]

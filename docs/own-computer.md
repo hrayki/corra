@@ -79,8 +79,8 @@ In use, you'll also notice:
 - **Corra runs its own copies of the agents.** It keeps them up to date by itself. If you had an agent before, Corra uses
   yours until its own copy has arrived, within the hour. It never changes yours, and both share the same sign-in,
   settings and sessions.
-- **You sign in to Claude Code from Corra** if it isn't signed in here: the thread shows a link and takes the code. That's
-  Claude Code's own sign-in, and its login stays on this computer.
+- **You sign in to Claude Code or Antigravity from Corra** if it isn't signed in here: the thread shows a link and takes
+  the code. That's the agent's own sign-in, and its login stays on this computer.
 
 Your agents' own settings files stay as they are. The hub's shared rules and agent settings, and a project's rules and
 env vars, still reach every thread Corra runs here.
