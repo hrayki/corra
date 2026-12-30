@@ -12,8 +12,6 @@ use crate::agents::Harness;
 use crate::agents::SessionCtx;
 
 pub trait AcpAgent: Harness {
-    fn program(&self) -> &'static str;
-
     fn shares_process(&self) -> bool {
         false
     }

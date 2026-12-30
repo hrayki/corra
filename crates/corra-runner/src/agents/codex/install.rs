@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
-use corra_proto::NoticeLevel;
 
+use super::super::Harness;
 use super::super::updates::{
     MAX_DOWNLOAD, PART, Places, RUN_WAIT, Release, discard, expose, fetch_checked,
     installed_version, npm_download, npm_latest, point, prune_dirs, unpack_tree,
@@ -11,14 +11,7 @@ use super::super::updates::{
 pub const PACKAGE: &str = "@openai/codex";
 
 pub fn installed() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("CORRA_CODEX_BIN") {
-        return Some(PathBuf::from(p));
-    }
-    let own = Places::here(false).codex_bin();
-    if own.is_file() {
-        return Some(own);
-    }
-    super::super::on_path("codex")
+    super::Codex.installed()
 }
 
 fn platform() -> Result<(&'static str, &'static str)> {
@@ -36,27 +29,17 @@ pub async fn latest(client: &reqwest::Client, places: &Places) -> Result<Release
     Ok(Release { version, download })
 }
 
-pub async fn install(out: &super::super::session::Out) -> Result<PathBuf> {
+pub async fn install(say: super::super::Say) -> Result<PathBuf> {
     if let Some(p) = installed() {
         return Ok(p);
     }
     let places = Places::here(false);
     let client = super::super::updates::client();
     let release = latest(&client, &places).await?;
-    out.notice(
-        NoticeLevel::Info,
-        format!("Installing Codex {} on this machine.", release.version),
-    );
-    install_missing(&client, &places, &release).await
-}
-
-pub async fn ensure() -> Result<PathBuf> {
-    if let Some(p) = installed() {
-        return Ok(p);
-    }
-    let places = Places::here(false);
-    let client = super::super::updates::client();
-    let release = latest(&client, &places).await?;
+    say(format!(
+        "Installing Codex {} on this machine.",
+        release.version
+    ));
     install_missing(&client, &places, &release).await
 }
 

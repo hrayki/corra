@@ -515,6 +515,9 @@ impl Runner {
         if let Event::Session { version, .. } = &mut event {
             if s.version.is_none() {
                 s.version = self.agents.one(s.agent).and_then(|a| a.version);
+                if s.version.is_none() {
+                    self.agents.look_for(s.agent, OutTx(self.bg_tx.clone()));
+                }
             }
             version.clone_from(&s.version);
         }

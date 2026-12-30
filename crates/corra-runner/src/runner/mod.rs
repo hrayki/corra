@@ -40,6 +40,7 @@ pub struct Options {
     pub local_socket: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
     pub first_retry: Duration,
+    pub managed: bool,
 }
 
 #[derive(Clone)]
@@ -249,6 +250,9 @@ fn keep_images_and_uploads_private() {
 pub async fn run(cli: Options) -> Result<()> {
     install_tls_provider();
     keep_images_and_uploads_private();
+    if cli.managed {
+        crate::agents::came_with::note();
+    }
     let has_hub = !cli.hub.trim().is_empty();
     let _sweeping = SweepsAccess(tokio::spawn(crate::access::keep_swept()));
     let (agent_tx, agent_rx) = mpsc::unbounded_channel();

@@ -388,7 +388,15 @@ impl Runner {
         self.git_token = git_token;
         *self.git_cred.write().unwrap() = self.git_token();
         self.agents.welcomed(managed);
-        tokio::task::spawn_blocking(move || crate::cleanup::once(managed));
+        if managed && agents::came_with::note() && self.agents.keeps() {
+            self.update_agents(Ask::Hourly);
+        }
+        tokio::task::spawn_blocking(move || {
+            crate::cleanup::once(managed);
+            if managed {
+                crate::git::name_the_agent();
+            }
+        });
         self.log.set_machine_id(machine);
         self.upgrade.offered(build);
         for (t, s) in acks {

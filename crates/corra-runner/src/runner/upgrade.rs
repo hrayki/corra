@@ -172,6 +172,24 @@ impl AgentWatch {
         *self.known.lock().unwrap() = Some(agents);
     }
 
+    pub(super) fn look_for(&self, kind: AgentKind, out: OutTx) {
+        let known = self.known.clone();
+        tokio::task::spawn_blocking(move || {
+            let version = agents::harness(kind)
+                .installed()
+                .and_then(|b| agents::updates::installed_version(&b, agents::updates::RUN_WAIT));
+            if version.is_none() {
+                return;
+            }
+            let mut known = known.lock().unwrap();
+            let now = known.get_or_insert_default();
+            agents::updates::set(now, kind, version, None);
+            out.send(RunnerMsg::Agents {
+                agents: now.clone(),
+            });
+        });
+    }
+
     pub(super) fn welcomed(&mut self, managed: bool) {
         self.managed = managed;
         if self.keep {

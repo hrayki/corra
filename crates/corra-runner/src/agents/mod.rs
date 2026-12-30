@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod antigravity;
+pub mod came_with;
 mod child;
 pub mod claude;
 pub mod codex;
@@ -238,16 +239,27 @@ pub async fn bring(
     })
 }
 
+pub type Say = Box<dyn FnOnce(String) + Send>;
+
 pub trait Harness: Sync {
     fn kind(&self) -> AgentKind;
 
-    fn installed(&self) -> Option<PathBuf>;
+    fn program(&self) -> &'static str;
 
-    fn ensure_installed(
-        &'static self,
-        out: session::Out,
-        managed: bool,
-    ) -> BoxFuture<'static, Result<()>>;
+    fn own(&self, places: &Places) -> PathBuf;
+
+    fn installed(&self) -> Option<PathBuf> {
+        if let Some(pinned) = std::env::var_os(self.pin()) {
+            return Some(PathBuf::from(pinned));
+        }
+        let own = self.own(&Places::here(false));
+        if own.is_file() {
+            return Some(own);
+        }
+        came_with::on_path(self.program())
+    }
+
+    fn ensure_installed(&'static self, say: Say) -> BoxFuture<'static, Result<()>>;
 
     fn session_base(&self, cwd: &Path) -> PathBuf;
 
@@ -324,10 +336,8 @@ pub trait Harness: Sync {
         std::env::var_os(self.pin()).is_some()
     }
 
-    fn ours(&self, places: &Places, bin: &Path) -> bool;
-
-    fn on_every_machine(&self) -> bool {
-        false
+    fn ours(&self, places: &Places, bin: &Path) -> bool {
+        bin == self.own(places)
     }
 
     fn owns(&self, places: &Places, found: &Found) -> bool {
@@ -336,7 +346,7 @@ pub trait Harness: Sync {
         }
         match found.bin(self.kind()) {
             Some(bin) => !places.managed || self.ours(places, bin),
-            None => places.managed && self.on_every_machine(),
+            None => false,
         }
     }
 
@@ -402,8 +412,8 @@ pub async fn choices(
 }
 
 const HARNESSES: [&dyn Harness; 4] = [
-    &claude::Claude,
     &antigravity::Antigravity,
+    &claude::Claude,
     &codex::Codex,
     &opencode::Opencode,
 ];
@@ -906,7 +916,7 @@ async fn program(ctx: &SessionCtx, ready: Option<Ready>) -> Result<()> {
             ctx.out.notice(NoticeLevel::Warning, text);
         }
     }
-    tokio::spawn(harness(ctx.spec.agent).ensure_installed(ctx.out.clone(), ctx.managed)).await?
+    tokio::spawn(harness(ctx.spec.agent).ensure_installed(ctx.out.saying())).await?
 }
 
 pub use crate::paths::on_path;

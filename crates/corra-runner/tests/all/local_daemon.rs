@@ -35,6 +35,7 @@ async fn spawn_unpaired(
         local_socket: Some(sock_path.to_path_buf()),
         data_dir: Some(data_dir.to_path_buf()),
         first_retry: crate::RETRY,
+        managed: false,
     }));
     socket_made(sock_path).await;
     handle
@@ -228,6 +229,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
         local_socket: Some(sock_path.clone()),
         data_dir: Some(data_dir.clone()),
         first_retry: crate::RETRY,
+        managed: false,
     }));
 
     socket_made(&sock_path).await;
@@ -420,6 +422,7 @@ async fn an_older_desktops_inline_image_is_kept_as_an_upload() {
         local_socket: Some(sock_path.clone()),
         data_dir: Some(dir.path().join("data")),
         first_retry: crate::RETRY,
+        managed: false,
     }));
     socket_made(&sock_path).await;
     let stream = UnixStream::connect(&sock_path).await.unwrap();

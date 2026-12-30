@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use corra_proto::runner::AgentLaunch;
-use corra_proto::{AgentKind, NoticeLevel, Subagent};
+use corra_proto::{AgentKind, Subagent};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -27,16 +27,16 @@ impl Harness for Opencode {
         AgentKind::Opencode
     }
 
-    fn installed(&self) -> Option<PathBuf> {
-        installed()
+    fn program(&self) -> &'static str {
+        "opencode"
     }
 
-    fn ensure_installed(
-        &'static self,
-        out: super::session::Out,
-        _managed: bool,
-    ) -> BoxFuture<'static, Result<()>> {
-        Box::pin(async move { install(&out).await.map(drop) })
+    fn own(&self, places: &Places) -> PathBuf {
+        places.opencode_bin()
+    }
+
+    fn ensure_installed(&'static self, say: super::Say) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move { install(say).await.map(drop) })
     }
 
     fn skills_folder(&self) -> Option<PathBuf> {
@@ -115,10 +115,6 @@ impl Harness for Opencode {
         Box::pin(super::acp::titled::choices(self, launch))
     }
 
-    fn ours(&self, places: &Places, bin: &Path) -> bool {
-        bin == places.opencode_bin()
-    }
-
     fn pin(&self) -> &'static str {
         "CORRA_OPENCODE_BIN"
     }
@@ -150,10 +146,6 @@ impl Harness for Opencode {
 }
 
 impl AcpAgent for Opencode {
-    fn program(&self) -> &'static str {
-        "opencode"
-    }
-
     fn shares_process(&self) -> bool {
         true
     }
@@ -167,7 +159,7 @@ impl AcpAgent for Opencode {
     }
 
     fn install<'a>(&'a self, ctx: &'a SessionCtx) -> BoxFuture<'a, Result<PathBuf>> {
-        Box::pin(install(&ctx.out))
+        Box::pin(install(ctx.out.saying()))
     }
 
     fn reopen<'a>(&'a self, ctx: &'a SessionCtx, bin: &'a Path) -> BoxFuture<'a, ()> {
@@ -296,27 +288,20 @@ const CHILD_UPDATE: &str = "opencode/session/child_update";
 const CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
 
 pub fn installed() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("CORRA_OPENCODE_BIN") {
-        return Some(PathBuf::from(p));
-    }
-    let own = super::updates::Places::here(false).opencode_bin();
-    if own.is_file() {
-        return Some(own);
-    }
-    super::on_path("opencode")
+    Opencode.installed()
 }
 
-async fn install(out: &super::session::Out) -> Result<PathBuf> {
+async fn install(say: super::Say) -> Result<PathBuf> {
     if let Some(p) = installed() {
         return Ok(p);
     }
     let places = super::updates::Places::here(false);
     let client = super::updates::client();
     let release = latest(&client, &places).await?;
-    out.notice(
-        NoticeLevel::Info,
-        format!("Installing OpenCode {} on this machine.", release.version),
-    );
+    say(format!(
+        "Installing OpenCode {} on this machine.",
+        release.version
+    ));
     install_missing(&client, &places, &release).await
 }
 

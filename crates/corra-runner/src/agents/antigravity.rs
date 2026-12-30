@@ -29,16 +29,16 @@ impl Harness for Antigravity {
         AgentKind::Antigravity
     }
 
-    fn installed(&self) -> Option<PathBuf> {
-        installed()
+    fn program(&self) -> &'static str {
+        "agy"
     }
 
-    fn ensure_installed(
-        &'static self,
-        out: super::session::Out,
-        _managed: bool,
-    ) -> BoxFuture<'static, Result<()>> {
-        Box::pin(async move { install(&out).await.map(drop) })
+    fn own(&self, places: &Places) -> PathBuf {
+        places.agy_bin()
+    }
+
+    fn ensure_installed(&'static self, say: super::Say) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move { install(say).await.map(drop) })
     }
 
     fn skills_folder(&self) -> Option<PathBuf> {
@@ -125,10 +125,6 @@ impl Harness for Antigravity {
         Box::pin(fetch_usage())
     }
 
-    fn ours(&self, places: &Places, bin: &Path) -> bool {
-        bin == places.agy_bin()
-    }
-
     fn pin(&self) -> &'static str {
         "CORRA_AGY_BIN"
     }
@@ -156,12 +152,8 @@ impl Harness for Antigravity {
 }
 
 impl AcpAgent for Antigravity {
-    fn program(&self) -> &'static str {
-        "agy"
-    }
-
     fn install<'a>(&'a self, ctx: &'a SessionCtx) -> BoxFuture<'a, Result<PathBuf>> {
-        Box::pin(install(&ctx.out))
+        Box::pin(install(ctx.out.saying()))
     }
 
     fn args(&self, cmd: &mut Command, ctx: &SessionCtx, bypass: bool) {
@@ -256,17 +248,7 @@ impl AcpAgent for Antigravity {
 }
 
 pub fn installed() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("CORRA_AGY_BIN") {
-        return Some(PathBuf::from(p));
-    }
-    let own = super::updates::Places::here(false).agy_bin();
-    if own.exists() {
-        return Some(own);
-    }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join("agy"))
-        .find(|p| p.is_file())
+    Antigravity.installed()
 }
 
 pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
@@ -394,20 +376,17 @@ pub async fn fetch_usage() -> Result<AgentUsage> {
     })
 }
 
-async fn install(out: &super::session::Out) -> Result<PathBuf> {
+async fn install(say: super::Say) -> Result<PathBuf> {
     if let Some(p) = installed() {
         return Ok(p);
     }
     let places = super::updates::Places::here(false);
     let client = super::updates::client();
     let release = latest(&client, &places).await?;
-    out.notice(
-        NoticeLevel::Info,
-        format!(
-            "Installing Antigravity CLI {} on this machine.",
-            release.version
-        ),
-    );
+    say(format!(
+        "Installing Antigravity CLI {} on this machine.",
+        release.version
+    ));
     install_missing(&client, &places, &release).await
 }
 

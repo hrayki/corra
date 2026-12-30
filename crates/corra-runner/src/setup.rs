@@ -6,7 +6,7 @@ use corra_proto::runner::MachineSetup;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::paths::{expand, on_path};
+use crate::paths::expand;
 
 pub struct HubAuth<'a> {
     pub url: &'a str,
@@ -137,7 +137,7 @@ async fn repo_tools(
     if repos.is_empty() {
         return Ok(());
     }
-    let Some(mise) = on_path("mise") else {
+    let Some(mise) = crate::mise::ready().await? else {
         line(
             log,
             "This machine has no mise, so the repos' mise.toml tools weren't installed.",
@@ -195,6 +195,9 @@ async fn script(
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(&file, &setup.script)?;
+    if setup.script.contains("mise") {
+        crate::mise::ready().await?;
+    }
     let _alone = SCRIPTS.lock().await;
     let tools = crate::mise::ProjectTools::begin(setup.project)?;
     let ran = run(

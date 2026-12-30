@@ -1,6 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
+
+use crate::agents::updates::{
+    MAX_DOWNLOAD, PART, Places, client, fetch_checked, npm_download, npm_latest, try_binary,
+    unpack_one,
+};
 
 const MISE_CONFIGS: [&str; 7] = [
     "mise.toml",
@@ -96,6 +101,69 @@ impl ProjectTools {
         }
         Ok(())
     }
+}
+
+pub async fn ready() -> Result<Option<PathBuf>> {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    if let Some(here) = crate::paths::on_path("mise") {
+        return Ok(Some(here));
+    }
+    if !crate::agents::came_with::on_cloud_machine() {
+        return Ok(None);
+    }
+    install(&Places::here(true)).await.map(Some)
+}
+
+async fn install(places: &Places) -> Result<PathBuf> {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        a => bail!("mise has no build for {a}"),
+    };
+    let package = format!("@jdxcode/mise-linux-{arch}");
+    let client = client();
+    let version = npm_latest(&client, places, &package).await?;
+    let from = npm_download(&client, places, &package, &version).await?;
+    let to = places.home.join(".local/bin/mise");
+    let part = to.with_extension(PART);
+    let archive = to.with_extension(format!("tgz.{PART}"));
+    tokio::fs::create_dir_all(places.home.join(".local/bin")).await?;
+    fetch_checked::<sha2::Sha512>(&client, &from.url, &archive, MAX_DOWNLOAD, &from.sha512).await?;
+    unpack_one(&archive, &part, "mise", |p| {
+        p == Path::new("package/bin/mise")
+    })
+    .await?;
+    try_binary(&part).await?;
+    node_can_start().await;
+    tokio::fs::rename(&part, &to).await?;
+    Ok(to)
+}
+
+async fn node_can_start() {
+    const GET: &str = "ldconfig -p | grep -q libatomic.so.1 && exit; \
+        a='env DEBIAN_FRONTEND=noninteractive apt-get -qq -o DPkg::Lock::Timeout=120'; [ \"$(id -u)\" = 0 ] || a=\"sudo -n $a\"; \
+        $a update && $a install -y --no-install-recommends libatomic1";
+    let got = tokio::process::Command::new("sh")
+        .args(["-c", GET])
+        .env("PATH", system_path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await;
+    match got {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => tracing::warn!(
+            "couldn't install libatomic1, which Node needs: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ),
+        Err(e) => tracing::warn!("couldn't look for libatomic1: {e}"),
+    }
+}
+
+fn system_path() -> std::ffi::OsString {
+    let mut path = std::env::var_os("PATH").unwrap_or_default();
+    path.push(":/usr/sbin:/sbin");
+    path
 }
 
 pub fn configs_in(dir: &Path) -> Vec<PathBuf> {

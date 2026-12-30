@@ -39,16 +39,16 @@ impl Harness for Codex {
         AgentKind::Codex
     }
 
-    fn installed(&self) -> Option<PathBuf> {
-        install::installed()
+    fn program(&self) -> &'static str {
+        "codex"
     }
 
-    fn ensure_installed(
-        &'static self,
-        out: super::session::Out,
-        _managed: bool,
-    ) -> BoxFuture<'static, Result<()>> {
-        Box::pin(async move { install::install(&out).await.map(drop) })
+    fn own(&self, places: &Places) -> PathBuf {
+        places.codex_bin()
+    }
+
+    fn ensure_installed(&'static self, say: super::Say) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move { install::install(say).await.map(drop) })
     }
 
     fn skills_folder(&self) -> Option<PathBuf> {

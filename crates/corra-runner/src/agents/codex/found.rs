@@ -97,7 +97,7 @@ pub async fn load(wanted: Wanted) -> Result<Loaded> {
         tokens,
         ..
     } = wanted;
-    crate::agents::codex::install::ensure().await?;
+    crate::agents::codex::install::install(Box::new(drop)).await?;
     let mut rpc = client::open(&launch, tokens, &crate::paths::home()).await?;
     let loaded = load_in(&mut rpc, session, &launch.env).await;
     rpc.kill().await;

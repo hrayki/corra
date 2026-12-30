@@ -198,6 +198,11 @@ impl Out {
         self.send(AgentOut::Usage(u));
     }
 
+    pub fn saying(&self) -> super::Say {
+        let out = self.clone();
+        Box::new(move |text| out.notice(NoticeLevel::Info, text))
+    }
+
     pub fn exited(&self, error: Option<String>) {
         self.send(AgentOut::Exited { error });
     }

@@ -27,11 +27,11 @@ const RETRY_MS: i64 = 24 * 60 * 60 * 1000;
 
 const STALE_PART: Duration = Duration::from_secs(60 * 60);
 
-pub(super) const PART: &str = "corra-part";
+pub(crate) const PART: &str = "corra-part";
 
-pub(super) const MAX_DOWNLOAD: u64 = 1 << 30;
+pub(crate) const MAX_DOWNLOAD: u64 = 1 << 30;
 
-pub(super) const RUN_WAIT: Duration = Duration::from_secs(30);
+pub(crate) const RUN_WAIT: Duration = Duration::from_secs(30);
 
 pub(super) const NPM_WAIT: Duration = Duration::from_secs(30 * 60);
 
@@ -55,12 +55,17 @@ impl Places {
         }
     }
 
-    fn corra(&self) -> PathBuf {
+    pub(super) fn corra(&self) -> PathBuf {
         self.home.join(".corra")
     }
 
-    fn keeps(&self, program: &Path) -> bool {
-        program.starts_with(self.corra()) || program.starts_with(self.claude_versions())
+    pub(super) fn keeps(&self, program: &Path) -> bool {
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        real(program).starts_with(real(&self.corra()))
+    }
+
+    pub(super) fn came_with(&self) -> PathBuf {
+        self.corra().join("came-with.json")
     }
 
     fn versions(&self) -> Versions {
@@ -114,19 +119,11 @@ impl Places {
     }
 
     pub(super) fn claude_launcher(&self) -> PathBuf {
-        if self.managed {
-            self.home.join(".local/bin/claude")
-        } else {
-            self.claude_root().join("claude")
-        }
+        self.claude_root().join("claude")
     }
 
     pub(super) fn claude_root(&self) -> PathBuf {
-        if self.managed {
-            self.home.join(".local/share/claude")
-        } else {
-            self.corra().join("claude")
-        }
+        self.corra().join("claude")
     }
 
     pub(super) fn claude_versions(&self) -> PathBuf {
@@ -249,7 +246,7 @@ pub(super) struct Stamp {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Said {
+struct KeptVersion {
     stamp: Stamp,
     version: String,
 }
@@ -274,14 +271,14 @@ pub(super) fn stamp(_: &Path) -> Option<Stamp> {
 struct Versions(PathBuf);
 
 impl Versions {
-    fn load(&self) -> HashMap<PathBuf, Said> {
+    fn load(&self) -> HashMap<PathBuf, KeptVersion> {
         std::fs::read(&self.0)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
     }
 
-    fn keep(&self, program: PathBuf, said: Said) -> Result<()> {
+    fn keep(&self, program: PathBuf, said: KeptVersion) -> Result<()> {
         let mut all = self.load();
         all.retain(|p, _| p.exists());
         all.insert(program, said);
@@ -295,7 +292,7 @@ impl Versions {
 static VERSIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn installed_version(bin: &Path, wait: Duration) -> Option<String> {
-    version_kept_in(&Places::here(true), bin, wait)
+    version_kept_in(&Places::here(false), bin, wait)
 }
 
 fn version_kept_in(places: &Places, bin: &Path, wait: Duration) -> Option<String> {
@@ -311,7 +308,7 @@ fn version_kept_in(places: &Places, bin: &Path, wait: Duration) -> Option<String
     let version = asked_version(bin, wait)?;
     if let (Some(program), Some(stamp)) = (program, before) {
         let _one = VERSIONS.lock().unwrap();
-        let said = Said {
+        let said = KeptVersion {
             stamp,
             version: version.clone(),
         };
@@ -382,7 +379,7 @@ pub fn recall(mut agents: Vec<AgentAvailability>, record: &Record) -> Vec<AgentA
     agents
 }
 
-fn set(
+pub(crate) fn set(
     agents: &mut Vec<AgentAvailability>,
     kind: AgentKind,
     version: Option<String>,
@@ -516,7 +513,7 @@ impl<D: Digest> Part<D> {
     }
 }
 
-pub(super) async fn fetch_checked<D: Digest>(
+pub(crate) async fn fetch_checked<D: Digest>(
     client: &reqwest::Client,
     url: &str,
     to: &Path,
@@ -558,7 +555,7 @@ pub(super) async fn fetch_checked<D: Digest>(
     }
 }
 
-pub(super) async fn try_binary(path: &Path) -> Result<String> {
+pub(crate) async fn try_binary(path: &Path) -> Result<String> {
     use std::os::unix::fs::PermissionsExt;
     let ran = async {
         tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).await?;
@@ -630,7 +627,7 @@ pub(super) fn prune(versions: &Path, keep: &[PathBuf]) {
     }
 }
 
-pub(super) async fn unpack_one(
+pub(crate) async fn unpack_one(
     archive: &Path,
     to: &Path,
     what: &'static str,
@@ -709,7 +706,7 @@ pub(super) async fn unpack_tree(
     unpacked
 }
 
-pub(super) async fn npm_download(
+pub(crate) async fn npm_download(
     client: &reqwest::Client,
     places: &Places,
     package: &str,
@@ -746,7 +743,7 @@ pub(super) fn sha512_of_integrity(integrity: &str) -> Option<String> {
     (raw.len() == 64).then(|| hex(&raw))
 }
 
-pub(super) async fn npm_latest(
+pub(crate) async fn npm_latest(
     client: &reqwest::Client,
     places: &Places,
     package: &str,
@@ -788,9 +785,8 @@ pub(super) fn prune_dirs(root: &Path, keep: &[PathBuf]) {
 
 pub(super) fn expose(places: &Places, name: &str, target: &Path) {
     let link = places.home.join(".local/bin").join(name);
-    let roots = [places.codex_root(), places.opencode_dir()];
-    let ours = std::fs::read_link(&link).is_ok_and(|to| roots.iter().any(|r| to.starts_with(r)));
-    if !ours && (link.symlink_metadata().is_ok() || super::on_path(name).is_some()) {
+    let ours = std::fs::read_link(&link).is_ok_and(|to| to.starts_with(places.corra()));
+    if !ours && (link.symlink_metadata().is_ok() || super::came_with::on_path(name).is_some()) {
         return;
     }
     if let Err(e) = point(&link, target) {
@@ -877,8 +873,10 @@ async fn update_theirs(kind: AgentKind, bin: &Path, to: &str) -> Result<String> 
         .env_remove("CORRA_TOKEN")
         .env_remove("CORRA_TOKEN_FILE")
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let out = tokio::time::timeout(NPM_WAIT, cmd.output())
+    let out = tokio::time::timeout(NPM_WAIT, unless_it_asks(cmd.spawn()?, QUIET))
         .await
         .map_err(|_| anyhow!("its own update took over 30 minutes"))??;
     let b = bin.to_path_buf();
@@ -889,7 +887,63 @@ async fn update_theirs(kind: AgentKind, bin: &Path, to: &str) -> Result<String> 
     }
 }
 
-fn said(out: &std::process::Output) -> String {
+const QUIET: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct Said {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+async fn unless_it_asks(mut child: tokio::process::Child, quiet: Duration) -> Result<Said> {
+    use tokio::io::AsyncReadExt;
+    let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
+        bail!("its own update can't be read");
+    };
+    let mut said = Said::default();
+    let (mut from_out, mut from_err) = ([0; 4096], [0; 4096]);
+    let (mut out_open, mut err_open) = (true, true);
+    while out_open || err_open {
+        let asks = question(&said.stdout).or_else(|| question(&said.stderr));
+        tokio::select! {
+            n = out.read(&mut from_out), if out_open => {
+                let n = n?;
+                out_open = n > 0;
+                said.stdout.extend_from_slice(&from_out[..n]);
+            }
+            n = err.read(&mut from_err), if err_open => {
+                let n = n?;
+                err_open = n > 0;
+                said.stderr.extend_from_slice(&from_err[..n]);
+            }
+            () = tokio::time::sleep(quiet), if asks.is_some() => {
+                bail!(
+                    "its own update asks \"{}\", which can't be answered from here. Update it where it was installed, like the project's setup script.",
+                    asks.unwrap_or_default()
+                );
+            }
+        }
+    }
+    child.wait().await?;
+    Ok(said)
+}
+
+fn question(said: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(said);
+    let last: Vec<&str> = text
+        .lines()
+        .map(|l| l.trim_matches(|c: char| !c.is_alphanumeric() && c != '?'))
+        .filter(|l| !l.is_empty())
+        .collect();
+    let asked = last
+        .iter()
+        .rev()
+        .take(6)
+        .find(|l| l.ends_with('?') && l.contains(' '))?;
+    Some(asked.chars().take(200).collect())
+}
+
+fn said(out: &Said) -> String {
     let text = [&out.stderr, &out.stdout].map(|b| String::from_utf8_lossy(b).into_owned());
     let line = text
         .iter()
@@ -948,6 +1002,15 @@ pub async fn run(
         });
     let checked = join_all(checks).await;
     let before = Record::load(places);
+    let gone: Vec<AgentKind> = AgentKind::ALL
+        .into_iter()
+        .filter(|k| matches!(ask, Ask::Hourly | Ask::Now) && found.bin(*k).is_none())
+        .collect();
+    for a in known.lock().unwrap().iter_mut().flatten() {
+        if gone.contains(&a.kind) {
+            (a.version, a.update) = (None, None);
+        }
+    }
     let mut failed: HashMap<AgentKind, Option<FailedAt>> = HashMap::new();
     let mut due = vec![];
     let mut seen = vec![];
@@ -1486,6 +1549,21 @@ mod tests {
         assert!(!cloud.claude_launcher().exists());
     }
 
+    #[tokio::test]
+    async fn an_update_that_asks_a_question_ends_with_what_it_asked() {
+        let asks = "printf '\\033[0m\\n\\342\\224\\202\\n\\342\\227\\206  Install anyways?\\n\\342\\224\\202  Yes\\n\\342\\224\\202  No\\n'; exec sleep 600";
+        let child = tokio::process::Command::new("sh")
+            .args(["-c", asks])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let ended = unless_it_asks(child, Duration::from_millis(20)).await;
+        let error = ended.err().unwrap().to_string();
+        assert!(error.contains("\"Install anyways?\""), "{error}");
+    }
+
     fn start_running(bin: &Path, args: &[&str]) -> std::process::Child {
         let child = loop {
             match std::process::Command::new(bin)
@@ -1534,28 +1612,20 @@ mod tests {
         let agy = |p: &str| found_at(&[(AgentKind::Antigravity, Path::new(p))]);
         let owns = |kind, places: &Places, found: &Found| by(kind).owns(places, found);
         let none = found_at(&[]);
+        let own = modal.claude_launcher();
         assert!(owns(
             AgentKind::Claude,
             &modal,
-            &claude("/usr/local/bin/claude")
+            &claude(&own.to_string_lossy())
         ));
-        assert!(owns(
-            AgentKind::Claude,
-            &modal,
-            &claude("/home/me/.local/bin/claude")
-        ));
-        assert!(owns(AgentKind::Claude, &modal, &none));
+        assert!(!owns(AgentKind::Claude, &modal, &none));
         assert!(!owns(
             AgentKind::Claude,
             &modal,
             &claude("/root/.local/share/mise/shims/claude")
         ));
         let pinned = Found::new(
-            [(
-                AgentKind::Claude,
-                PathBuf::from("/home/me/.local/bin/claude"),
-            )]
-            .into(),
+            [(AgentKind::Claude, own)].into(),
             [AgentKind::Claude].into(),
         );
         assert!(!owns(AgentKind::Claude, &modal, &pinned));
@@ -1971,11 +2041,7 @@ mod tests {
                 .cloned()
                 .unwrap()
         };
-        assert_eq!(by(AgentKind::Claude).version.as_deref(), Some("2.1.2"));
-        assert_eq!(
-            installed_version(&modal.claude_launcher(), RUN_WAIT).as_deref(),
-            Some("2.1.2")
-        );
+        assert!(record.agents.iter().all(|a| a.kind != AgentKind::Claude));
         assert_eq!(
             by(AgentKind::Antigravity).version.as_deref(),
             Some("1.5.19")

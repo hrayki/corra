@@ -88,6 +88,7 @@ async fn a_runner_sends_no_copy_messages_to_an_older_hub() {
         local_socket: Some(home.path().join("local.sock")),
         data_dir: Some(home.path().join("data")),
         first_retry: crate::RETRY,
+        managed: false,
     }));
     fake_hub.await.unwrap();
     runner.abort();
@@ -201,6 +202,7 @@ async fn the_linked_app_connection_goes_offline_when_the_hub_stops_sending_frame
         local_socket: Some(sock.clone()),
         data_dir: Some(home.path().join("data")),
         first_retry: crate::RETRY,
+        managed: false,
     }));
     wait_socket(&sock).await;
     main_ready_rx.await.unwrap();
@@ -288,6 +290,7 @@ async fn the_runner_reconnects_when_the_hub_stops_sending_frames() {
         local_socket: None,
         data_dir: Some(home.path().join("data")),
         first_retry: crate::RETRY,
+        managed: false,
     }));
     reconnected_rx
         .await

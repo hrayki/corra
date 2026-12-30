@@ -206,6 +206,7 @@ fn spawn_runner(rig: &Rig, data_dir: PathBuf) -> tokio::task::JoinHandle<anyhow:
         local_socket: Some(local_socket),
         data_dir: Some(data_dir),
         first_retry: crate::RETRY,
+        managed: false,
     }))
 }
 
@@ -757,6 +758,7 @@ fn spawn_cloud_runner(
         local_socket: None,
         data_dir: Some(data_dir.to_path_buf()),
         first_retry: crate::RETRY,
+        managed: false,
     }))
 }
 

@@ -16,7 +16,7 @@ const OLD_NOTE: &str = "@AGENTS.md\n";
 
 pub fn once(managed: bool) {
     let home = crate::paths::home();
-    let state = crate::paths::corra_dir_in(&home).join("cleaned");
+    let state = state(&crate::paths::corra_dir_in(&home));
     if done(&state) >= VERSION {
         return;
     }
@@ -31,6 +31,10 @@ pub fn once(managed: bool) {
     if failed.is_empty() {
         record(&state);
     }
+}
+
+pub(crate) fn state(corra: &Path) -> PathBuf {
+    corra.join("cleaned")
 }
 
 fn done(state: &Path) -> u32 {

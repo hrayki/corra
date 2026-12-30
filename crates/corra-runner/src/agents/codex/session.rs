@@ -140,7 +140,7 @@ pub async fn run(mut ctx: SessionCtx) {
 }
 
 async fn drive(ctx: &mut SessionCtx) -> Result<()> {
-    let bin = install::install(&ctx.out).await?;
+    let bin = install::install(ctx.out.saying()).await?;
     let turn = mcp::CurrentTurn::default();
     let server = if ctx.spec.tools.is_empty() {
         None

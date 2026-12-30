@@ -36,6 +36,7 @@ const UNENDED_TURN: std::time::Duration = std::time::Duration::from_secs(3);
 use control::{on_control_request, resolve_permission};
 use files::session_files;
 pub use files::{config_dir, session_base};
+pub(super) use install::adopt;
 use stream::{on_assistant, on_stream, on_user};
 use system::{drop_queued, models_of, on_lifecycle, on_system};
 use turns::{
@@ -50,19 +51,16 @@ impl Harness for Claude {
         AgentKind::Claude
     }
 
-    fn installed(&self) -> Option<PathBuf> {
-        Some(PathBuf::from(claude_bin())).filter(|b| b.is_absolute() && b.is_file())
+    fn program(&self) -> &'static str {
+        "claude"
     }
 
-    fn ensure_installed(
-        &'static self,
-        out: super::session::Out,
-        managed: bool,
-    ) -> BoxFuture<'static, Result<()>> {
-        Box::pin(async move {
-            let say = |text| out.notice(NoticeLevel::Info, text);
-            install::install(&Places::here(managed), say).await
-        })
+    fn own(&self, places: &Places) -> PathBuf {
+        places.claude_launcher()
+    }
+
+    fn ensure_installed(&'static self, say: super::Say) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move { install::install(&Places::here(false), say).await })
     }
 
     fn pin(&self) -> &'static str {
@@ -128,14 +126,6 @@ impl Harness for Claude {
 
     fn usage(&'static self) -> BoxFuture<'static, Result<AgentUsage>> {
         Box::pin(async { bail!("Claude usage updates automatically during turns") })
-    }
-
-    fn ours(&self, places: &Places, bin: &Path) -> bool {
-        install::ours(places, bin)
-    }
-
-    fn on_every_machine(&self) -> bool {
-        true
     }
 
     fn latest<'a>(
@@ -358,7 +348,7 @@ fn spawn_claude(
 }
 
 fn claude_command() -> Command {
-    let mut cmd = Command::new(claude_bin());
+    let mut cmd = Command::new(Claude.installed().unwrap_or_else(|| "claude".into()));
     cmd.env_remove("CLAUDECODE")
         .env_remove("NODE_OPTIONS")
         .env_remove("CORRA_TOKEN")
@@ -374,33 +364,6 @@ fn may_bypass_later(ctx: &SessionCtx) -> bool {
         None => std::env::var("IS_SANDBOX").is_ok_and(|v| v == "1"),
     };
     sandboxed || unsafe { libc::geteuid() } != 0
-}
-
-fn claude_bin() -> String {
-    if let Ok(b) = std::env::var("CORRA_CLAUDE_BIN") {
-        return b;
-    }
-    let own = Places::here(false).claude_launcher();
-    if own.is_file() {
-        return own.to_string_lossy().to_string();
-    }
-    let path = std::env::var("PATH").unwrap_or_default();
-    for dir in path.split(':').filter(|d| !d.is_empty()) {
-        let c = std::path::Path::new(dir).join("claude");
-        if c.is_file() {
-            return c.to_string_lossy().to_string();
-        }
-    }
-    for c in [
-        crate::paths::home().join(".local/bin/claude"),
-        "/root/.local/bin/claude".into(),
-        "/usr/local/bin/claude".into(),
-    ] {
-        if c.is_file() {
-            return c.to_string_lossy().to_string();
-        }
-    }
-    "claude".into()
 }
 
 enum SessionRef {
@@ -617,8 +580,8 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
         }
         return Ok(());
     }
-    let places = Places::here(ctx.managed);
-    install::install(&places, |text| ctx.out.notice(NoticeLevel::Info, text)).await?;
+    let places = Places::here(false);
+    install::install(&places, ctx.out.saying()).await?;
     let held = match sign_in::first(ctx, &mut st).await? {
         sign_in::Ready::Go(held) => held,
         sign_in::Ready::GaveUp => return Ok(()),

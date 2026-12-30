@@ -1,18 +1,27 @@
-use std::path::Path;
-
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use crate::agents::Harness;
 use crate::agents::updates::{
-    PART, Places, RUN_WAIT, Release, client, fetch_checked, installed_version, musl, parse_version,
-    point, prune, try_binary,
+    PART, Places, RUN_WAIT, Release, client, expose, fetch_checked, installed_version, musl,
+    parse_version, point, prune, try_binary,
 };
 
-const IMAGE_CLAUDE: &str = "/usr/local/bin/claude";
-
-pub(super) fn ours(places: &Places, bin: &Path) -> bool {
-    bin == places.claude_launcher() || (places.managed && bin == Path::new(IMAGE_CLAUDE))
+pub fn adopt(places: &Places) -> Result<()> {
+    let old = places.home.join(".local/share/claude/versions");
+    let link = places.home.join(".local/bin/claude");
+    let versions = places.claude_versions();
+    let Some(version) = std::fs::read_link(&link)
+        .ok()
+        .filter(|to| to.parent() == Some(&old) && to.is_file() && !versions.exists())
+        .and_then(|to| to.file_name().map(|n| versions.join(n)))
+    else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(places.claude_root())?;
+    std::fs::rename(&old, &versions)?;
+    point(&places.claude_launcher(), &version)?;
+    point(&link, &places.claude_launcher())
 }
 
 static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -115,6 +124,7 @@ async fn put(client: &reqwest::Client, places: &Places, version: &str) -> Result
     let dest = versions.join(version);
     tokio::fs::rename(&part, &dest).await?;
     point(&places.claude_launcher(), &dest)?;
+    expose(places, "claude", &places.claude_launcher());
     prune(&versions, &[dest]);
     Ok(reported)
 }

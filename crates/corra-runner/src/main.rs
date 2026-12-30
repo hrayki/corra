@@ -28,6 +28,8 @@ struct RunArgs {
     hub: Option<String>,
     #[arg(long, env = "CORRA_TOKEN_FILE")]
     token_file: Option<PathBuf>,
+    #[arg(long, help = "This is a cloud machine Corra made")]
+    managed: bool,
     #[arg(long)]
     local: bool,
     #[arg(long, env = "CORRA_LOCAL_SOCKET")]
@@ -330,6 +332,7 @@ async fn run(cli: RunArgs) -> Result<()> {
         local_socket,
         data_dir: cli.data_dir,
         first_retry: corra_runner::FIRST_RETRY,
+        managed: cli.managed,
     })
     .await
 }

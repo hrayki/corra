@@ -101,9 +101,7 @@ pub async fn handle_with_git_proxy(
             launch,
         } => {
             let h = crate::agents::harness(agent);
-            if h.installed().is_none() {
-                bail!("{} isn't on this machine", agent.name());
-            }
+            h.ensure_installed(Box::new(drop)).await?;
             to_value(h.title(prompt, launch, tokens).await?)
         }
         RunnerRequest::AgentModels { agent, launch } => {

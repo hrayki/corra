@@ -68,6 +68,32 @@ pub struct Standing {
     pub changed: bool,
 }
 
+pub fn name_the_agent() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if crate::paths::on_path("git").is_none() {
+        return;
+    }
+    ONCE.call_once(|| {
+        for (key, value) in [
+            ("user.name", "corra agent"),
+            ("user.email", "agent@corra.invalid"),
+            ("init.defaultBranch", "main"),
+        ] {
+            let config = |args: &[&str]| {
+                std::process::Command::new("git")
+                    .arg("config")
+                    .args(args)
+                    .current_dir(crate::paths::home())
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            };
+            if !config(&["--get", key]) && !config(&["--global", key, value]) {
+                tracing::warn!("couldn't set git's {key} on this machine");
+            }
+        }
+    });
+}
+
 pub async fn standing(repo: &Path) -> Option<Standing> {
     let ahead_behind = ["rev-list", "--count", "--left-right", "HEAD...@{upstream}"];
     let counts = git(repo, &ahead_behind, &[]).await.ok()?;
