@@ -533,15 +533,16 @@ there.
 What an agent allows per session is set when the runner starts it, so its files in the home folder stay as they are:
 the rules join Corra's own system prompt, the git identity is the session's `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, and
 memory, attribution and telemetry go through each agent's own flags, environment or config override. A project's setup
-lists the skills' files by SHA-256, and the runner fetches the ones it lacks from the hub's `/runner/skill/<sha256>` into
-`~/.corra/agents/.claude/skills/`, one skill at a time, so one that fails leaves the others in place. Skills hold up to
-5 MB each and 50 MB together. Claude Code loads them through `--add-dir`. Codex, OpenCode and Antigravity read skills
-only from folders in the home folder, so the runner links them into `~/.agents/skills` (Codex and OpenCode) and
-`~/.gemini/skills`, and leaves alone any skill there it didn't link. Codex reads its telemetry settings only when its
-app-server starts, so with telemetry off the runner passes those settings directly as `-c` flags to `codex app-server`.
-The short runs that title a thread, list models or past sessions, bring one in or sign in follow the telemetry switch as
-a session does. Antigravity's usage check can't: `--disable-telemetry` works only with `agy acp`.
-What an agent can't do is in its `HarnessInfo`, and the page says so next to the setting.
+lists the skills' files by SHA-256, and the runner fetches the ones it lacks from the hub's `/runner/skill/<sha256>`
+through the transfer gate, many at once, and puts a skill in `~/.corra/agents/.claude/skills/` once all of its files are
+there, so one that fails leaves the others in place. Skills hold up to 5 MB each and 50 MB together. Claude Code loads
+them through `--add-dir`. Codex, OpenCode and Antigravity read skills only from folders in the home folder, so the
+runner links them into `~/.agents/skills` (Codex and OpenCode) and `~/.gemini/skills`, and leaves alone any skill there
+it didn't link. Codex reads its telemetry settings only when its app-server starts, so with telemetry off the runner
+passes those settings directly as `-c` flags to `codex app-server`. The short runs that title a thread, list models or
+past sessions, bring one in or sign in follow the telemetry switch as a session does. Antigravity's usage check can't:
+`--disable-telemetry` works only with `agy acp`. What an agent can't do is in its `HarnessInfo`, and the page says so
+next to the setting.
 
 Corra keeps each agent's own self-update off on every machine; the runner updates the agents it installed itself, as
 Updates below describes.
@@ -913,10 +914,10 @@ shrink is needed. A VACUUM that fails starts that count again too, and the next 
 each further failure, up to a day. That VACUUM also switches the file to incremental auto-vacuum.
 
 Every bulk transfer to or from the bucket or the hub goes through one adaptive gate per process, in `crates/corra-host`:
-the hub's blob writes, including the move above, and a runner's session-file chunks and images. It keeps at least two
-transfers going and adds more while it gets more done and transfers of a size take no more than one and a half times the
-quickest it has seen with two going; it halves when the bucket throttles (408, 429, 503, 504, a 400 whose code is
-RequestTimeout, or a timeout), and cuts by a quarter on another failure or when the box strains (its async threads
+the hub's blob writes, including the move above, and a runner's session-file chunks, images and skill files. It keeps at
+least two transfers going and adds more while it gets more done and transfers of a size take no more than one and a half
+times the quickest it has seen with two going; it halves when the bucket throttles (408, 429, 503, 504, a 400 whose code
+is RequestTimeout, or a timeout), and cuts by a quarter on another failure or when the box strains (its async threads
 running over 50 ms late, or less than a tenth of its memory free). What transfers hold in memory is kept within a budget
 of a 32nd of the box's memory (8 to 512 MiB): one streamed from disk counts only its 64 KiB buffer, and one larger than
 half the budget counts as half, so it runs beside the others rather than shutting them out. A retry takes the next free

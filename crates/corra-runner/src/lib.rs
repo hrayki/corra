@@ -40,4 +40,9 @@ mod runner;
 pub(crate) static HOST: std::sync::LazyLock<corra_host::Host> =
     std::sync::LazyLock::new(corra_host::Host::read);
 
+pub(crate) fn transfers() -> &'static corra_host::Transfers {
+    static GATE: std::sync::OnceLock<corra_host::Transfers> = std::sync::OnceLock::new();
+    GATE.get_or_init(|| corra_host::Transfers::for_host(*HOST))
+}
+
 pub use runner::{FIRST_RETRY, Options, run};

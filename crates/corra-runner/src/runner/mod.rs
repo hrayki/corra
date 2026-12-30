@@ -260,8 +260,7 @@ pub async fn run(cli: Options) -> Result<()> {
     let (link_tx, link_rx) = mpsc::unbounded_channel::<link::LinkEvent>();
     let (sent_tx, sent_rx) = mpsc::unbounded_channel::<outgoing::Done>();
     let (phone, tunnels, phone_rx) = phone_parts();
-    let host = corra_host::Host::read();
-    let transfers = corra_host::Transfers::for_host(host);
+    let transfers = crate::transfers().clone();
     let blob_sender = has_hub.then(|| {
         crate::images::upload::Sender::new(
             &cli.hub,
@@ -318,7 +317,7 @@ pub async fn run(cli: Options) -> Result<()> {
         linked: HashMap::new(),
         link_tx,
         unsaved: Arc::default(),
-        saves: Arc::new(tokio::sync::Semaphore::new(host.jobs(SAVE_BYTES))),
+        saves: Arc::new(tokio::sync::Semaphore::new(crate::HOST.jobs(SAVE_BYTES))),
         saves_waiting: Default::default(),
         hub_counts_saves: Arc::default(),
         fresh: true,
