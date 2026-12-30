@@ -5,7 +5,9 @@ export type Call =
   | { do: "write"; path: string; text: string }
   | { do: "agent"; name: string; prompt: string };
 
-export type Reply = { calls: Call[] } | { text: string };
+export type Reply = ({ calls: Call[] } | { text: string }) & {
+  tokens?: number;
+};
 
 export type Seen = { users: string[]; calls: number; whole: string };
 
@@ -55,6 +57,8 @@ export function decide(seen: Seen): Reply {
   if (next) return { calls: [next] };
   const last = plan.at(-1) ?? "";
   if (last.startsWith("say ")) return { text: last.slice(4) };
+  if (last.startsWith("fill "))
+    return { text: "Filled.", tokens: Number(last.slice(5)) };
   if (last === "recall") {
     const words = seen.users.flatMap((u) =>
       steps(u).flatMap((s) => /^remember (\w+)/.exec(s)?.[1] ?? []),
@@ -134,7 +138,7 @@ const anthropic: Wire = {
               run_in_background: true,
             });
           })();
-    const usage = { input_tokens: 900, output_tokens: 20 };
+    const usage = { input_tokens: reply.tokens ?? 900, output_tokens: 20 };
     const started =
       block.type === "text"
         ? { type: "text", text: "" }
@@ -252,11 +256,11 @@ const responses: Wire = {
       };
     })();
     const usage = {
-      input_tokens: 900,
+      input_tokens: reply.tokens ?? 900,
       input_tokens_details: null,
       output_tokens: 20,
       output_tokens_details: null,
-      total_tokens: 920,
+      total_tokens: (reply.tokens ?? 900) + 20,
     };
     return sse([
       [
@@ -331,9 +335,9 @@ const gemini: Wire = {
             },
           ],
           usageMetadata: {
-            promptTokenCount: 900,
+            promptTokenCount: reply.tokens ?? 900,
             candidatesTokenCount: 20,
-            totalTokenCount: 920,
+            totalTokenCount: (reply.tokens ?? 900) + 20,
           },
           modelVersion: "gemini-4-hydrogen",
         },
@@ -401,9 +405,9 @@ const chat: Wire = {
             },
           ],
           usage: {
-            prompt_tokens: 900,
+            prompt_tokens: reply.tokens ?? 900,
             completion_tokens: 20,
-            total_tokens: 920,
+            total_tokens: (reply.tokens ?? 900) + 20,
           },
         },
       ],

@@ -56,6 +56,7 @@ pub struct WatchCall {
 }
 
 pub enum Side {
+    Compacted,
     Left {
         item: String,
         task: Task,
@@ -682,6 +683,10 @@ struct State {
     context: Option<u64>,
     asked_to_compact: bool,
     before_compacting: Option<u64>,
+    last_context: Option<u64>,
+    fell_from: Option<u64>,
+    compaction_shown: bool,
+    compactions_told: u32,
     compaction: Option<compaction::Compacting>,
     children: HashMap<String, Child>,
     waiting: HashMap<String, String>,
@@ -754,6 +759,10 @@ impl State {
             context: None,
             asked_to_compact: false,
             before_compacting: None,
+            last_context: None,
+            fell_from: None,
+            compaction_shown: false,
+            compactions_told: 0,
             compaction: None,
             children: HashMap::new(),
             waiting: HashMap::new(),

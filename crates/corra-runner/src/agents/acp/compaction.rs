@@ -75,6 +75,9 @@ pub(super) fn on_compaction(ctx: &SessionCtx, st: &mut State, u: &Value) {
 }
 
 pub(super) fn context_now(ctx: &SessionCtx, st: &mut State, used: u64) {
+    if let Some(before) = st.last_context.replace(used).filter(|b| used < b / 2) {
+        st.fell_from = Some(before);
+    }
     st.context = Some(used);
     if let Some(c) = st.compaction.take_if(|c| c.took.is_some()) {
         let after = Some(used).filter(|now| Some(*now) != c.before);
@@ -82,20 +85,62 @@ pub(super) fn context_now(ctx: &SessionCtx, st: &mut State, used: u64) {
     }
 }
 
-pub(super) fn compacted_unsaid(ctx: &SessionCtx, st: &State, turn: &str) {
-    if st.agent.reports_compactions() {
+pub(super) fn compacted_unsaid(ctx: &SessionCtx, st: &mut State, turn: &str) {
+    if st.agent.reports_compactions() || st.compaction_shown {
         return;
     }
+    st.compactions_told += 1;
     let before = st.before_compacting;
+    let after = st.context.filter(|now| Some(*now) != before);
+    show(
+        ctx,
+        format!("compact:{turn}"),
+        turn,
+        "manual",
+        before,
+        after,
+    );
+}
+
+pub(super) fn compacted(ctx: &SessionCtx, st: &mut State) {
+    if st.compactions_told > 0 {
+        st.compactions_told -= 1;
+        return;
+    }
+    let Some(turn) = st.turns.open_or_last() else {
+        return;
+    };
+    let (before, after) = match st.fell_from.take() {
+        Some(from) => (Some(from), st.context),
+        None => (st.last_context, None),
+    };
+    st.compaction_shown = st.asked_to_compact && st.turns.is_open();
+    let trigger = if st.compaction_shown {
+        "manual"
+    } else {
+        "auto"
+    };
+    let id = format!("compact:{}", uuid::Uuid::now_v7());
+    show(ctx, id, &turn, trigger, before, after);
+}
+
+fn show(
+    ctx: &SessionCtx,
+    id: String,
+    turn: &str,
+    trigger: &str,
+    pre_tokens: Option<u64>,
+    post_tokens: Option<u64>,
+) {
     ctx.out.completed(
         turn.to_string(),
         Item {
-            id: format!("compact:{turn}"),
+            id,
             parent: None,
             body: ItemBody::Compaction {
-                trigger: Some("manual".into()),
-                pre_tokens: before,
-                post_tokens: st.context.filter(|now| Some(*now) != before),
+                trigger: Some(trigger.into()),
+                pre_tokens,
+                post_tokens,
                 duration_ms: None,
                 error: None,
             },

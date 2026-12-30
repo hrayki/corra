@@ -621,3 +621,53 @@ async fn an_outage_is_told_once_and_a_single_reconnect_not_at_all() {
     let (events, _, _) = rig.finish().await;
     assert_eq!(count(&events, |e| matches!(e, Event::Notice { .. })), 1);
 }
+
+fn work(events: &[AgentOut]) -> Vec<String> {
+    let last = events.iter().rev().find_map(|o| match o {
+        AgentOut::Event(Event::Status {
+            work: Some(work), ..
+        }) => Some(work.iter().map(|w| w.id.clone()).collect()),
+        _ => None,
+    });
+    last.unwrap_or_default()
+}
+
+fn rows_ended(events: &[AgentOut]) -> Vec<(String, String)> {
+    events
+        .iter()
+        .filter_map(|o| match o {
+            AgentOut::Event(Event::ItemCompleted { turn, item })
+                if matches!(item.body, ItemBody::ToolCall { .. }) =>
+            {
+                Some((item.id.clone(), turn.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_command_left_running_shows_until_it_ends_and_can_be_stopped_alone() {
+    let mut rig = start("left", key(), |_| {}, say("serve it"));
+    rig.until(|e| ends(e) == 1 && work(e) == ["cmd-1"]).await;
+    let turn = rig.events.iter().find_map(|o| match o {
+        AgentOut::Event(Event::TurnStarted { turn, .. }) => Some(turn.clone()),
+        _ => None,
+    });
+    let turn = turn.unwrap();
+    assert_eq!(rows_ended(&rig.events), [("cmd-2".into(), turn.clone())]);
+
+    rig.cmds
+        .send(SessionCmd::StopTask {
+            tool: "cmd-1".into(),
+        })
+        .unwrap();
+    rig.until(|e| rows_ended(e).len() == 2).await;
+    assert_eq!(rows_ended(&rig.events)[1], ("cmd-1".into(), turn));
+    let (events, log, _) = rig.finish().await;
+    assert!(work(&events).is_empty());
+    assert_eq!(starts(&events), 1);
+    let stopped = logged(&log, "thread/backgroundTerminals/terminate");
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0]["params"]["processId"], "71");
+}

@@ -158,19 +158,22 @@ async fn spec_for(rx: &mut mpsc::UnboundedReceiver<HubMsg>, thread: ThreadId) ->
 }
 
 #[tokio::test]
-async fn a_claude_accept_edits_parent_starts_a_codex_child_that_cant_run_commands_unasked() {
+async fn a_claude_accept_edits_parent_starts_a_codex_child_in_the_same_mode() {
     let mut s = setup().await;
     let lead = thread(&s, AgentKind::Claude, Some("acceptEdits"), None).await;
     let out = start(&s, &lead, json!({ "prompt": "check it", "agent": "codex" }))
         .await
         .unwrap();
     let child = &out["threads"][0];
-    assert_eq!(child["permission_mode"], "read-only", "{out}");
-    assert_eq!(child["adjusted"].as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(child["permission_mode"], "acceptEdits", "{out}");
+    assert!(child["adjusted"].is_null(), "{out}");
     let id: ThreadId = serde_json::from_value(child["thread"].clone()).unwrap();
-    assert_eq!(notices(&s, id).await, 1);
+    assert_eq!(notices(&s, id).await, 0);
     let spec = spec_for(&mut s.rx, id).await;
-    assert_eq!(spec.settings.permission_mode.as_deref(), Some("read-only"));
+    assert_eq!(
+        spec.settings.permission_mode.as_deref(),
+        Some("acceptEdits")
+    );
     assert_eq!(spec.settings.model, None);
 }
 
@@ -257,7 +260,7 @@ async fn an_opencode_custom_mode_survives_a_new_thread_and_a_pick() {
         .set_pick(
             AgentKind::Codex,
             &AgentSettings {
-                permission_mode: Some("acceptEdits".into()),
+                permission_mode: Some("default".into()),
                 ..Default::default()
             },
         )
@@ -275,7 +278,7 @@ async fn a_mode_from_another_harness_changed_on_a_thread_lands_on_one_it_offers(
         .update_settings(
             t.id,
             AgentSettings {
-                permission_mode: Some("acceptEdits".into()),
+                permission_mode: Some("default".into()),
                 ..Default::default()
             },
         )

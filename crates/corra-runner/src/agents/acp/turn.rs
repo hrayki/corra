@@ -57,6 +57,7 @@ pub(super) fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: 
     } else {
         st.context = None;
     }
+    st.compaction_shown = false;
     st.began = Some(tokio::time::Instant::now());
     st.turns.start(&ctx.out, turn, input, &st.settings);
 }

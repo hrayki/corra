@@ -110,6 +110,13 @@ def spend_compact():
     tokens("thread-1","turn-2",(135000,80000,4500,1500),(0,0,0,0),6963)
     item("thread-1","turn-2","completed",{"type":"contextCompaction","id":"compact-1"})
     ended("thread-1","turn-2")
+def command(cid, process, status="inProgress", code=None):
+    return {"type":"commandExecution","id":cid,"command":"serve","cwd":"/tmp","processId":process,"source":"agent","status":status,"commandActions":[],"aggregatedOutput":None if code is None else "bye","exitCode":code,"durationMs":None}
+def left():
+    began("thread-1","turn-1")
+    for cid, process in (("cmd-1","71"),("cmd-2","72")): item("thread-1","turn-1","started",command(cid,process))
+    item("thread-1","turn-1","completed",msg_item("msg-1","left them"))
+    ended("thread-1","turn-1")
 def limited():
     began("thread-1","turn-1")
     hit = snapshot()
@@ -241,6 +248,11 @@ for line in sys.stdin:
     elif m == "thread/start":
         tid = "title-thread" if p.get("ephemeral") else "thread-1"
         result({"thread":thread_obj(tid, bool(p.get("ephemeral"))),"model":"gpt-test","modelProvider":"openai","serviceTier":None,"disabledPluginIds":[],"cwd":"/tmp","instructionSources":[],"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"workspaceWrite"},"reasoningEffort":"low"})
+    elif m == "thread/backgroundTerminals/list":
+        result({"data":[{"itemId":"cmd-1","processId":"71","command":"serve","cwd":"/tmp"}],"nextCursor":None})
+    elif m == "thread/backgroundTerminals/terminate":
+        result({"terminated":True})
+        item("thread-1","turn-1","completed",command("cmd-1",p["processId"],"failed",143))
     elif m == "model/list":
         result({"data":[{"id":"gpt-test","model":"gpt-test","upgrade":None,"upgradeInfo":None,"availabilityNux":None,"displayName":"GPT Test","description":"Test model","modelSpecialty":None,"hidden":False,"supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast"},{"reasoningEffort":"high","description":"Deep"}],"defaultReasoningEffort":"low","inputModalities":["text"],"supportsPersonality":False,"multiAgentVersion":None,"additionalSpeedTiers":[],"serviceTiers":[],"defaultServiceTier":None,"availableAccessPrograms":None,"isDefault":True}],"nextCursor":None})
     elif m == "account/rateLimits/read":
@@ -312,6 +324,8 @@ for line in sys.stdin:
             to = "gpt-test" if p.get("model") == "gpt-first" else "gpt-hidden"
             notif("model/rerouted",{"threadId":"thread-1","turnId":"turn-1","fromModel":p.get("model"),"toModel":to,"reason":"highRiskCyberActivity"})
             ended("thread-1","turn-1")
+        elif scenario == "left":
+            left()
         elif scenario == "limited":
             limited()
         elif scenario == "reconnecting":

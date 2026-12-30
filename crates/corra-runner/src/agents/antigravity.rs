@@ -26,6 +26,7 @@ mod tasks;
 
 pub struct Antigravity;
 
+const COMPACT_AT: &str = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
 const FORKS_AT_A_MESSAGE: &str = "1.5.28";
 
 impl Harness for Antigravity {
@@ -430,6 +431,14 @@ fn args(cmd: &mut Command, ctx: &SessionCtx, bypass: bool) {
     }
     telemetry_arg(cmd, ctx);
     env(cmd);
+    let given = ctx.spec.agent_env.iter().rev();
+    let size = given
+        .filter(|(k, _)| k == AUTO_COMPACT_VAR)
+        .find_map(|(_, v)| v.parse::<u64>().ok());
+    if let Some(size) = size {
+        let most = AgentKind::Antigravity.harness().compaction.auto_window_max;
+        cmd.env(COMPACT_AT, size.min(most.unwrap_or(size)).to_string());
+    }
 }
 
 fn telemetry_arg(cmd: &mut Command, ctx: &SessionCtx) {
@@ -683,8 +692,44 @@ pub fn parse_step(line: &str) -> Option<(u64, Vec<Step>)> {
 pub struct Transcript {
     open: VecDeque<(String, String, Value)>,
     left: Vec<(String, u64, Option<String>)>,
+    tail: Tail,
+}
+
+#[derive(Default)]
+struct Tail {
     offset: u64,
     rest: String,
+}
+
+impl Tail {
+    fn from_the_end(path: &Path) -> Tail {
+        Tail {
+            offset: std::fs::metadata(path).map_or(0, |m| m.len()),
+            rest: String::new(),
+        }
+    }
+
+    fn lines(&mut self, path: &Path) -> Vec<String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut f) = std::fs::File::open(path) else {
+            return vec![];
+        };
+        if f.seek(SeekFrom::Start(self.offset)).is_err() {
+            return vec![];
+        }
+        let mut buf = String::new();
+        let Ok(n) = f.read_to_string(&mut buf) else {
+            return vec![];
+        };
+        self.offset += n as u64;
+        self.rest.push_str(&buf);
+        let mut out = vec![];
+        while let Some(end) = self.rest.find('\n') {
+            let line: String = self.rest.drain(..=end).collect();
+            out.push(line.trim().to_string());
+        }
+        out
+    }
 }
 
 impl Transcript {
@@ -773,26 +818,17 @@ impl Transcript {
     }
 
     fn read(&mut self, parent: &str, path: &Path) -> Vec<(Item, bool)> {
-        use std::io::{Read, Seek, SeekFrom};
-        let Ok(mut f) = std::fs::File::open(path) else {
-            return vec![];
-        };
-        if f.seek(SeekFrom::Start(self.offset)).is_err() {
-            return vec![];
-        }
-        let mut buf = String::new();
-        let Ok(n) = f.read_to_string(&mut buf) else {
-            return vec![];
-        };
-        self.offset += n as u64;
-        self.rest.push_str(&buf);
-        let mut out = vec![];
-        while let Some(end) = self.rest.find('\n') {
-            let line: String = self.rest.drain(..=end).collect();
-            out.extend(self.feed(parent, line.trim()));
-        }
-        out
+        let lines = self.tail.lines(path);
+        lines
+            .iter()
+            .flat_map(|line| self.feed(parent, line))
+            .collect()
     }
+}
+
+fn is_checkpoint(line: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .is_ok_and(|v| v["type"] == "CHECKPOINT" && v["status"] != "RUNNING")
 }
 
 const LAST_REPLY: &str = "This was the subagent's most recent response: ";
@@ -847,9 +883,11 @@ struct Running {
     log: Transcript,
 }
 
+const TRANSCRIPT: &str = ".system_generated/logs/transcript.jsonl";
+
 impl Running {
     fn tell(&mut self, conversation: &str, tx: &mpsc::UnboundedSender<Side>) {
-        let log = brain(conversation).join(".system_generated/logs/transcript.jsonl");
+        let log = brain(conversation).join(TRANSCRIPT);
         for (item, done) in self.log.read(&self.tool, &log) {
             let tool = self.tool.clone();
             let _ = tx.send(Side::Item { tool, item, done });
@@ -892,8 +930,13 @@ fn watch(session: &str) -> Watch {
         let mut read: HashSet<PathBuf> = files(&generated.join("messages")).into_iter().collect();
         let mut running: HashMap<String, Running> = HashMap::new();
         let mut waiting: Vec<Spawned> = vec![];
+        let own = root.join(TRANSCRIPT);
+        let mut said = Tail::from_the_end(&own);
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
+            for _ in said.lines(&own).iter().filter(|l| is_checkpoint(l)) {
+                let _ = tx.send(Side::Compacted);
+            }
             loop {
                 match calls_rx.try_recv() {
                     Ok(c) => calls.push(c),

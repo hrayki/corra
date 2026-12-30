@@ -29,6 +29,7 @@ const MODEL: Record<AgentKind, string | undefined> = {
   opencode: "scripted/plain",
 };
 const KEYS = ["anthropic", "openai", "gemini"];
+export const COMPACTS_AT = 120_000;
 export const SKILL = "zebra-stripes";
 export const STRIPES = "Every answer mentions stripes.";
 
@@ -115,6 +116,10 @@ export class Lab {
         name: `${name}.api_key`,
         value: "scripted",
       });
+    await this.app.call({
+      op: "set_settings",
+      settings: { auto_compact_window: { tokens: COMPACTS_AT } },
+    });
     const { code } = await this.app.call({ op: "create_pairing_code" });
     await this.computer.pair(code);
     this.computer.start();

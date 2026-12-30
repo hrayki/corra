@@ -182,13 +182,7 @@ fn a_custom_mode_is_left_to_its_own_harness_and_counts_as_the_least_access_elsew
     assert_eq!(child.settings.permission_mode.as_deref(), Some("default"));
     let typo = fitted(AgentKind::Codex, &mode("docs"), AgentKind::Codex, &none).unwrap();
     assert_eq!(typo.settings.permission_mode.as_deref(), Some("read-only"));
-    let foreign_own = fitted(
-        AgentKind::Codex,
-        &mode("acceptEdits"),
-        AgentKind::Codex,
-        &none,
-    )
-    .unwrap();
+    let foreign_own = fitted(AgentKind::Codex, &mode("default"), AgentKind::Codex, &none).unwrap();
     assert_eq!(
         foreign_own.settings.permission_mode.as_deref(),
         Some("read-only")

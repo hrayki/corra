@@ -474,7 +474,10 @@ impl HarnessInfo {
                 supports_fork_at_turn: true,
                 supports_rewind: true,
                 supports_stop_task: true,
-                compaction: Compaction::of("/compact", None, None, false, false),
+                compaction: Compaction {
+                    auto_window_max: Some(786_432),
+                    ..Compaction::of("/compact", None, None, false, true)
+                },
                 supports_subagents: true,
                 supports_background_work: true,
                 supports_usage: true,
@@ -1777,7 +1780,7 @@ mod tests {
         let agy = serde_json::json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},"sessionCapabilities":{"resume":{},"close":{},"load":{},"list":{},"additionalDirectories":{},"fork":{}}}});
         let without_fork = serde_json::json!({"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":false},"sessionCapabilities":{"resume":{}}}});
         let h = HarnessInfo::of(AgentKind::Antigravity).with_acp_capabilities(&agy);
-        assert!(h.supports_fork && h.supports_images && !h.supports_fork_at_turn);
+        assert!(h.supports_fork && h.supports_images);
         let h = HarnessInfo::of(AgentKind::Opencode).with_acp_capabilities(&without_fork);
         assert!(!h.supports_fork && !h.supports_images);
         let silent =

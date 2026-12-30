@@ -4,7 +4,15 @@ import path from "node:path";
 import type { AgentKind } from "../../../web/src/proto/AgentKind.ts";
 import type { Access } from "../../../web/src/proto/Access.ts";
 import type { BackgroundWork } from "../../../web/src/proto/BackgroundWork.ts";
-import { type Lab, SKILL, STRIPES, type Talk, running, until } from "./lab.ts";
+import {
+  type Lab,
+  COMPACTS_AT,
+  SKILL,
+  STRIPES,
+  type Talk,
+  running,
+  until,
+} from "./lab.ts";
 
 export type Ability = {
   name: string;
@@ -56,6 +64,13 @@ const working = (t: Talk, kind: "agent" | "command", n: number) =>
 const given = (request: string) =>
   request.includes(STRIPES) ||
   request.includes(`/${SKILL} is a [Slash Command]`);
+
+const compactions = (t: Talk) => {
+  const shown = t.events.flatMap((e) =>
+    e.kind === "item_completed" && e.item.type === "compaction" ? [e.item] : [],
+  );
+  return [...new Map(shown.map((c) => [c.id, c])).values()];
+};
 
 export const ABILITIES: Ability[] = [
   {
@@ -226,11 +241,28 @@ export const ABILITIES: Ability[] = [
       assert.ok(command, "it has a command to compact");
       await t.send(command);
       await t.over();
-      const shown = t.events.filter(
-        (e) => e.kind === "item_completed" && e.item.type === "compaction",
-      );
-      assert.equal(shown.length, 1);
+      assert.equal(compactions(t).length, 1);
       assert.match(await t.say("remember CHERRY", "recall"), /CHERRY/);
+    },
+  },
+  {
+    name: "compacts by itself at the size you picked, and shows it",
+    run: async (lab, agent) => {
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        "remember APPLE",
+        `fill ${COMPACTS_AT / 2}`,
+      );
+      await t.over();
+      await t.say("remember BANANA", "say Two.");
+      assert.equal(compactions(t).length, 0);
+      await t.say("remember CHERRY", `fill ${COMPACTS_AT + 1000}`);
+      await t.say("remember DATE", "say Four.");
+      await until("it compacts", () => compactions(t).length);
+      const [auto, ...more] = compactions(t);
+      assert.equal(auto.trigger, "auto");
+      assert.equal(more.length, 0);
     },
   },
   {

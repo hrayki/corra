@@ -58,7 +58,7 @@ fn only_bypass_leaves_the_sandbox_and_reading_and_planning_never_write() {
             mode.id
         );
         assert_eq!(policy.approval == "never", bypass, "{}", mode.id);
-        let reads = ["read-only", "plan"].contains(&mode.id.as_str());
+        let reads = ["read-only", "plan", "acceptEdits"].contains(&mode.id.as_str());
         assert_eq!(policy.sandbox == "read-only", reads, "{}", mode.id);
     }
 }
@@ -873,7 +873,7 @@ fn codex_gets_an_image_by_its_path_and_never_a_path_to_nothing() {
             size: 7,
             thumb: None,
         });
-        let mut parts = user_input(None, &[image], &shelf);
+        let mut parts = user_input(None, &[image], &shelf, &[]);
         parts.retain(|p| p["type"] == "localImage");
         parts
     };

@@ -223,7 +223,7 @@ async fn a_switch_shows_with_the_first_message_it_applies_to() {
     assert_eq!(r.notices().await.len(), 1);
     r.answer("three", "3").await;
     let edits = AgentSettings {
-        permission_mode: Some("acceptEdits".into()),
+        permission_mode: Some("default".into()),
         ..Default::default()
     };
     r.hub.update_settings(r.thread, edits).await.unwrap();

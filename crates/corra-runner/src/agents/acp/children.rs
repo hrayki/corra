@@ -4,6 +4,7 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::agent::{ChildNotice, ChildUpdate};
+use super::compaction::compacted;
 use super::left::leave;
 use super::tools::{Tool, output_text, tool_view};
 use super::turn::{close_text, current};
@@ -394,6 +395,7 @@ pub(super) fn on_side(ctx: &SessionCtx, st: &mut State, side: Side) {
                 task_over(ctx, st, &tool, status, text);
             }
         }
+        Side::Compacted => compacted(ctx, st),
         Side::Left {
             item,
             task,
