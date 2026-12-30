@@ -61,7 +61,11 @@ export function NewEnv(props: { onSaved?: (e: EnvSecret) => void; close: () => v
     const d = draft()
     const names = named(d)
     const label = d.label.trim() ? names.label : freeLabel(names.label)
-    if (await run(async () => props.onSaved?.(await saveEnv({ ...names, label, value: d.value })))) props.close()
+    const save = async () => {
+      const saved = await saveEnv({ ...names, label, value: d.value })
+      props.onSaved?.(saved)
+    }
+    if (await run(save)) props.close()
   }
   return (
     <div class="bg-panel">

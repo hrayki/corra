@@ -218,6 +218,7 @@ sides together.
 | Keyboard shortcuts go through `web/src/lib/keymap.ts` | `scripts/guard` (keydown-listener) |
 | No casts that switch off the type checker | `scripts/guard` (unsafe-cast) |
 | Failures aren't swallowed | `scripts/guard` (empty-catch, landmines/no-silent-catch) |
+| Work isn't awaited inside an optional call, which skips it when the function is missing | `scripts/guard` (skipped-await) |
 | `web/src/lib` never imports `web/src/ui`, and no new import cycles | `scripts/guard` (lib-imports-ui, import-cycle) |
 | Tests use real code, not doubles | `scripts/guard` (landmines/no-test-doubles) |
 | The app's first load and hub wire payloads stay within budget | `scripts/bundle-budget`, `crates/corra-hub/tests/all/speed_budget.rs` |

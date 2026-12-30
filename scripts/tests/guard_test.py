@@ -83,6 +83,10 @@ class Guard(unittest.TestCase):
         guard.scan_ts_tests("web", found)
         self.assertEqual(found["test-sleep"]["web/tests/a.test.ts"], [2])
 
+    def test_work_awaited_inside_an_optional_call_is_found(self):
+        source = "onSaved?.(await save(a))\nonSaved?.(saved)\nonSaved?.(async () => { await save(a) })\n(await load())?.(a)\n"
+        self.assertEqual([hit for hit in guard.ts_hits(guard.lex_ts(source, "a.ts"))], [("skipped-await", 1)])
+
     def test_a_count_may_not_go_over_its_allowance(self):
         self.assertEqual(len(self.held(3, 2)[0]), 1)
         self.assertEqual(self.held(1, 2)[0], [])

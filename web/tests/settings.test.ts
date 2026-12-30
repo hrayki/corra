@@ -344,3 +344,19 @@ test('every settings page fits a 320px wide screen without sideways scrolling', 
     await context.close()
   }
 })
+
+test('a variable added in Settings is saved and listed', async () => {
+  const page = await browser.newPage()
+  try {
+    await page.goto(`${base}tests/settings/index.html#/settings/accounts`)
+    await page.getByRole('button', { name: 'Add a variable' }).click()
+    await page.getByRole('textbox', { name: 'Variable name' }).fill('SHOP_KEY')
+    await page.getByLabel('Value', { exact: true }).fill('secret')
+    await page.getByRole('button', { name: 'Add', exact: true }).click()
+    await page.getByRole('button', { name: /SHOP_KEY/ }).waitFor()
+    const saved = await page.evaluate(() => window.settingsCalls.filter((c) => c.op === 'set_env'))
+    assert.deepEqual(saved, [{ op: 'set_env', label: 'SHOP_KEY', var: 'SHOP_KEY', value: 'secret' }])
+  } finally {
+    await page.close()
+  }
+})

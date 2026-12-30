@@ -10,6 +10,9 @@ export type Call = {
   anyway?: boolean
   thread?: string
   hidden?: boolean
+  label?: string
+  var?: string
+  value?: string
 }
 
 declare global {
@@ -75,8 +78,16 @@ function applySettings(change: Partial<HubSettings> & Record<string, unknown>): 
   return current
 }
 
+const env: { key: string; label: string; var: string }[] = []
+
 export function call(c: Call): Promise<unknown> {
   calls.push(c)
+  if (c.op === 'list_env') return Promise.resolve([...env])
+  if (c.op === 'set_env') {
+    const saved = { key: `e${env.length}`, label: c.label ?? '', var: c.var ?? '' }
+    env.push(saved)
+    return Promise.resolve(saved)
+  }
   if (c.op === 'hub_version') {
     const update = new URLSearchParams(location.search).has('updates') ? { update: 'v0.18.0', changes: 'https://hub.test/changes' } : {}
     return Promise.resolve({
