@@ -272,7 +272,8 @@ for each machine made with the old: a key of another account would make them loo
 
 A disk that was just restored is slow until each part of it has been read once: on Modal a plain read gets about 65 MB/s
 then, and several GB/s after. So a wake reads as little as it can and asks for the rest early. The start script sends
-the hash of its executable runner, if any (`/dist/runner?have=`), and the hub answers with one only when it differs. The runner
+the hash of its executable runner, if any (`/dist/runner?have=`), and the hub answers with one only when it differs. A
+new machine has five minutes to connect, counted from the last piece of the runner the hub sent it. The runner
 keeps the version of each agent Corra installed in `~/.corra/agent-versions.json`, with the program's size and times,
 and runs `--version` again only when those change; a program someone else installed may be a shim that stays the same
 while what it starts changes, so it's asked every time. When a thread starts on a cloud machine, `warm.rs` has Linux
@@ -1016,7 +1017,8 @@ schema. The launcher keeps its state and the current and previous versions in th
 one.
 
 Runners follow the hub. Each connects with the SHA-256 of its own binary, and one that differs from the runner beside
-the hub downloads that one from `/dist/runner` and restarts into it once nothing has needed it for two minutes and
+the hub downloads that one from `/dist/runner`, gzipped, for as long as it keeps arriving, and restarts into it once
+nothing has needed it for two minutes and
 nothing runs in the background, or on demand as soon as no turn and no terminal command runs. Background work ends with
 its agent, even one that crashed, so it can't hold an update back. `PROTOCOL_VERSION` in
 `crates/corra-proto` covers only connecting and updating, and stays 1 so that a runner of any age can fetch the hub's.

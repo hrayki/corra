@@ -523,6 +523,7 @@ pub struct Providers {
     starting: Arc<Mutex<HashSet<MachineId>>>,
     retiring: Arc<Mutex<HashSet<MachineId>>>,
     owed_setup: Mutex<HashSet<MachineId>>,
+    fetching_runner: Mutex<HashMap<MachineId, tokio::time::Instant>>,
     ephemeral_lock: tokio::sync::Mutex<()>,
     minting: tokio::sync::Mutex<()>,
     project_starts: OneAtATime<ProjectId>,
@@ -570,7 +571,9 @@ pub async fn await_runner(
         if hub.runner_connected(machine) {
             return Ok(());
         }
-        let left = RUNNER_WAIT.saturating_sub(began.elapsed());
+        let fetched = hub.providers().fetched_runner_at(machine);
+        let waits_from = fetched.map_or(began, |at| at.max(began));
+        let left = RUNNER_WAIT.saturating_sub(waits_from.elapsed());
         if left.is_zero() {
             return Err("the machine didn't connect within 5 minutes");
         }
@@ -717,6 +720,7 @@ impl Providers {
             starting: Arc::default(),
             retiring: Arc::default(),
             owed_setup: Mutex::default(),
+            fetching_runner: Mutex::default(),
             ephemeral_lock: tokio::sync::Mutex::new(()),
             minting: tokio::sync::Mutex::new(()),
             project_starts: OneAtATime::default(),
@@ -758,6 +762,20 @@ impl Providers {
 
     pub fn is_starting(&self, m: MachineId) -> bool {
         self.starting.lock().unwrap().contains(&m)
+    }
+
+    pub(crate) fn forget_machine(&self, m: MachineId) {
+        self.setup_ran(m);
+        self.fetching_runner.lock().unwrap().remove(&m);
+    }
+
+    pub fn fetches_runner(&self, m: MachineId) {
+        let now = tokio::time::Instant::now();
+        self.fetching_runner.lock().unwrap().insert(m, now);
+    }
+
+    fn fetched_runner_at(&self, m: MachineId) -> Option<tokio::time::Instant> {
+        self.fetching_runner.lock().unwrap().get(&m).copied()
     }
 
     pub(crate) fn owes_setup(&self, m: MachineId) -> bool {

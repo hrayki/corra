@@ -1000,7 +1000,7 @@ async fn retire_once(
         .retire_machine(machine, &hash_token(&new_token("removed")))
         .await?;
     hub.forget_setup_locks_for_machine(machine);
-    hub.providers().setup_ran(machine);
+    hub.providers().forget_machine(machine);
     hub.close_tunnels(crate::tunnels::tunnels().forget_machine(machine));
     if let Err(e) = hub
         .secrets()

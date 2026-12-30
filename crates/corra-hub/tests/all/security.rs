@@ -407,10 +407,15 @@ async fn the_runner_arrives_whole_and_a_gzipped_push_is_still_guarded() {
             .unwrap()
     };
     assert_eq!(bin_res.status(), StatusCode::OK);
-    assert_eq!(
-        bin_res.bytes().await.unwrap().as_ref(),
-        bin_bytes.as_slice()
-    );
+    assert_eq!(bin_res.headers()["content-encoding"], "gzip");
+    let packed = bin_res.bytes().await.unwrap();
+    let mut unpacked = vec![];
+    std::io::Read::read_to_end(
+        &mut flate2::read::GzDecoder::new(packed.as_ref()),
+        &mut unpacked,
+    )
+    .unwrap();
+    assert_eq!(unpacked, bin_bytes);
 
     crate::sign_in_to_github(hub, "ghp_fake").await;
     let git_token = hub.git_token(m.id).await.unwrap();

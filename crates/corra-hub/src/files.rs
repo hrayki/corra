@@ -114,7 +114,7 @@ pub async fn missing(
 ) -> Response {
     if !allowed(&s, &headers, thread).await {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
     match s.hub.missing_chunks(needed.chunks).await {
         Ok(m) => Json(m).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
@@ -257,24 +257,86 @@ pub async fn runner_binary(
     Query(q): Query<RunnerQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if !runs_corra(&s, &headers).await {
+    let machine = machine_of(&s, &headers).await;
+    if machine.is_none() && s.hub.auth_server(&headers).await.is_none() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if q.have.is_some() && q.have == runner_build() {
         return StatusCode::NO_CONTENT.into_response();
     }
-    send_runner().await
+    let hub = s.hub.clone();
+    let sent = move || {
+        if let Some(m) = machine {
+            hub.providers().fetches_runner(m);
+        }
+    };
+    let packed = match takes_gzip(&headers) {
+        true => packed_runner(&s.data).await,
+        false => None,
+    };
+    let Some(packed) = packed else {
+        return send_file(runner_path(), sent).await;
+    };
+    let mut answer = send_file(Some(packed), sent).await;
+    answer
+        .headers_mut()
+        .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    answer
 }
 
+fn takes_gzip(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|e| e.trim() == "gzip"))
+}
+
+async fn packed_runner(data: &Path) -> Option<PathBuf> {
+    static PACKED: tokio::sync::OnceCell<Option<PathBuf>> = tokio::sync::OnceCell::const_new();
+    let to = data.join("runner.gz");
+    let packing = || async {
+        let packed = tokio::task::spawn_blocking(move || pack(&runner_path()?, to)).await;
+        packed.ok().flatten()
+    };
+    PACKED.get_or_init(packing).await.clone()
+}
+
+fn pack(runner: &Path, to: PathBuf) -> Option<PathBuf> {
+    let written = || -> std::io::Result<()> {
+        let part = to.with_extension("part");
+        let mut gz = flate2::write::GzEncoder::new(
+            std::fs::File::create(&part)?,
+            flate2::Compression::default(),
+        );
+        std::io::copy(&mut std::fs::File::open(runner)?, &mut gz)?;
+        gz.finish()?;
+        std::fs::rename(&part, &to)
+    };
+    match written() {
+        Ok(()) => Some(to),
+        Err(e) => {
+            tracing::warn!("couldn't pack the runner, so it's sent as it is: {e}");
+            None
+        }
+    }
+}
+
+const READ_BYTES: usize = 64 << 10;
+
 pub async fn send_runner() -> Response {
-    let Some(p) = runner_path() else {
+    send_file(runner_path(), || {}).await
+}
+
+async fn send_file(path: Option<PathBuf>, sent: impl Fn() + Send + 'static) -> Response {
+    let Some(p) = path else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let Ok(file) = tokio::fs::File::open(&p).await else {
         return (StatusCode::NOT_FOUND, "the hub has no runner binary").into_response();
     };
     let len = file.metadata().await.ok().map(|m| m.len());
-    let stream = tokio_util::io::ReaderStream::new(file);
+    let stream = tokio_util::io::ReaderStream::with_capacity(file, READ_BYTES);
+    let stream = futures_util::StreamExt::inspect(stream, move |_| sent());
     let mut builder = Response::builder().header("content-type", "application/octet-stream");
     if let Some(len) = len {
         builder = builder.header("content-length", len);

@@ -2092,3 +2092,41 @@ async fn a_message_taken_back_by_stop_raises_no_error_when_its_wake_fails_later(
     assert_eq!(notices(&hub, t).await, Vec::<String>::new());
     assert_eq!(thread_status(&hub, t).await, ThreadStatus::Idle);
 }
+
+#[tokio::test]
+async fn a_new_machine_is_waited_for_as_long_as_it_downloads_its_runner() {
+    let dir = tempfile::tempdir().unwrap();
+    let runner = dir.path().join("a-runner");
+    std::fs::write(&runner, b"runner").unwrap();
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("CORRA_RUNNER_BIN", &runner);
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    let at = url.replace("ws://", "http://").replace("/runner", "");
+    *fake.status.lock().unwrap() = ProviderStatus::Running;
+    let token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Creating, &token).await;
+    let waiting = {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            corra_hub::providers::await_runner(&hub, fake.as_ref(), m, "box-1").await
+        })
+    };
+    let later = async |minutes: u64| {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(minutes * 60)).await;
+        tokio::time::resume();
+    };
+    for _ in 0..3 {
+        let sent = reqwest::Client::new()
+            .get(format!("{at}/dist/runner"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sent.bytes().await.unwrap(), "runner");
+        later(4).await;
+        assert!(!waiting.is_finished());
+    }
+    later(2).await;
+    waiting.await.unwrap().unwrap_err();
+}
