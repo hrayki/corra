@@ -23,8 +23,9 @@ test("programs and shortcuts are never offered to open", () => {
     assert.ok(!opens(file), file);
 });
 
-test("a finished file that was deleted since is offered again, and a strange download is left alone", () => {
+test("a finished file that was deleted since is offered again, and a strange download is left alone", (t) => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "corra-downloads-"));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
   const heard: Downloading[] = [];
   const downloads = new Downloads(
     () => folder,
