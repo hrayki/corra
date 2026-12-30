@@ -137,3 +137,29 @@ test('a terminal that comes back never takes the keys of someone typing elsewher
     await context.close()
   }
 })
+
+test('a very long diff draws its first lines and the rest when asked, and copies whole', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, permissions: ['clipboard-read', 'clipboard-write'] })
+  const page = await context.newPage()
+  try {
+    await page.goto(`${base}tests/panel/index.html`)
+    await page.getByRole('tab', { name: 'Changes' }).click()
+    await page.getByRole('button', { name: /lock\.yaml/ }).click()
+    const lines = page.locator('[data-line]')
+    const more = page.getByRole('button', { name: /^Show more/ })
+    await more.waitFor()
+    assert.equal(await lines.count(), 500)
+    assert.match(await more.innerText(), /1,200 lines left/)
+    await page.evaluate(() => window.copyFrom('[data-line]'))
+    await page.waitForFunction(async () => (await navigator.clipboard.readText()).includes('+line 1700'))
+    const first = await lines.first().elementHandle()
+    await more.click()
+    assert.equal(await lines.count(), 1500)
+    assert.equal(await first!.evaluate((el) => el.isConnected), true, 'the lines already shown were drawn again')
+    await more.click()
+    assert.equal(await lines.count(), 1700)
+    assert.equal(await more.count(), 0)
+  } finally {
+    await context.close()
+  }
+})

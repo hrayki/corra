@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, on } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, on } from 'solid-js'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
 import { errorText } from '../../lib/action'
 import { createKept } from '../../lib/kept'
@@ -11,6 +11,7 @@ import { isFile, copies } from '../rightclick'
 import { machineAway, threadMachine } from '../../lib/machines'
 import { NOT_KEPT, WakeNotice } from './WakeNotice'
 import { FileIcon } from '../fileicon'
+import { ShowMore, drawnLines } from '../longlist'
 
 function plainGit(stderr: string) {
   if (/cannot change to|not a git repository|No such file or directory/i.test(stderr))
@@ -150,18 +151,24 @@ function LazyFile(props: { thread: string; repo: string; base: string; f: Change
 const diffText = (f: FileDiff) => f.hunks.flatMap((h) => [h.header, ...h.lines.map((l) => l.kind + l.text)].filter(Boolean)).join('\n')
 
 function Hunks(props: { f: FileDiff }) {
+  const { room, more } = drawnLines()
+  const from = createMemo(() => {
+    let line = 0
+    return props.f.hunks.map((h) => (line += h.lines.length) - h.lines.length)
+  })
+  const all = () => props.f.hunks.reduce((n, h) => n + h.lines.length, 0)
   return (
     <Show when={!props.f.binary} fallback={<p class="px-3 pb-2 text-[12px] text-mute">Binary file</p>}>
       <div ref={(el) => copies(el, 'Copy diff', () => diffText(props.f))} class="overflow-x-auto pb-1 font-mono text-[12px] leading-[1.5]">
         <For each={props.f.hunks}>
           {(h, hi) => (
-            <>
+            <Show when={from()[hi()] < room()}>
               <Show when={hi() > 0 || h.header}>
                 <div class="bg-panel px-3 py-0.5 text-[11px] text-faint">{h.header || '⋯'}</div>
               </Show>
-              <For each={h.lines}>
+              <For each={h.lines.slice(0, room() - from()[hi()])}>
                 {(l) => (
-                  <div class="flex min-w-max" classList={{ 'bg-ok/10': l.kind === '+', 'bg-bad/10': l.kind === '-' }}>
+                  <div data-line class="flex min-w-max" classList={{ 'bg-ok/10': l.kind === '+', 'bg-bad/10': l.kind === '-' }}>
                     <span class="num w-10 shrink-0 pr-2 text-right text-faint select-none">{l.old ?? ''}</span>
                     <span class="num w-10 shrink-0 pr-2 text-right text-faint select-none">{l.new ?? ''}</span>
                     <span class="w-4 shrink-0 select-none" classList={{ 'text-ok': l.kind === '+', 'text-bad': l.kind === '-' }}>
@@ -171,10 +178,11 @@ function Hunks(props: { f: FileDiff }) {
                   </div>
                 )}
               </For>
-            </>
+            </Show>
           )}
         </For>
       </div>
+      <ShowMore left={all() - room()} what="lines" onMore={more} />
     </Show>
   )
 }

@@ -5,6 +5,7 @@ import { shortPath } from '../lib/format'
 import { Picture, isPicture, pictureSrc } from './pictures'
 import { highlightCode, langOfPath } from '../lib/markdown'
 import { copies } from './rightclick'
+import { ShowMore, drawnLines } from './longlist'
 
 export function ToolDetail(props: { name: string; input: JsonValue | null | undefined; output?: ToolOutput | null }) {
   const name = () => props.name
@@ -151,8 +152,9 @@ export function lineDiff(a: string, b: string): Line[] {
 }
 
 function Patch(props: { text: string; added: boolean; removed: boolean }) {
+  const { room, more } = drawnLines()
   const signed = () => /^@@/m.test(props.text)
-  const lines = () => props.text.replace(/\n$/, '').split('\n')
+  const lines = createMemo(() => props.text.replace(/\n$/, '').split('\n'))
   const sign = (l: string) => (signed() ? l[0] : props.added ? '+' : props.removed ? '-' : ' ')
   return (
     <div
@@ -160,7 +162,7 @@ function Patch(props: { text: string; added: boolean; removed: boolean }) {
       ref={(el) => copies(el, 'Copy diff', () => props.text)}
       class="max-h-80 overflow-auto rounded-lg border border-line py-1 font-mono text-[12px] leading-[1.5]"
     >
-      <For each={lines()}>
+      <For each={lines().slice(0, room())}>
         {(l) => (
           <div class="flex px-2" classList={{ 'bg-ok/10': sign(l) === '+', 'bg-bad/10': sign(l) === '-', 'text-faint': sign(l) === '@' }}>
             <span class="w-4 shrink-0 select-none" classList={{ 'text-ok': sign(l) === '+', 'text-bad': sign(l) === '-' }}>
@@ -170,11 +172,13 @@ function Patch(props: { text: string; added: boolean; removed: boolean }) {
           </div>
         )}
       </For>
+      <ShowMore left={lines().length - room()} what="lines" onMore={more} />
     </div>
   )
 }
 
 export function MiniDiff(props: { before: string; after: string }) {
+  const { room, more } = drawnLines()
   const lines = createMemo(() => lineDiff(props.before, props.after))
   return (
     <div
@@ -188,7 +192,7 @@ export function MiniDiff(props: { before: string; after: string }) {
       }
       class="max-h-80 overflow-auto rounded-lg border border-line py-1 font-mono text-[12px] leading-[1.5]"
     >
-      <For each={lines()}>
+      <For each={lines().slice(0, room())}>
         {(l) => (
           <div class="flex px-2" classList={{ 'bg-ok/10': l.t === '+', 'bg-bad/10': l.t === '-' }}>
             <span
@@ -201,6 +205,7 @@ export function MiniDiff(props: { before: string; after: string }) {
           </div>
         )}
       </For>
+      <ShowMore left={lines().length - room()} what="lines" onMore={more} />
     </div>
   )
 }
