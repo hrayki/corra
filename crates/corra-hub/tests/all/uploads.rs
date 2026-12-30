@@ -427,6 +427,43 @@ async fn the_files_of_one_message_reach_a_computer_side_by_side_and_in_order() {
 }
 
 #[tokio::test]
+async fn a_message_waits_for_the_files_of_the_one_before_it() {
+    let o = offline_computer().await;
+    let file = hold(&o, "one.txt").await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let live = std::collections::HashSet::from([o.thread]);
+    o.hub.attach_runner(o.machine, tx, live).await;
+    o.hub.mark_prepared(o.machine, o.project);
+    let say = |text: &str| InputPart::Text { text: text.into() };
+    let first = vec![say("first"), file];
+    o.hub.send(o.thread, first, None, false).await.unwrap();
+    let upload = loop {
+        if let HubMsg::Request {
+            id,
+            body: RunnerRequest::ReceiveUpload { .. },
+        } = rx.recv().await.unwrap()
+        {
+            break id;
+        }
+    };
+    o.hub
+        .send(o.thread, vec![say("second")], None, false)
+        .await
+        .unwrap();
+    crate::all_quiet().await;
+    let landed = serde_json::json!({ "name": "one.txt", "path": "one.txt", "size": 7 });
+    o.hub.resolve_pending(o.machine, upload, Ok(landed));
+    let mut said = vec![];
+    while said.len() < 2 {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv());
+        if let HubMsg::Prompt { input, .. } = msg.await.unwrap().unwrap() {
+            said.push(input[0].clone());
+        }
+    }
+    assert_eq!(said, [say("first"), say("second")]);
+}
+
+#[tokio::test]
 async fn a_machine_cant_name_a_hub_copy_in_what_it_records() {
     let o = offline_computer().await;
     let sha = o.hub.put_blob(b"someone else's".to_vec()).await.unwrap();

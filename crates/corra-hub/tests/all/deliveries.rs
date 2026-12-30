@@ -1142,6 +1142,42 @@ async fn a_message_left_by_a_restart_goes_even_if_its_thread_got_a_machine_since
 }
 
 #[tokio::test]
+async fn a_message_goes_after_an_earlier_one_the_machine_never_got() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine) = setup(dir.path()).await;
+    let mut rx = connect(&hub, machine, &[thread]).await;
+    let input = serde_json::to_string(&text("first")).unwrap();
+    crate::db_file(dir.path())
+        .execute(
+            "INSERT INTO deliveries (id, thread, input, at) VALUES ('left', ?1, ?2, ?3)",
+            rusqlite::params![thread.to_string(), input, now_ms()],
+        )
+        .unwrap();
+    hub.send(thread, text("second"), None, false).await.unwrap();
+    assert_eq!(delivery_of(&got(&mut rx).await).as_deref(), Some("left"));
+    let second = delivery_of(&got(&mut rx).await);
+    assert!(second.is_some_and(|id| id != "left"));
+}
+
+#[tokio::test]
+async fn a_message_waits_behind_one_still_waiting_for_the_computer_that_just_came_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread, machine) = setup(dir.path()).await;
+    let _rx = connect(&hub, machine, &[thread]).await;
+    let input = serde_json::to_string(&text("first")).unwrap();
+    crate::db_file(dir.path())
+        .execute(
+            "INSERT INTO queue (thread, id, input, at, waits_for, for_this_turn) VALUES (?1, 'first', ?2, ?3, ?4, 1)",
+            rusqlite::params![thread.to_string(), input, now_ms(), machine.to_string()],
+        )
+        .unwrap();
+    hub.send(thread, text("second"), None, false).await.unwrap();
+    let queued = hub.queued(thread).await;
+    assert_eq!(queued.len(), 2, "{queued:?}");
+    assert_eq!(queued[0].id, "first");
+}
+
+#[tokio::test]
 async fn a_thread_with_an_open_question_waits_whatever_its_runner_says() {
     let dir = tempfile::tempdir().unwrap();
     let (hub, thread, machine, _rx) = idle_and_connected(dir.path()).await;

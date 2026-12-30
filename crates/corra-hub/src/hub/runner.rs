@@ -215,6 +215,12 @@ impl Hub {
         runners.get(&machine).ok_or(NoAnswer::Gone)?.send(msg)
     }
 
+    pub(super) fn send_on(&self, machine: MachineId, conn_id: u64, msg: HubMsg) -> Result<()> {
+        let runners = self.runners.lock().unwrap();
+        let conn = runners.get(&machine).filter(|c| c.conn_id == conn_id);
+        conn.ok_or(NoAnswer::Gone)?.send(msg)
+    }
+
     pub async fn runner_request(&self, machine: MachineId, body: RunnerRequest) -> Result<Value> {
         self.runner_request_timeout(machine, body, Duration::from_secs(30))
             .await
@@ -1382,6 +1388,10 @@ impl Hub {
                 github: None,
             },
         );
+        self.handed
+            .lock()
+            .unwrap()
+            .retain(|_, on| runners.values().any(|c| c.conn_id == *on));
         true
     }
 

@@ -174,7 +174,7 @@ impl Hub {
             Landing::Own(m) => {
                 self.may_land(approved, m.id).await?;
                 if self.offline_paired(&m) {
-                    bail!("{} is offline", m.name);
+                    bail!(NoAnswer::Gone);
                 }
                 if let Err(e) = self.bring_up(&p, &Landing::Own(m.clone())).await {
                     if self.providers.ours(&p, &m)

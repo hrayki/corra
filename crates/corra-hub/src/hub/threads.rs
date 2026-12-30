@@ -101,6 +101,17 @@ fn maybe_stray(c: &rusqlite::Connection, quiet_since: i64) -> rusqlite::Result<V
     found.filter_map(Result::transpose).collect()
 }
 
+struct Waiting {
+    id: String,
+    may_go: bool,
+}
+
+enum Go {
+    On(u64),
+    Went,
+    After(String, Delivery),
+}
+
 struct Forked {
     thread: ThreadId,
     session: String,
@@ -199,24 +210,22 @@ impl Hub {
         let found = self
             .db
             .read(move |c| {
-                c.prepare(
-                    "SELECT id, thread, input, at, approved FROM deliveries ORDER BY at, rowid",
-                )?
-                .query_map([], |r| {
-                    Ok((
-                        r.get(0)?,
-                        Delivery {
-                            thread: uuid(r.get(1)?),
-                            input: from_json(2, r.get(2)?)?,
-                            at: r.get(3)?,
-                            approved: r
-                                .get::<_, Option<String>>(4)?
-                                .map(|s| from_json(4, s))
-                                .transpose()?,
-                        },
-                    ))
-                })?
-                .readable("the messages on their way")
+                c.prepare("SELECT id, thread, input, at, approved FROM deliveries ORDER BY rowid")?
+                    .query_map([], |r| {
+                        Ok((
+                            r.get(0)?,
+                            Delivery {
+                                thread: uuid(r.get(1)?),
+                                input: from_json(2, r.get(2)?)?,
+                                at: r.get(3)?,
+                                approved: r
+                                    .get::<_, Option<String>>(4)?
+                                    .map(|s| from_json(4, s))
+                                    .transpose()?,
+                            },
+                        ))
+                    })?
+                    .readable("the messages on their way")
             })
             .await;
         found.unwrap_or_else(|e| {
@@ -337,7 +346,7 @@ impl Hub {
         let mut left = vec![];
         for (id, d) in self.deliveries().await {
             let going = self.unhanded.lock().unwrap().contains_key(&id);
-            let handed = self.handed.lock().unwrap().contains(&id);
+            let handed = self.handed.lock().unwrap().contains_key(&id);
             if !going && !handed {
                 left.push((id, d));
             }
@@ -1003,7 +1012,7 @@ impl Hub {
 
     async fn taken_back(&self, delivery: &str) -> Result<()> {
         loop {
-            let taken = self.taken_back.notified();
+            let taken = self.moved_on.notified();
             tokio::pin!(taken);
             taken.as_mut().enable();
             if !self.pending_delivery(delivery).await? {
@@ -1224,23 +1233,31 @@ impl Hub {
         {
             return Ok(None);
         }
-        let Some(id) = self.first_for_this_turn(thread).await? else {
+        let Some(first) = self.first_for_this_turn(thread).await?.filter(|w| w.may_go) else {
             return Ok(None);
         };
-        let going = self.next_delivery(thread, Some(&id)).await?;
+        let going = self.next_delivery(thread, Some(&first.id)).await?;
         Ok(Some(match going {
             Some((item, (delivery, d))) => self.dispatch(delivery, d, Some(item.id)),
             None => tokio::spawn(async {}),
         }))
     }
 
-    async fn first_for_this_turn(&self, thread: ThreadId) -> Result<Option<String>> {
+    async fn first_for_this_turn(&self, thread: ThreadId) -> Result<Option<Waiting>> {
         self.db
             .read(move |c| {
                 c.query_row(
-                    "SELECT id FROM queue WHERE thread = ?1 AND for_this_turn = 1 AND waits_for IS NULL ORDER BY seq LIMIT 1",
+                    "SELECT q.id, q.waits_for IS NULL FROM queue q JOIN threads t ON t.id = q.thread
+                      WHERE q.thread = ?1 AND q.for_this_turn = 1
+                        AND (q.waits_for IS NULL OR q.waits_for = t.machine)
+                      ORDER BY q.seq LIMIT 1",
                     [thread.to_string()],
-                    |r| r.get(0),
+                    |r| {
+                        Ok(Waiting {
+                            id: r.get(0)?,
+                            may_go: r.get(1)?,
+                        })
+                    },
                 )
                 .optional()
             })
@@ -1322,13 +1339,16 @@ impl Hub {
     }
 
     fn release_delivery(&self, thread: ThreadId) {
-        let mut d = self.delivering.lock().unwrap();
-        if let Some(n) = d.get_mut(&thread) {
-            *n -= 1;
-            if *n == 0 {
-                d.remove(&thread);
+        {
+            let mut d = self.delivering.lock().unwrap();
+            if let Some(n) = d.get_mut(&thread) {
+                *n -= 1;
+                if *n == 0 {
+                    d.remove(&thread);
+                }
             }
         }
+        self.moved_on.notify_waiters();
     }
 
     async fn deliver_tracked_claimed(self: &Arc<Self>, id: String, d: Delivery) -> Result<bool> {
@@ -1579,12 +1599,28 @@ impl Hub {
                 .await;
         }
         let mut spec = self.build_start_spec(thread, machine, &t).await?;
-        let _guard = lock_of(&self.sends, thread).await;
-        if !self.still_delivering(thread, &delivery).await?
-            || !self.note_goes(thread, &delivery).await?
-        {
-            return Ok(false);
-        }
+        let (_guard, conn) = loop {
+            let moved_on = self.moved_on.notified();
+            tokio::pin!(moved_on);
+            moved_on.as_mut().enable();
+            let guard = lock_of(&self.sends, thread).await;
+            if !self.still_delivering(thread, &delivery).await?
+                || !self.note_goes(thread, &delivery).await?
+            {
+                return Ok(false);
+            }
+            match self.turn_to_go(thread, machine, &delivery).await? {
+                Go::On(conn) => break (guard, conn),
+                Go::Went => return Ok(true),
+                Go::After(id, d) => {
+                    if !self.unhanded.lock().unwrap().contains_key(&id) {
+                        self.redeliver(vec![(id, d)]);
+                    }
+                }
+            }
+            drop(guard);
+            moved_on.await;
+        };
         self.tell_unsaid(&t).await?;
         if let Some(now) = self.db.thread(thread).await? {
             spec.settings = now.settings;
@@ -1593,24 +1629,36 @@ impl Hub {
             .version_for(spec.agent, spec.settings.model.as_ref())
             .await;
         drop(unhanded);
-        self.handed.lock().unwrap().insert(delivery.clone());
-        let sent = self.send_runner(
+        self.send_on(
             machine,
+            conn,
             HubMsg::Prompt {
                 spec: Box::new(spec),
                 input,
                 delivery: delivery.clone(),
             },
-        );
-        if sent.is_err() {
-            self.handed.lock().unwrap().remove(&delivery);
-        }
-        sent?;
+        )?;
+        self.handed.lock().unwrap().insert(delivery, conn);
+        self.moved_on.notify_waiters();
         self.now_live(machine, thread);
         if let Some(hub) = self.me() {
             hub.tell_running(thread).await?;
         }
         Ok(true)
+    }
+
+    async fn turn_to_go(&self, thread: ThreadId, machine: MachineId, delivery: &str) -> Result<Go> {
+        let conn = self.runner_conn(machine).ok_or(NoAnswer::Gone)?;
+        let went = |id: &str| self.handed.lock().unwrap().get(id) == Some(&conn);
+        if went(delivery) {
+            return Ok(Go::Went);
+        }
+        let recorded = self.deliveries().await.into_iter();
+        let mut left = recorded.filter(|(id, d)| d.thread == thread && !went(id));
+        Ok(match left.next() {
+            Some((id, d)) if id != delivery => Go::After(id, d),
+            Some(_) | None => Go::On(conn),
+        })
     }
 
     async fn note_goes(&self, thread: ThreadId, delivery: &str) -> Result<bool> {
