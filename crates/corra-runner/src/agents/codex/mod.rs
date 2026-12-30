@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use corra_proto::runner::AgentLaunch;
+use corra_proto::settings::BYPASS_EVERYTHING;
 use corra_proto::{AgentKind, valid_session_id};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -313,6 +314,7 @@ fn mode_policy(permission_mode: Option<&str>) -> Option<Policy> {
     let codex = corra_proto::HarnessInfo::of(corra_proto::AgentKind::Codex);
     let (approval, sandbox, reviewer) = match permission_mode.unwrap_or(&codex.default_mode) {
         "bypassPermissions" => ("never", "danger-full-access", "user"),
+        BYPASS_EVERYTHING => ("on-request", "danger-full-access", "user"),
         "agent" => ("on-request", "workspace-write", "auto_review"),
         "workspace-write" => ("on-request", "workspace-write", "user"),
         "read-only" | "plan" | ACCEPT_EDITS => ("on-request", "read-only", "user"),

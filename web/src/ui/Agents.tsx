@@ -106,7 +106,7 @@ export function AgentRow(props: { thread?: string; item: ItemView; kids?: Map<st
           <span class="flex items-baseline gap-2 text-[13px]">
             <span class="min-w-0 truncate font-medium text-ink">{a().description}</span>
             <Show when={who(a(), props.thread)}>
-              <span class="min-w-0 shrink-[100] truncate text-[12px] text-faint">{who(a(), props.thread)}</span>
+              <span class="min-w-0 shrink-[100] truncate text-[12px] text-faint max-md:hidden">{who(a(), props.thread)}</span>
             </Show>
           </span>
           <span class="flex items-baseline gap-1.5 text-[12.5px] text-mute">

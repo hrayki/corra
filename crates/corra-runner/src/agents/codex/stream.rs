@@ -438,13 +438,57 @@ pub fn tool_view(item: &Value) -> Option<ToolView> {
     }
 }
 
+pub fn typed(command: &Value) -> Value {
+    let Some(whole) = command.as_str() else {
+        return command.clone();
+    };
+    let script = whole.split_once(" -lc ").or(whole.split_once(" -c "));
+    let Some((shell, script)) = script else {
+        return command.clone();
+    };
+    let named = shell.rsplit('/').next().unwrap_or(shell);
+    if !["bash", "sh", "zsh"].contains(&named) {
+        return command.clone();
+    }
+    unquoted(script).map_or_else(|| command.clone(), Value::String)
+}
+
+fn unquoted(word: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => loop {
+                match chars.next()? {
+                    '\'' => break,
+                    c => out.push(c),
+                }
+            },
+            '"' => loop {
+                match chars.next()? {
+                    '"' => break,
+                    '\\' => match chars.next()? {
+                        c @ ('"' | '\\' | '$' | '`') => out.push(c),
+                        c => out.extend(['\\', c]),
+                    },
+                    c => out.push(c),
+                }
+            },
+            '\\' => out.push(chars.next()?),
+            c if c.is_whitespace() => return None,
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
 fn command_view(item: &Value) -> Option<ToolView> {
     let status = item["status"].as_str().unwrap_or("");
     let exit = item["exitCode"].as_i64();
     Some(ToolView {
         name: "Bash".into(),
         input: json!({
-            "command": item["command"],
+            "command": typed(&item["command"]),
             "cwd": item["cwd"],
         }),
         output: item["aggregatedOutput"].as_str().unwrap_or("").to_string(),

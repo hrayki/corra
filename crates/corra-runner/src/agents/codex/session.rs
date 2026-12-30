@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use anyhow::{Result, anyhow, bail};
+use corra_proto::settings::BYPASS_EVERYTHING;
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -898,7 +899,7 @@ async fn apply_settings(
         ctx.out.event(Event::SettingsChanged { settings: changed });
         announce(ctx, st, driver);
     }
-    if st.settings.permission_mode.as_deref() == Some("bypassPermissions") {
+    if bypassing(st) {
         let ids: Vec<String> = st
             .asks
             .iter()
@@ -1879,7 +1880,8 @@ fn granted(permissions: &Value) -> Value {
 }
 
 fn bypassing(st: &State) -> bool {
-    st.settings.permission_mode.as_deref() == Some("bypassPermissions")
+    let mode = st.settings.permission_mode.as_deref();
+    matches!(mode, Some("bypassPermissions" | BYPASS_EVERYTHING))
 }
 
 async fn on_command_approval(
@@ -1897,7 +1899,7 @@ async fn on_command_approval(
     let turn = route.turn.clone();
     let request_id = format!("codex-{}", uuid::Uuid::now_v7());
     let mut input = json!({
-        "command": params["command"],
+        "command": super::stream::typed(&params["command"]),
         "cwd": params["cwd"],
     });
     if let Some(reason) = params["reason"].as_str().filter(|s| !s.is_empty()) {

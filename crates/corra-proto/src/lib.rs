@@ -515,7 +515,14 @@ impl HarnessInfo {
                     mode("acceptEdits", "Accept edits", Edits),
                     mode("workspace-write", "Workspace access", Workspace),
                     mode("plan", "Plan", Read),
-                    mode("bypassPermissions", "Full access", Full),
+                    Choice {
+                        hint: Some("Never asks, but refuses rm -f".into()),
+                        ..mode("bypassPermissions", "Full access", Full)
+                    },
+                    Choice {
+                        hint: Some("Never asks and refuses nothing".into()),
+                        ..mode(settings::BYPASS_EVERYTHING, "Bypass everything", Full)
+                    },
                 ],
                 default_mode: "agent".into(),
                 ..base

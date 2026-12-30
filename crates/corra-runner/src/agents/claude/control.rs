@@ -22,7 +22,7 @@ pub(super) async fn on_control_request(
         "can_use_tool" => {
             let tool = req["tool_name"].as_str().unwrap_or_default().to_string();
             let input = req["input"].clone();
-            if deletes_unasked(ctx, st, &tool, &req["decision_reason"]) {
+            if unasked(ctx, st, &tool, req) {
                 return answer(
                     proc,
                     &id,
@@ -98,25 +98,31 @@ fn for_session(req: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn deletes_unasked(ctx: &SessionCtx, st: &State, tool: &str, reason: &Value) -> bool {
+fn unasked(ctx: &SessionCtx, st: &State, tool: &str, req: &Value) -> bool {
     let set = |v: &str| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
-    let asked_for = || {
+    let deletes_too = || {
         let given = ctx.spec.agent_env.iter().find(|(k, _)| k == SKIP_EVEN_MORE);
         match given {
             Some((_, v)) => set(v),
             None => std::env::var(SKIP_EVEN_MORE).is_ok_and(|v| set(&v)),
         }
     };
-    let unasked = match st.settings.permission_mode.as_deref() {
-        Some(BYPASS_EVERYTHING) => true,
-        Some("bypassPermissions") => asked_for(),
+    let reason = req["decision_reason"].as_str().unwrap_or_default();
+    let reason = reason.to_lowercase();
+    match st.settings.permission_mode.as_deref() {
+        Some(BYPASS_EVERYTHING) => {
+            let kind = req["decision_reason_type"].as_str();
+            !matches!(tool, "AskUserQuestion" | "ExitPlanMode")
+                && !matches!(kind, Some("rule" | "hook"))
+                && !reason.contains("permission rule")
+        }
+        Some("bypassPermissions") => {
+            matches!(tool, "Bash" | "Monitor")
+                && reason.contains("dangerous rm operation")
+                && deletes_too()
+        }
         _ => false,
-    };
-    unasked
-        && matches!(tool, "Bash" | "Monitor")
-        && reason
-            .as_str()
-            .is_some_and(|r| r.to_lowercase().contains("dangerous rm operation"))
+    }
 }
 
 async fn answer(proc: &mut Proc, request: &str, body: Value) -> Result<()> {

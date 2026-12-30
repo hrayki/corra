@@ -615,15 +615,18 @@ async fn a_corra_tool_called_through_claude_code_reaches_the_hub_in_its_turn_and
 }
 
 #[tokio::test]
-async fn only_bypass_everything_makes_risky_deletes_without_asking() {
+async fn only_bypass_everything_never_asks() {
     let rm =
         "Dangerous rm operation on statically-unresolvable target: command substitution output";
+    let slow = "Checking this command took too long, and it may remove files. This requires explicit approval.";
     let rule = "Permission rule Bash(git push:*) requires confirmation for this command.";
     let skip = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS";
     for (mode, var, reason, asks) in [
         ("bypassEverything", None, rm, false),
         ("bypassEverything", Some("0"), rm, false),
+        ("bypassEverything", None, slow, false),
         ("bypassEverything", None, rule, true),
+        ("bypassPermissions", Some("1"), slow, true),
         ("acceptEdits", None, rm, true),
         ("bypassPermissions", Some("0"), rm, true),
         ("bypassPermissions", Some("1"), rm, false),

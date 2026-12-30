@@ -107,14 +107,15 @@ Each permission mode has an access level: what it lets the agent do without aski
 - **Workspace**: edits files and runs commands in a sandbox that can write only the workspace; asks to go outside it.
 - **Reviewed**: a model approves or refuses what would otherwise ask.
 - **Unchecked**: runs commands without asking and without a sandbox.
-- **Full**: never asks. Claude Code's Bypass permissions still asks before an `rm` it can't check; its Bypass everything
-  doesn't.
+- **Full**: never asks. Claude Code's Bypass permissions still asks before an `rm` it can't check, or when checking a
+  command takes it too long, and Codex's Full access refuses `rm -f` by itself. Their Bypass everything does neither: the
+  runner says yes to whatever the agent would ask, except your own `ask` rules and hooks in Claude Code.
 
 | Harness     | Read              | Edits        | Workspace        | Reviewed        | Unchecked       | Full                                  |
 | ----------- | ----------------- | ------------ | ---------------- | --------------- | --------------- | ------------------------------------- |
 | Claude Code | **Manual**, Plan  | Accept edits |                  | Auto            |                 | Bypass permissions, Bypass everything |
 | Antigravity | **Default**, Plan | Accept edits |                  | Auto            |                 | Bypass permissions |
-| Codex       | Read-only, Plan   | Accept edits | Workspace access | **Auto review** |                 | Full access        |
+| Codex       | Read-only, Plan   | Accept edits | Workspace access | **Auto review** |                 | Full access, Bypass everything |
 | OpenCode    | Ask first, Plan   | Accept edits |                  |                 | **Build**       | Bypass permissions |
 
 The mode in bold is the default. OpenCode's Ask first and Accept edits are Corra's own: its Build agent with permission

@@ -50,14 +50,15 @@ fn codex_compacts_before_its_window_is_full() {
 fn only_bypass_leaves_the_sandbox_and_reading_and_planning_never_write() {
     for mode in corra_proto::HarnessInfo::of(corra_proto::AgentKind::Codex).modes {
         let policy = mode_policy(Some(&mode.id)).unwrap();
-        let bypass = mode.id == "bypassPermissions";
+        let bypass = ["bypassPermissions", "bypassEverything"].contains(&mode.id.as_str());
         assert_eq!(
             policy.sandbox == "danger-full-access",
             bypass,
             "{}",
             mode.id
         );
-        assert_eq!(policy.approval == "never", bypass, "{}", mode.id);
+        let refuses = mode.id == "bypassPermissions";
+        assert_eq!(policy.approval == "never", refuses, "{}", mode.id);
         let reads = ["read-only", "plan", "acceptEdits"].contains(&mode.id.as_str());
         assert_eq!(policy.sandbox == "read-only", reads, "{}", mode.id);
     }
@@ -931,4 +932,21 @@ fn a_command_that_never_stops_printing_keeps_its_end() {
     }
     super::session::keep_end(&mut output, "done");
     assert!(output.ends_with("édone"));
+}
+
+#[test]
+fn a_command_shows_as_it_was_written_without_the_shell_around_it() {
+    for (given, shown) in [
+        ("/bin/bash -lc 'sleep 60'", "sleep 60"),
+        ("/bin/bash -lc ls", "ls"),
+        (r#"bash -lc "echo \"hi\" $HOME""#, r#"echo "hi" $HOME"#),
+        (r"/bin/zsh -c 'it'\''s'", "it's"),
+        ("sh -c 'a\nb'", "a\nb"),
+        ("python -c 'print(1)'", "python -c 'print(1)'"),
+        ("bash -lc 'a' b", "bash -lc 'a' b"),
+        ("bash -lc 'open", "bash -lc 'open"),
+        ("rm x", "rm x"),
+    ] {
+        assert_eq!(super::stream::typed(&json!(given)), json!(shown), "{given}");
+    }
 }

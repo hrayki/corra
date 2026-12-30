@@ -638,3 +638,22 @@ test('a discarded dictation stops at the hub, and Undo brings its words back', (
     await page.getByRole('button', { name: 'Undo' }).click()
     assert.equal(await draft.inputValue(), 'Water the plants.')
   }))
+
+test('on a phone everything beside the message stays on screen while the agent works', async () => {
+  for (const width of [360, 412]) {
+    const context = await browser.newContext({ viewport: { width, height: 800 }, hasTouch: true })
+    const page = await context.newPage()
+    try {
+      await page.goto(`${base}tests/composer/index.html`)
+      await page.getByRole('button', { name: 'Open d' }).click()
+      await page.getByRole('textbox').fill('and one more thing')
+      for (const name of ['Attach files', 'Permissions', 'Model and effort', 'Stop', 'Queue']) {
+        const box = (await page.getByLabel(name, { exact: true }).last().boundingBox())!
+        assert.ok(box.x >= 0 && box.x + box.width <= width, `${name} ends at ${box.x + box.width} of ${width}`)
+      }
+      await page.getByText('Bypass all').waitFor()
+    } finally {
+      await context.close()
+    }
+  }
+})

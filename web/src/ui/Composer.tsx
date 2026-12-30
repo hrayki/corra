@@ -495,7 +495,7 @@ export function InputBox(props: {
       <div
         data-ui="composer"
         ref={box}
-        class="@container grid grid-cols-[auto_minmax(0,1fr)_auto] items-center rounded-2xl border shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-colors duration-100"
+        class="@container grid grid-cols-[minmax(0,auto)_minmax(0,1fr)_auto] items-center rounded-2xl border shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-colors duration-100"
         classList={{ 'outline-2 outline-offset-2 outline-accent': filesOver() }}
       >
         <Show when={props.input.images().length || props.input.files().length || props.input.uploaded().length}>
@@ -869,7 +869,7 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
           }
           right={(mic) => (
             <>
-              <ContextPill thread={props.thread.id} class={boxButton} />
+              <ContextPill thread={props.thread.id} class={`${boxButton} ${busy() && input.hasContent() ? '@max-md:hidden' : ''}`} />
               {pickers.model}
               {mic}
               <Show when={busy()}>

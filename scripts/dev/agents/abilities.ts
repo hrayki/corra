@@ -35,6 +35,11 @@ const mode = (lab: Lab, agent: AgentKind, ...wanted: Access[]): string => {
   return pick.id;
 };
 
+const freest = (lab: Lab, agent: AgentKind) => ({
+  permission_mode: lab.harness(agent).modes.findLast((m) => m.access === "full")
+    ?.id,
+});
+
 const free = (lab: Lab, agent: AgentKind) => ({
   permission_mode: mode(lab, agent, "full"),
 });
@@ -287,6 +292,25 @@ export const ABILITIES: Ability[] = [
       await t.answer(again.id, { type: "allow", always: false });
       await t.over();
       assert.ok(fs.existsSync(file), "it ran once allowed");
+    },
+  },
+  {
+    name: "never asks in its freest mode",
+    run: async (lab, agent) => {
+      const t = await lab.talk(agent, freest(lab, agent), "say Ready.");
+      await t.over();
+      const [gone, hook] = ["gone", ".git/hooks/pre-commit"].map((f) =>
+        path.join(lab.notes(agent), f),
+      );
+      fs.mkdirSync(gone);
+      await t.say(
+        `run D=${gone}; for i in 1 2; do rm -rf "$D"; done; (cd / && bash -c "rm -rf $D/$NOTHING") ; echo hi > ${hook}`,
+        "say Done.",
+      );
+      const asked = t.events.filter((e) => e.kind === "request");
+      assert.deepEqual(asked, []);
+      assert.ok(!fs.existsSync(gone), "it deleted");
+      assert.ok(fs.existsSync(hook), "it wrote where others would ask");
     },
   },
   {

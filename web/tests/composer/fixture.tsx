@@ -30,7 +30,15 @@ setState({
   hubLoaded: true,
   speech: { ready: 'nano', sizes: [] },
   harnesses: [
-    { ...blankHarness('claude'), name: 'Claude Code' },
+    {
+      ...blankHarness('claude'),
+      name: 'Claude Code',
+      default_mode: 'default',
+      modes: [
+        { id: 'default', name: 'Manual', access: 'read' },
+        { id: 'bypassEverything', name: 'Bypass everything', access: 'full' },
+      ],
+    },
     { ...blankHarness('codex'), name: 'Codex' },
   ],
   choices: [
@@ -45,7 +53,13 @@ setState({
     },
     { agent: 'codex', version: '1.0.0', models: [{ id: 'gpt', name: 'GPT' }], modes: [] },
   ],
-  threads: { a: thread('a'), b: thread('b'), c: { ...thread('c'), status: 'running' } },
+  live: { d: { context: { used_tokens: 888_000, window_tokens: 1_000_000 } } },
+  threads: {
+    d: { ...thread('d'), status: 'running', settings: { permission_mode: 'bypassEverything', model: 'opus' } },
+    a: thread('a'),
+    b: thread('b'),
+    c: { ...thread('c'), status: 'running' },
+  },
 })
 
 const dictated = async (d: Dictated) => {
@@ -74,6 +88,7 @@ function Fixture() {
       <button onClick={() => setOpen('a')}>Open a</button>
       <button onClick={() => setOpen('b')}>Open b</button>
       <button onClick={() => setOpen('c')}>Open c</button>
+      <button onClick={() => setOpen('d')}>Open d</button>
       <Switch>
         <Match when={open()} keyed>
           {(id) => <Composer thread={state.threads[id]!} />}

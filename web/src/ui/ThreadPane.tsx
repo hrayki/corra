@@ -682,7 +682,7 @@ export function ThreadPane(props: { id: string }) {
             <div class="pointer-events-none relative h-0">
               <button
                 data-ui="button"
-                class="pointer-events-auto absolute -top-11 left-1/2 flex h-8 -translate-x-1/2 items-center gap-1.5 rounded-full border border-line bg-raised px-3 text-[12.5px] text-mute shadow-[var(--shadow)] hover:text-ink"
+                class="pointer-events-auto absolute -top-11 left-1/2 flex h-8 -translate-x-1/2 items-center justify-center gap-1.5 rounded-full border border-line bg-raised px-3 text-[12.5px] max-md:size-9 max-md:p-0 text-mute shadow-[var(--shadow)] hover:text-ink"
                 onClick={() => {
                   held = undefined
                   setStick(true)
@@ -690,7 +690,7 @@ export function ThreadPane(props: { id: string }) {
                 }}
               >
                 <ArrowDown size={13} />
-                Jump to latest
+                <span class="max-md:sr-only">Jump to latest</span>
               </button>
             </div>
           </Show>

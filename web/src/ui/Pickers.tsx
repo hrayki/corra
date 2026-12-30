@@ -154,7 +154,7 @@ export function SettingsPickers(props: {
       <Menu
         label="Permissions"
         side="top"
-        class={`${BYPASS.has(st().mode.id) ? bypass : quiet} shrink-0`}
+        class={`${BYPASS.has(st().mode.id) ? bypass : quiet} min-w-0`}
         items={st().modes.map((m) => ({
           label: m.name,
           detail: m.hint,
@@ -165,8 +165,8 @@ export function SettingsPickers(props: {
         <Show when={BYPASS.has(st().mode.id)} fallback={<HandPalm size={16} class="shrink-0" />}>
           <ShieldOff size={16} class="shrink-0" />
         </Show>
-        <span class="max-md:hidden">{st().mode.name}</span>
-        <span class="md:hidden">{st().mode.id === 'bypassEverything' ? 'Bypass all' : st().mode.name.split(' ')[0]}</span>
+        <span class="min-w-0 truncate max-md:hidden">{st().mode.name}</span>
+        <span class="min-w-0 truncate md:hidden">{st().mode.id === 'bypassEverything' ? 'Bypass all' : st().mode.name.split(' ')[0]}</span>
       </Menu>
     ),
     model: (

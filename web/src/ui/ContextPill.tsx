@@ -41,7 +41,7 @@ export function ContextPill(props: { thread: string; class: string }) {
             }}
           >
             {c().used}
-            <Show when={c().full}>{(full) => <Bar full={full()} class="h-[5px] w-8" />}</Show>
+            <Show when={c().full}>{(full) => <Bar full={full()} class="h-[5px] w-8 @max-md:hidden" />}</Show>
           </button>
           <Show when={open()}>
             <Popup label="Context and cost" style={endOf(at(), 340)} class="p-4" close={() => setOpen(false)}>
