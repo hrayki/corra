@@ -136,6 +136,23 @@ export function safeUploadName(raw: string): string {
   return clean.trim().replace(/^\.+/, "") || "file";
 }
 
+function wholeFile(req: Request): ReadableStream<Uint8Array> | null {
+  const size = req.headers.get("x-corra-size");
+  if (size === null || !req.body) return null;
+  let left = Number(size);
+  return req.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(part, to) {
+        left -= part.byteLength;
+        to.enqueue(part);
+      },
+      flush(to) {
+        if (left > 0) to.error(new Error("the upload was cut short"));
+      },
+    }),
+  );
+}
+
 async function localUpload(
   req: Request,
   u: URL,
@@ -162,9 +179,10 @@ async function localUpload(
   const part = path.join(dir, `.${prefix}-${name}.part`);
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (req.body) {
+    const body = wholeFile(req) ?? req.body;
+    if (body) {
       await pipeline(
-        Readable.fromWeb(req.body as import("node:stream/web").ReadableStream),
+        Readable.fromWeb(body as import("node:stream/web").ReadableStream),
         fs.createWriteStream(part, { mode: 0o600 }),
       );
     } else {
@@ -364,7 +382,15 @@ export async function handleCorraAppRequest(
       method: req.method,
       headers,
     };
-    if (req.method !== "GET" && req.method !== "HEAD") {
+    const file = wholeFile(req);
+    if (file) {
+      Object.assign(init, {
+        body: file,
+        duplex: "half",
+        redirect: "error",
+        window: null,
+      });
+    } else if (req.method !== "GET" && req.method !== "HEAD") {
       init.body = await req.arrayBuffer();
     }
     try {
@@ -398,7 +424,7 @@ export async function handleCorraAppRequest(
       });
     } catch {
       return new Response(JSON.stringify({ error: "Hub unreachable" }), {
-        status: 502,
+        status: file ? 504 : 502,
         headers: {
           "content-type": "application/json",
           "cache-control": "no-store",

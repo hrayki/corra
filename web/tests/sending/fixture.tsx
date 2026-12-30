@@ -1,4 +1,5 @@
-import { UploadCancelled, sendFile, uploadAll } from '../../src/lib/upload'
+import { sendFile, uploadAll } from '../../src/lib/upload'
+import { UploadCancelled } from '../../src/lib/uploaded'
 
 const target = { to: '/upload/t', machine: 'm' }
 const files = new Map<string, File>()

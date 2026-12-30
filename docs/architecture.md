@@ -18,7 +18,9 @@
 - **App** (`web`, SolidJS): the PWA the hub serves. An app on a different build than the hub's saves its drafts and
   reloads.
 - **Desktop** (`desktop`, Electron, Linux x64): loads the bundled `web/dist` locally over `corra-app://local/` and
-  proxies `/auth/`, `/download/`, `/upload/`, `/media/` and `/blob/` requests to the active hub from the main process.
+  proxies `/auth/`, `/download/`, `/upload/`, `/media/` and `/blob/` requests to the active hub from the main process. A
+  file goes on as a stream, with its size in `x-corra-size`: Electron reads one sent by XHR into memory whole, tells
+  nothing of its progress, and ends a cancelled stream as if it were complete, so one shorter than its size is cut off.
   Each window talks to one server: the local runner, over its own pipe through the main process, when the runner is
   paired with the active hub; otherwise the hub, or the runner alone when no hub is set up. The main process tells
   windows when the runner comes or goes, and a window switches between the runner and the hub to follow it. Through the

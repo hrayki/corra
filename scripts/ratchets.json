@@ -103,8 +103,7 @@
   },
   "empty-catch": {
     "desktop/src/main/localSocket.ts": 1,
-    "desktop/src/main/updater.ts": 1,
-    "web/src/lib/upload.ts": 1
+    "desktop/src/main/updater.ts": 1
   },
   "existing-literal": {
     "crates/corra-hub/src/hub/mod.rs": 1,
@@ -163,7 +162,6 @@
     "desktop/tests/desktop.test.ts": 1
   },
   "unsafe-cast": {
-    "web/src/lib/markdown.ts": 1,
     "web/src/ui/Terminal.tsx": 1,
     "web/src/ui/tools.tsx": 1
   }

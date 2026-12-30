@@ -1498,3 +1498,69 @@ test("a computer with a corra-runner too old to name its uploads answers instead
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("an upload reaches the hub while the file is still being read, and one cut short never looks whole", async () => {
+  type Heard = { bytes: number; whole: boolean };
+  const heard: Heard[] = [];
+  let changed = () => {};
+  const until = (is: () => boolean) =>
+    new Promise<void>((done) => {
+      changed = () => is() && done();
+      changed();
+    });
+  const hub = http.createServer((req, res) => {
+    const mine: Heard = { bytes: 0, whole: false };
+    heard.push(mine);
+    req.on("data", (part: Buffer) => {
+      mine.bytes += part.length;
+      changed();
+    });
+    req.on("end", () => {
+      mine.whole = true;
+      res.end("{}");
+      changed();
+    });
+    req.on("error", () => changed());
+  });
+  await new Promise<void>((up) => hub.listen(0, "127.0.0.1", up));
+  const { port } = hub.address() as net.AddressInfo;
+  const upload = (size: number) => {
+    let file!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start: (c) => void (file = c),
+    });
+    const init: RequestInit & { duplex: "half" } = {
+      method: "POST",
+      body,
+      duplex: "half",
+      headers: { "x-corra-size": String(size) },
+    };
+    const answer = handleCorraAppRequest(
+      new Request(`${CORRA_APP_ORIGIN}/upload/t1?name=a.bin`, init),
+      {
+        webDir: () => os.tmpdir(),
+        activeHubUrl: () => `http://127.0.0.1:${port}`,
+      },
+    );
+    return { file, answer };
+  };
+  try {
+    const whole = upload(8);
+    whole.file.enqueue(new Uint8Array(4));
+    await until(() => heard[0]?.bytes === 4);
+    whole.file.enqueue(new Uint8Array(4));
+    whole.file.close();
+    assert.equal((await whole.answer).status, 200);
+    assert.deepEqual(heard[0], { bytes: 8, whole: true });
+
+    const cut = upload(8);
+    cut.file.enqueue(new Uint8Array(4));
+    await until(() => heard[1]?.bytes === 4);
+    cut.file.close();
+    assert.equal((await cut.answer).status, 504);
+    assert.equal(heard[1].whole, false);
+  } finally {
+    hub.closeAllConnections();
+    hub.close();
+  }
+});

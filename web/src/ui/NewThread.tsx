@@ -28,7 +28,7 @@ import {
   useInput,
   type Sent,
 } from './Composer'
-import { UploadCancelled } from '../lib/upload'
+import { UploadCancelled } from '../lib/uploaded'
 import { ProjectIcon, ProviderIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
 import { ThreadLine } from './ThreadLine'

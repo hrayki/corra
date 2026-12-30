@@ -12,6 +12,8 @@ const fakeHub = path.join(web, 'tests', 'newthread', 'transport.ts')
 let server: ViteDevServer
 let browser: Browser
 let base: string
+let uploads: string[] = []
+let refused: string | undefined
 
 before(async () => {
   server = await createServer({
@@ -19,11 +21,21 @@ before(async () => {
     configFile: path.join(web, 'vite.config.ts'),
     cacheDir: path.join(web, 'node_modules', '.vite-tests', 'newthread'),
     logLevel: 'error',
-    server: { port: 0, strictPort: false, hmr: false },
+    server: { port: 0, strictPort: false, hmr: false, proxy: {} },
     plugins: [
       {
         name: 'fake-hub',
         enforce: 'pre',
+        configureServer: (s) => {
+          s.middlewares.use('/upload', (req, res) => {
+            const name = new URL(req.url!, 'http://x').searchParams.get('name')!
+            uploads.push(name)
+            req.resume().on('end', () => {
+              res.statusCode = name === refused ? 502 : 200
+              res.end(JSON.stringify(name === refused ? { error: 'the machine went away' } : { name, path: `/files/${name}`, size: 3 }))
+            })
+          })
+        },
         resolveId: (source, importer) => (/(^|\/)transport$/.test(source) && importer?.startsWith(src) ? fakeHub : null),
       },
     ],
@@ -314,15 +326,8 @@ for (const attached of [false, true])
 test('when one upload fails, the next Start uses the same thread and sends only what is missing', async () => {
   const context = await browser.newContext({ viewport: { width: 1000, height: 900 } })
   const page = await context.newPage()
-  const uploads: string[] = []
-  let refuse = true
-  await page.route('**/upload/**', (route) => {
-    const name = new URL(route.request().url()).searchParams.get('name')!
-    uploads.push(name)
-    if (name === 'two.txt' && refuse)
-      return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'the machine went away' }) })
-    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ name, path: `/files/${name}`, size: 3 }) })
-  })
+  uploads = []
+  refused = 'two.txt'
   try {
     await page.goto(`${base}tests/newthread/index.html`)
     await loadDefault(page)
@@ -334,7 +339,7 @@ test('when one upload fails, the next Start uses the same thread and sends only 
     const start = page.getByRole('button', { name: 'Start', exact: true })
     await start.click()
     await page.getByText('the machine went away').waitFor()
-    refuse = false
+    refused = undefined
     await start.click()
     const sent = await page.waitForFunction(() => window.newThreadCalls.find((c) => c.op === 'send'))
     const names = (await sent.jsonValue())?.input?.flatMap((p) => (p.type === 'file' ? [p.name] : []))

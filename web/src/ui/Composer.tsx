@@ -32,19 +32,8 @@ import { offers } from '../lib/harness'
 import { isLocalThread, textOf } from '../lib/model'
 import { hubNote, readNote } from '../lib/timeline'
 import { hubDown, state, threadHarness } from '../lib/state'
-import {
-  UploadCancelled,
-  dropFile,
-  imageType,
-  percent,
-  sendFile,
-  uploadAll,
-  uploadLabel,
-  type Outgoing,
-  type Target,
-  type UploadState,
-  type Uploaded,
-} from '../lib/upload'
+import { dropFile, imageType, percent, sendFile, uploadAll, uploadLabel, type Target, type UploadState } from '../lib/upload'
+import { UploadCancelled, type Outgoing, type Uploaded } from '../lib/uploaded'
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'

@@ -1,5 +1,4 @@
-export type Uploaded = { name: string; path: string; size: number; media_type?: string; hub_copy?: string }
-export type Outgoing = { name: string; blob: Blob; media_type?: string }
+import { UploadCancelled, type Outgoing, type Uploaded } from './uploaded.ts'
 
 export const blobSrc = (sha256: string, mediaType: string) => `/blob/${sha256}?type=${encodeURIComponent(mediaType)}`
 export type UploadState = { images: number; files: number; sizes: number[]; sent: number[] }
@@ -47,99 +46,6 @@ export function imageType(f: { name: string; type: string }): string | null {
   return f.type ? null : (byName ?? null)
 }
 
-export class UploadCancelled extends Error {
-  constructor() {
-    super('Upload cancelled')
-  }
-}
-
-class Dropped extends Error {}
-
-const TRIES = 4
-const AGAIN_AFTER_MS = 1000
-const PASSES = new Set([408, 429, 502, 503])
-
-function beforeTrying(again: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const over = new AbortController()
-    const go = () => {
-      if (!navigator.onLine) return
-      over.abort()
-      resolve()
-    }
-    const timer = setTimeout(
-      () => {
-        window.addEventListener('online', go, { signal: over.signal })
-        go()
-      },
-      AGAIN_AFTER_MS * 2 ** (again - 1),
-    )
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer)
-        over.abort()
-        reject(new UploadCancelled())
-      },
-      { signal: over.signal },
-    )
-  })
-}
-
-async function posted(...[to, item, token, onSent, signal]: Parameters<typeof post>): Promise<Uploaded> {
-  for (let tries = 1; ; tries++) {
-    try {
-      return await post(to, item, token, onSent, signal)
-    } catch (e) {
-      if (!(e instanceof Dropped) || tries === TRIES) throw e
-      onSent(0)
-      await beforeTrying(tries, signal)
-    }
-  }
-}
-
-function post(
-  to: string,
-  item: Outgoing,
-  token: string | undefined,
-  onSent: (loaded: number) => void,
-  signal: AbortSignal,
-): Promise<Uploaded> {
-  return new Promise((resolve, reject) => {
-    const name = item.name || 'file'
-    const xhr = new XMLHttpRequest()
-    xhr.open('POST', `${to}?name=${encodeURIComponent(name)}`)
-    if (token) xhr.setRequestHeader('authorization', `Bearer ${token}`)
-    xhr.upload.onprogress = (e) => onSent(e.loaded)
-    const abort = () => xhr.abort()
-    signal.addEventListener('abort', abort, { once: true })
-    const done = () => signal.removeEventListener('abort', abort)
-    xhr.onabort = () => {
-      done()
-      reject(new UploadCancelled())
-    }
-    xhr.onerror = () => {
-      done()
-      reject(new Dropped(`Couldn't upload ${name}: the connection to the hub dropped. Send it again once it's back.`))
-    }
-    xhr.onload = () => {
-      done()
-      let body: { error?: string; name?: string; path?: string; size?: number; hub_copy?: string } = {}
-      try {
-        body = JSON.parse(xhr.responseText)
-      } catch {}
-      if (xhr.status >= 200 && xhr.status < 300 && body.path) {
-        const held = body.hub_copy ? { hub_copy: body.hub_copy } : {}
-        resolve({ name: body.name ?? name, path: body.path, size: body.size ?? item.blob.size, ...held })
-        return
-      }
-      if (body.error) reject(new Error(`Couldn't upload ${name}: ${body.error}`))
-      else reject(new (PASSES.has(xhr.status) ? Dropped : Error)(`Couldn't upload ${name} (${xhr.status})`))
-    }
-    xhr.send(item.blob)
-  })
-}
-
 type Flight = { sent: number; began: number; landed: boolean; done: Promise<Uploaded>; stop: AbortController; moved: Set<() => void> }
 
 const AT_ONCE = 3
@@ -173,9 +79,10 @@ export function sendFile(target: Target, item: Outgoing, token: string | undefin
     flight.sent = sent
     for (const f of flight.moved) f()
   }
-  flight.done = inTurn(() => {
+  flight.done = inTurn(async () => {
+    const { untilLanded } = await import('./posting.ts')
     if (stop.signal.aborted) throw new UploadCancelled()
-    return posted(target.to, item, token, tell, stop.signal)
+    return untilLanded(target.to, item, token, tell, stop.signal)
   }).then(
     (saved) => {
       flight.landed = true
