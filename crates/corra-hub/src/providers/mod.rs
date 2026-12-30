@@ -1268,7 +1268,7 @@ impl Providers {
         }
     }
 
-    async fn wait_and_prepare(
+    async fn wait_for_runner(
         hub: &Arc<Hub>,
         provider: &Arc<dyn Provider>,
         p: Option<&Project>,
@@ -1294,9 +1294,6 @@ impl Providers {
             hub.publish_machine(m.id).await;
             bail!(failure);
         }
-        if let Some(p) = p {
-            hub.prepare_setup(p, m.id).await?;
-        }
         Ok(())
     }
 
@@ -1315,6 +1312,9 @@ impl Providers {
         let _starting = Starting(self.starting.clone(), m.id);
         let _stage = p.map(|p| ProjectStageGuard(hub.clone(), p.id));
         Self::announce_start(hub, p, woke, what, provider.as_ref()).await;
+        if p.is_some() {
+            self.owe_setup(m.id);
+        }
         self.clear_cut_short(hub, provider.as_ref(), m, woke)
             .await?;
         hub.db().set_machine_starting(m.id, now_ms()).await?;
@@ -1331,7 +1331,7 @@ impl Providers {
             provider.destroy_unstarted(hub, &r).await;
             bail!("the machine was removed before it started");
         }
-        Self::wait_and_prepare(hub, &provider, p, m, &r, woke).await?;
+        Self::wait_for_runner(hub, &provider, p, m, &r, woke).await?;
         Ok(m.id)
     }
 

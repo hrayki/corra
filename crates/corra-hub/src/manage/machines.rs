@@ -5,7 +5,7 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::{find_machine, text, when};
-use crate::hub::HubRef;
+use crate::hub::{HubRef, Landing};
 
 fn state(m: &Machine) -> &'static str {
     if m.sleeping {
@@ -191,10 +191,7 @@ pub async fn wake(hub: &HubRef, input: &Value) -> Result<Value> {
             .project(p)
             .await?
             .ok_or_else(|| anyhow!("{}'s project was deleted", m.name))?;
-        let woke = hub
-            .providers()
-            .ensure_ephemeral(hub, &project, m.id)
-            .await?;
+        let woke = hub.bring_up(&project, &Landing::Fresh(m.id)).await?;
         hub.used_beyond_compacting(woke);
         hub.touch_machine(woke);
         woke

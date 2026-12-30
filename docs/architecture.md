@@ -348,7 +348,8 @@ One this machine exported or imported just like that and still has is left out. 
 its open threads follow it: the hub deletes the old machine once no thread on it is working, waiting for an answer or
 busy in the background, and each one's session files are saved, and their next messages go to the new machine as for any
 machine that's gone. Until then they stay on the old one. What isn't pushed is lost with it, so the project page first
-asks the old machine, waking it, for what would be lost (`UnpushedWork`) and shows it: commits no remote has on any
+asks the old machine, waking it without its setup, for what would be lost (`UnpushedWork`) and shows it: commits no
+remote has on any
 branch, stashes, changed files in every worktree of the project's repos, and files in its folder outside a repo. A check
 that fails counts as not checked, never as clean. Only a change made this way takes open threads along: a machine an
 older hub left behind, having said its open threads keep it, stays until they're settled (`machines.replaced_at`).
@@ -488,7 +489,8 @@ one. A runner from before API 13 gets the line as text. A `/compact` goes as it 
 A project names its repos, its rules (what its agents read first), its env vars and an optional setup script. The hub
 keeps them and hands them to the project's machine, which applies them when it's made and at each wake, again when
 the project changes while the machine is awake, and on **Run again** under Last setup. A message that woke the machine
-waits until it's done. A paired computer applies a project's setup the first time a thread of that project starts after
+waits until it's done. A machine woken only to show a file or to look for unpushed work sets up before its next message
+instead. A paired computer applies a project's setup the first time a thread of that project starts after
 it connects: its repos and the tools their own mise files name always, and the rest only while "Apply Corra's setup on
 this computer" is on for it.
 

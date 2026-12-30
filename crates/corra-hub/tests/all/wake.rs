@@ -563,6 +563,69 @@ async fn a_woken_machine_runs_its_setup_before_it_gets_the_message() {
 }
 
 #[tokio::test]
+async fn looking_for_unpushed_work_waits_for_no_setup_and_the_next_message_still_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    let m = asleep(&hub, &p).await;
+    let t = thread(&hub, &p, m).await;
+    fake.release.notify_one();
+    let looking = {
+        let hub = hub.clone();
+        tokio::spawn(async move { hub.unpushed_work(p.id).await })
+    };
+    let token = woken_token(&fake).await;
+    let mut ws = fresh_runner(&url, &token).await;
+    let mut heard_first = async |wanted: fn(&HubMsg) -> bool| loop {
+        let m = heard(&mut ws).await;
+        if let HubMsg::Request { id, body } = &m {
+            let ok = if matches!(body, RunnerRequest::Prepare { .. }) {
+                serde_json::json!({ "ok": true, "log": "" })
+            } else {
+                serde_json::json!([])
+            };
+            let done = RunnerMsg::Reply {
+                id: *id,
+                ok: Some(ok),
+                err: None,
+            };
+            say(&mut ws, &done).await;
+        }
+        if wanted(&m) {
+            return m;
+        }
+    };
+    let setup_or = |m: &HubMsg| {
+        matches!(
+            m,
+            HubMsg::Prompt { .. }
+                | HubMsg::Request {
+                    body: RunnerRequest::Prepare { .. } | RunnerRequest::Unpushed { .. },
+                    ..
+                }
+        )
+    };
+    let first = heard_first(setup_or).await;
+    assert!(matches!(
+        first,
+        HubMsg::Request {
+            body: RunnerRequest::Unpushed { .. },
+            ..
+        }
+    ));
+    assert!(looking.await.unwrap().unwrap().is_empty());
+
+    hub.send(t, text("hello"), None, false).await.unwrap();
+    let next = heard_first(setup_or).await;
+    assert!(matches!(
+        next,
+        HubMsg::Request {
+            body: RunnerRequest::Prepare { .. },
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
 async fn a_setup_the_connection_dropped_in_runs_before_the_message_goes() {
     let dir = tempfile::tempdir().unwrap();
     let (url, hub, fake, p) = serve(dir.path()).await;
@@ -1683,17 +1746,7 @@ async fn a_restart_while_waking_still_wakes_the_persistent_machine() {
     })
     .await;
     let token = fake.token.lock().unwrap().clone().unwrap();
-    let mut ws = fresh_runner(&url, &token).await;
-    loop {
-        if let HubMsg::Request {
-            id,
-            body: RunnerRequest::Prepare { .. },
-        } = heard(&mut ws).await
-        {
-            set_up(&mut ws, id).await;
-            break;
-        }
-    }
+    let _runner = fresh_runner(&url, &token).await;
     let id = waking.await.unwrap().unwrap();
     assert_eq!(id, m.id);
     assert_eq!(status(&hub, m.id).await, MachineStatus::Connected);
