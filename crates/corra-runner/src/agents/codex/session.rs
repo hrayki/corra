@@ -19,6 +19,7 @@ const AFTER_PLAN: &str = "workspace-write";
 const GO: &str = "Implement the plan.";
 const KEEP_PLANNING: RequestResponse = RequestResponse::Deny { message: None };
 const NOW_HOLDS: &str = "These are your instructions for this thread as they are now. Where earlier ones in this conversation differ, follow these.";
+const OUTPUT_KEPT: usize = 1 << 20;
 const LIMITS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 enum RpcKind {
@@ -1232,6 +1233,15 @@ fn hit_limit(error: &Value) -> bool {
     error["codexErrorInfo"] == "usageLimitExceeded"
 }
 
+pub(super) fn keep_end(output: &mut String, more: &str) {
+    output.push_str(more);
+    if output.len() > 2 * OUTPUT_KEPT {
+        let from = output.len() - OUTPUT_KEPT;
+        let from = (from..output.len()).find(|&i| output.is_char_boundary(i));
+        output.drain(..from.unwrap_or(0));
+    }
+}
+
 async fn limit_reset(ctx: &SessionCtx, rpc: &mut Rpc, st: &mut State) -> Result<Option<i64>> {
     if st.limits.reset().is_none()
         && let Ok(read) = tokio::time::timeout(LIMITS_WAIT, read_limits(ctx, rpc, st)).await
@@ -1418,7 +1428,7 @@ async fn on_notification(
             if let (Some(id), Some(d)) = (params["itemId"].as_str(), params["delta"].as_str())
                 && let Some(t) = st.tools.get_mut(id)
             {
-                t.output.push_str(d);
+                keep_end(&mut t.output, d);
             }
         }
         "error" => {

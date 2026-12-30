@@ -102,6 +102,7 @@ struct Changed {
     rel: String,
     source: Source,
     hashed: Hashed,
+    sent: Option<Hashed>,
 }
 
 fn is_append_only(rel: &str) -> bool {
@@ -417,12 +418,9 @@ impl Syncer {
     }
 
     fn lock(&self, thread: ThreadId) -> Arc<Mutex<()>> {
-        self.locks
-            .lock()
-            .unwrap()
-            .entry(thread)
-            .or_default()
-            .clone()
+        let mut locks = self.locks.lock().unwrap();
+        locks.retain(|_, held| Arc::strong_count(held) > 1);
+        locks.entry(thread).or_default().clone()
     }
 
     fn get_sent(&self, thread: ThreadId, rel: &str) -> Option<Hashed> {
@@ -438,6 +436,10 @@ impl Syncer {
             .lock()
             .unwrap()
             .insert((thread, rel.to_string()), hashed);
+    }
+
+    pub fn remember_only(&self, runs: impl Fn(ThreadId) -> bool) {
+        self.sent.lock().unwrap().retain(|(t, _), _| runs(*t));
     }
 
     async fn remote(
@@ -531,6 +533,7 @@ impl Syncer {
                     rel,
                     source,
                     hashed,
+                    sent,
                 });
             }
         }
@@ -554,6 +557,7 @@ impl Syncer {
                         rel: side,
                         source: Source::Bytes(Arc::default()),
                         hashed: Hashed::default(),
+                        sent: None,
                     });
                 }
             }
@@ -581,25 +585,35 @@ impl Syncer {
                 rel,
                 source,
                 hashed,
+                sent: None,
             });
         }
-        self.send_missing(thread, &chunks_of(&held)).await?;
+        self.send_missing(thread, &held, &chunks_of(&held)).await?;
         Ok(held.iter().map(|c| c.hashed.file(&c.rel)).collect())
     }
 
     async fn send_missing(
         &self,
         thread: ThreadId,
+        changed: &[Changed],
         at: &HashMap<&str, (&Source, usize)>,
     ) -> Result<()> {
+        let there: HashSet<&String> = changed
+            .iter()
+            .filter_map(|c| c.sent.as_ref())
+            .flat_map(|sent| &sent.chunks)
+            .collect();
+        let fresh = at.keys().map(|sha| sha.to_string());
+        let chunks: Vec<String> = fresh.filter(|sha| !there.contains(sha)).collect();
+        if chunks.is_empty() {
+            return Ok(());
+        }
         let net = &self.net;
         let r = net
             .http
             .post(format!("{}/runner/chunks/{thread}", net.base))
             .bearer_auth(&net.token)
-            .json(&Needed {
-                chunks: at.keys().map(|s| s.to_string()).collect(),
-            })
+            .json(&Needed { chunks })
             .send()
             .await?;
         if !r.status().is_success() {
@@ -611,7 +625,7 @@ impl Syncer {
 
     async fn push(&self, agent: AgentKind, thread: ThreadId, changed: &[Changed]) -> Result<()> {
         let at = chunks_of(changed);
-        self.send_missing(thread, &at).await?;
+        self.send_missing(thread, changed, &at).await?;
         let net = &self.net;
         let files: Vec<SessionFile> = changed.iter().map(|c| c.hashed.file(&c.rel)).collect();
         for attempt in 0..2 {

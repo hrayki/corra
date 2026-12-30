@@ -319,9 +319,16 @@ impl Runner {
 
     pub(super) fn park_idle(&mut self, out: Option<&OutTx>) {
         secrets::sweep(&secrets::dir(), secrets::KEPT_FOR);
+        if let Some(sync) = &self.sync {
+            sync.remember_only(|thread| self.sessions.contains_key(&thread));
+        }
         if !self.hub_url.trim().is_empty() {
             match self.log.unsent_images() {
-                Ok(keep) => crate::images::Shelf::here().sweep(crate::images::KEPT_FOR, &keep),
+                Ok(keep) => {
+                    tokio::task::spawn_blocking(move || {
+                        crate::images::Shelf::here().sweep(crate::images::KEPT_FOR, &keep);
+                    });
+                }
                 Err(e) => tracing::warn!(
                     "couldn't read which images unsent events name, so the image shelf wasn't swept: {e:#}"
                 ),

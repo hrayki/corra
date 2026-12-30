@@ -921,3 +921,14 @@ fn a_codex_sessions_files_include_its_subagents_and_theirs_but_no_other_session(
     ours.sort();
     assert_eq!(found, ours);
 }
+
+#[test]
+fn a_command_that_never_stops_printing_keeps_its_end() {
+    let mut output = String::new();
+    for _ in 0..5 {
+        super::session::keep_end(&mut output, &"é".repeat(1 << 19));
+        assert!(output.len() <= 2 << 20);
+    }
+    super::session::keep_end(&mut output, "done");
+    assert!(output.ends_with("édone"));
+}
