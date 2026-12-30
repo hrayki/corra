@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -7,10 +8,11 @@ use corra_core::versions::newer;
 use corra_proto::{AgentAvailability, AgentKind, AgentUpdate, HarnessInfo, now_ms};
 use futures_util::StreamExt;
 use futures_util::future::join_all;
+use reqwest::header::{CONTENT_RANGE, ETAG, HeaderValue, IF_RANGE, RANGE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Digest;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 const CLAUDE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases";
 
@@ -425,6 +427,95 @@ pub(super) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+const TRIES: u32 = 5;
+const TRY_AGAIN: Duration = Duration::from_millis(500);
+
+enum Stopped {
+    ForGood(anyhow::Error),
+    Dropped(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for Stopped {
+    fn from(e: E) -> Stopped {
+        Stopped::ForGood(e.into())
+    }
+}
+
+struct Part<D> {
+    file: tokio::fs::File,
+    hash: D,
+    size: u64,
+    tag: Option<HeaderValue>,
+}
+
+impl<D: Digest> Part<D> {
+    async fn create(to: &Path) -> Result<Part<D>> {
+        Ok(Part {
+            file: tokio::fs::File::create(to).await?,
+            hash: D::new(),
+            size: 0,
+            tag: None,
+        })
+    }
+
+    async fn go_on(
+        &mut self,
+        client: &reqwest::Client,
+        url: &str,
+        max: u64,
+    ) -> Result<(), Stopped> {
+        let mut asked = client.get(url);
+        if self.size > 0 {
+            asked = asked.header(RANGE, format!("bytes={}-", self.size));
+            if let Some(tag) = &self.tag {
+                asked = asked.header(IF_RANGE, tag);
+            }
+        }
+        let answer = asked.send().await.map_err(|e| Stopped::Dropped(e.into()))?;
+        let status = answer.status();
+        if let Err(e) = answer.error_for_status_ref() {
+            return Err(match status.as_u16() {
+                408 | 429 | 500.. => Stopped::Dropped(e.into()),
+                _ => e.into(),
+            });
+        }
+        let from_here = answer
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|r| r.to_str().ok())
+            .is_some_and(|r| r.starts_with(&format!("bytes {}-", self.size)));
+        if self.size > 0 && !(status == reqwest::StatusCode::PARTIAL_CONTENT && from_here) {
+            self.file.set_len(0).await?;
+            self.file.rewind().await?;
+            self.hash = D::new();
+            self.size = 0;
+        }
+        self.tag = answer.headers().get(ETAG).cloned();
+        let mut body = answer.bytes_stream();
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(|e| Stopped::Dropped(e.into()))?;
+            if self.size + chunk.len() as u64 > max {
+                return Err(anyhow!("the download is bigger than its release says").into());
+            }
+            self.file.write_all(&chunk).await?;
+            self.hash.update(&chunk);
+            self.size += chunk.len() as u64;
+        }
+        Ok(())
+    }
+
+    async fn finish(mut self) -> Result<String> {
+        self.file.flush().await?;
+        self.file.sync_all().await?;
+        let kept = self.file.metadata().await?.len();
+        if kept != self.size {
+            bail!("the disk kept {kept} of the download's {} bytes", self.size);
+        }
+        drop(self.file.into_std().await);
+        Ok(hex(&self.hash.finalize()))
+    }
+}
+
 pub(super) async fn fetch_checked<D: Digest>(
     client: &reqwest::Client,
     url: &str,
@@ -433,32 +524,23 @@ pub(super) async fn fetch_checked<D: Digest>(
     want: &str,
 ) -> Result<()> {
     let got = tokio::time::timeout(Duration::from_secs(30 * 60), async {
-        let mut body = client
-            .get(url)
-            .send()
-            .await?
-            .error_for_status()?
-            .bytes_stream();
-        let mut file = tokio::fs::File::create(to).await?;
-        let mut hash = D::new();
-        let mut size = 0u64;
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk?;
-            size += chunk.len() as u64;
-            if size > max {
-                bail!("the download is bigger than its release says");
+        let mut part = Part::<D>::create(to).await?;
+        let mut tries = 0;
+        loop {
+            let had = part.size;
+            let e = match part.go_on(client, url, max).await {
+                Ok(()) => break,
+                Err(Stopped::ForGood(e)) => return Err(e),
+                Err(Stopped::Dropped(e)) => e,
+            };
+            tries = if part.size > had { 1 } else { tries + 1 };
+            if tries == TRIES {
+                return Err(e);
             }
-            hash.update(&chunk);
-            file.write_all(&chunk).await?;
+            tracing::info!("a download stopped at {} bytes, going on: {e:#}", part.size);
+            tokio::time::sleep(TRY_AGAIN * 2u32.pow(tries - 1)).await;
         }
-        file.flush().await?;
-        file.sync_all().await?;
-        let kept = file.metadata().await?.len();
-        if kept != size {
-            bail!("the disk kept {kept} of the download's {size} bytes");
-        }
-        drop(file.into_std().await);
-        Ok(hex(&hash.finalize()))
+        part.finish().await
     })
     .await
     .map_err(|_| anyhow!("the download took over 30 minutes"))
@@ -818,27 +900,58 @@ fn said(out: &std::process::Output) -> String {
     line.chars().take(300).collect()
 }
 
-static ONE_RUN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+type Alone = tokio::sync::OwnedMutexGuard<()>;
+
+pub type Known = std::sync::Mutex<Option<Vec<AgentAvailability>>>;
+
+async fn alone_with(kind: AgentKind, ask: Ask) -> Option<Alone> {
+    static EACH: LazyLock<HashMap<AgentKind, Arc<tokio::sync::Mutex<()>>>> =
+        LazyLock::new(|| AgentKind::ALL.map(|k| (k, Arc::default())).into());
+    let one = EACH[&kind].clone();
+    match ask {
+        Ask::Hourly | Ask::Now => one.try_lock_owned().ok(),
+        Ask::Update(_) | Ask::Before(_) => Some(one.lock_owned().await),
+    }
+}
+
+struct Due {
+    kind: AgentKind,
+    installed: Option<String>,
+    theirs: Option<PathBuf>,
+    release: Release,
+    alone: Alone,
+}
 
 pub async fn run(
     places: &Places,
     found: &Found,
-    known: impl FnOnce() -> Vec<AgentAvailability>,
+    known: &Known,
     ask: Ask,
     report: impl Fn(&[AgentAvailability]),
 ) -> Record {
-    let _one = ONE_RUN.lock().await;
-    let mut agents = known();
     tidy(places);
-    let mut before = Record::load(places);
     let client = client();
+    let now_is = |kind, version, update| {
+        let mut known = known.lock().unwrap();
+        set(known.get_or_insert_default(), kind, version, update);
+    };
+    let tell = || report(known.lock().unwrap().get_or_insert_default());
     let checks = AgentKind::ALL
         .into_iter()
         .filter(|kind| ask.covers(*kind))
-        .map(|kind| check(&client, places, found, kind, ask));
+        .map(|kind| {
+            let client = &client;
+            async move {
+                let alone = alone_with(kind, ask).await?;
+                Some((check(client, places, found, kind, ask).await?, alone))
+            }
+        });
+    let checked = join_all(checks).await;
+    let before = Record::load(places);
+    let mut failed: HashMap<AgentKind, Option<FailedAt>> = HashMap::new();
     let mut due = vec![];
     let mut seen = vec![];
-    for c in join_all(checks).await.into_iter().flatten() {
+    for (c, alone) in checked.into_iter().flatten() {
         let release = match c.release {
             Ok(r) => r,
             Err(e) => {
@@ -846,15 +959,15 @@ pub async fn run(
                     to: None,
                     error: format!("{e:#}"),
                 });
-                set(&mut agents, c.kind, c.installed, failed);
+                now_is(c.kind, c.installed, failed);
                 continue;
             }
         };
         let latest = release.version.clone();
         seen.push((c.kind, latest.clone()));
         if !c.replaces && c.installed.as_deref().is_some_and(|v| !newer(&latest, v)) {
-            before.failed.retain(|f| f.agent != c.kind);
-            set(&mut agents, c.kind, c.installed, None);
+            failed.insert(c.kind, None);
+            now_is(c.kind, c.installed, None);
             continue;
         }
         let theirs = (!c.owned && ask.may_touch_theirs())
@@ -865,7 +978,7 @@ pub async fn run(
                 .installed
                 .is_some()
                 .then_some(AgentUpdate::Outdated { latest });
-            set(&mut agents, c.kind, c.installed, outdated);
+            now_is(c.kind, c.installed, outdated);
             continue;
         }
         let failed_lately = before.failed.iter().any(|f| {
@@ -874,57 +987,81 @@ pub async fn run(
         if failed_lately && !ask.retries() {
             continue;
         }
-        set(
-            &mut agents,
+        now_is(
             c.kind,
             c.installed.clone(),
             Some(AgentUpdate::Updating { to: latest }),
         );
-        due.push((c.kind, c.installed, theirs, release));
+        due.push(Due {
+            kind: c.kind,
+            installed: c.installed,
+            theirs,
+            release,
+            alone,
+        });
     }
     for (kind, latest) in seen {
+        let mut known = known.lock().unwrap();
+        let agents = known.get_or_insert_default();
         if let Some(a) = agents.iter_mut().find(|a| a.kind == kind) {
             a.latest = Some(latest);
         }
     }
-    report(&agents);
-    for (kind, installed, theirs, release) in due {
-        let latest = release.version.clone();
-        let updated = match &theirs {
-            Some(bin) => update_theirs(kind, bin, &latest).await,
-            None => super::harness(kind).update(&client, places, &release).await,
-        };
-        before.failed.retain(|f| f.agent != kind);
-        match updated {
-            Ok(v) => set(&mut agents, kind, Some(v), None),
-            Err(e) => {
-                tracing::warn!("couldn't update {}: {e:#}", kind.name());
-                before.failed.push(FailedAt {
-                    agent: kind,
-                    to: latest.clone(),
-                    at: now_ms(),
-                });
-                set(
-                    &mut agents,
-                    kind,
-                    installed,
-                    Some(AgentUpdate::Failed {
-                        to: Some(latest),
+    tell();
+    let updates = due.into_iter().map(|d| {
+        let (client, now_is, tell) = (&client, &now_is, &tell);
+        async move {
+            let latest = d.release.version.clone();
+            let updated = match &d.theirs {
+                Some(bin) => update_theirs(d.kind, bin, &latest).await,
+                None => {
+                    let harness = super::harness(d.kind);
+                    harness.update(client, places, &d.release).await
+                }
+            };
+            let failed = match updated {
+                Ok(v) => {
+                    now_is(d.kind, Some(v), None);
+                    None
+                }
+                Err(e) => {
+                    tracing::warn!("couldn't update {}: {e:#}", d.kind.name());
+                    let failed = AgentUpdate::Failed {
+                        to: Some(latest.clone()),
                         error: format!("{e:#}"),
-                    }),
-                )
-            }
+                    };
+                    now_is(d.kind, d.installed, Some(failed));
+                    Some(FailedAt {
+                        agent: d.kind,
+                        to: latest,
+                        at: now_ms(),
+                    })
+                }
+            };
+            tell();
+            drop(d.alone);
+            (d.kind, failed)
         }
-        report(&agents);
+    });
+    failed.extend(join_all(updates).await);
+    noted(places, known, ask, failed)
+}
+
+fn noted(
+    places: &Places,
+    known: &Known,
+    ask: Ask,
+    failed: HashMap<AgentKind, Option<FailedAt>>,
+) -> Record {
+    static RECORD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = RECORD.lock().unwrap();
+    let mut record = Record::load(places);
+    if matches!(ask, Ask::Hourly | Ask::Now) {
+        record.checked_at = now_ms();
     }
-    let record = Record {
-        checked_at: match ask {
-            Ask::Hourly | Ask::Now => now_ms(),
-            Ask::Update(_) | Ask::Before(_) => before.checked_at,
-        },
-        agents,
-        failed: before.failed,
-    };
+    record.agents = known.lock().unwrap().clone().unwrap_or_default();
+    record.failed.retain(|f| !failed.contains_key(&f.agent));
+    record.failed.extend(failed.into_values().flatten());
     if let Err(e) = record.save(places) {
         tracing::warn!("couldn't save when the agents were last updated: {e:#}");
     }
@@ -974,7 +1111,7 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     type Files = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 
@@ -1270,7 +1407,7 @@ mod tests {
             let record = run(
                 &modal,
                 &found,
-                || Record::load(&modal).agents,
+                &Mutex::new(Some(Record::load(&modal).agents)),
                 ask,
                 |_: &[AgentAvailability]| {},
             )
@@ -1318,7 +1455,14 @@ mod tests {
         std::fs::write(&version_file, "2.1.1 (Claude Code)").unwrap();
         let click = async || {
             let ask = Ask::Update(AgentKind::Claude);
-            let record = run(&cloud, &found, Vec::new, ask, |_: &[AgentAvailability]| {}).await;
+            let record = run(
+                &cloud,
+                &found,
+                &Known::default(),
+                ask,
+                |_: &[AgentAvailability]| {},
+            )
+            .await;
             record.agents.into_iter().next().unwrap()
         };
 
@@ -1500,6 +1644,128 @@ mod tests {
         assert_eq!(leftovers(home.path()), Vec::<PathBuf>::new());
     }
 
+    #[tokio::test]
+    async fn a_dropped_download_goes_on_where_it_stopped() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let whole = b"the first half and the second half".to_vec();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/agent", listener.local_addr().unwrap());
+        let served = whole.clone();
+        let server = tokio::spawn(async move {
+            let head = |status: &str, length: usize, more: &str| {
+                format!(
+                    "HTTP/1.1 {status}\r\nconnection: close\r\netag: \"v1\"\r\ncontent-length: {length}\r\n{more}\r\n"
+                )
+            };
+            let mut asked = vec![];
+            for turn in 0..3 {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut conn).lines();
+                let mut wants = vec![];
+                while let Some(line) = lines.next_line().await.unwrap().filter(|l| !l.is_empty()) {
+                    let line = line.to_ascii_lowercase();
+                    if line.starts_with("range") || line.starts_with("if-range") {
+                        wants.push(line);
+                    }
+                }
+                asked.push(wants);
+                let said = match turn {
+                    0 => [head("200 OK", 34, "").as_bytes(), &served[..15]].concat(),
+                    1 => head("503 Service Unavailable", 0, "").into_bytes(),
+                    _ => {
+                        let range = "content-range: bytes 15-33/34\r\n";
+                        let head = head("206 Partial Content", 19, range);
+                        [head.as_bytes(), &served[15..]].concat()
+                    }
+                };
+                conn.write_all(&said).await.unwrap();
+            }
+            asked
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("agent");
+        fetch_checked::<sha2::Sha256>(&client(), &url, &to, 100, &sha256(&whole))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), whole);
+        let again = ["range: bytes=15-", "if-range: \"v1\""];
+        let asked = server.await.unwrap();
+        assert_eq!(asked, [vec![], again.to_vec(), again.to_vec()]);
+    }
+
+    #[tokio::test]
+    async fn an_agent_is_updated_once_at_a_time_and_doesnt_wait_for_another() {
+        let home = tempfile::tempdir().unwrap();
+        let files: Files = Default::default();
+        let good = script("2.1.2 (Claude Code)", true);
+        release_claude(&files, "2.1.2", good.clone(), &good);
+        let (stuck, go) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        let (reached, passes) = (stuck.clone(), go.clone());
+        let served = files.clone();
+        let downloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = downloads.clone();
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let path = req.uri().path().to_string();
+            let body = served.lock().unwrap().get(&path).cloned();
+            let (reached, passes) = (reached.clone(), passes.clone());
+            let counted = counted.clone();
+            async move {
+                if path.ends_with("/claude") {
+                    reached.notify_one();
+                    passes.notified().await;
+                }
+                if path.ends_with("cli.tar.gz") {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                body.ok_or(axum::http::StatusCode::NOT_FOUND)
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let agy = script("1.5.20", true);
+        release_agy(&files, &base, "1.5.20", &agy, &agy);
+        let p = places(home.path(), &base, true);
+        put(&p.agy_bin(), &script("1.5.18", true));
+        let found = found_at(&[(AgentKind::Antigravity, &p.agy_bin())]);
+        let known = Known::default();
+        let quiet = |_: &[AgentAvailability]| {};
+        let version = |r: &Record, kind| {
+            let agent = r.agents.iter().find(|a| a.kind == kind);
+            agent.and_then(|a| a.version.clone())
+        };
+
+        let claude = run(&p, &found, &known, Ask::Update(AgentKind::Claude), quiet);
+        let waits = async {
+            stuck.notified().await;
+            let before = Ask::Before(AgentKind::Antigravity);
+            let two = futures_util::future::join(
+                run(&p, &found, &known, before, quiet),
+                run(&p, &found, &known, before, quiet),
+            );
+            let two = tokio::time::timeout(Duration::from_secs(5), two).await;
+            let (one, other) = two.expect("it waited for Claude Code");
+            for record in [one, other] {
+                let agy = version(&record, AgentKind::Antigravity);
+                assert_eq!(agy.as_deref(), Some("1.5.20"));
+            }
+            assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 1);
+            go.notify_one();
+        };
+        let (record, ()) = tokio::join!(claude, waits);
+        assert_eq!(
+            version(&record, AgentKind::Claude).as_deref(),
+            Some("2.1.2")
+        );
+        assert_eq!(
+            version(&Record::load(&p), AgentKind::Antigravity).as_deref(),
+            Some("1.5.20")
+        );
+    }
+
     #[test]
     fn old_claude_builds_go_unless_a_process_still_runs_them() {
         let home = tempfile::tempdir().unwrap();
@@ -1635,7 +1901,7 @@ mod tests {
         let record = run(
             &paired,
             &found,
-            Vec::new,
+            &Known::default(),
             Ask::Hourly,
             |a: &[AgentAvailability]| reports.lock().unwrap().push(a.to_vec()),
         )
@@ -1692,7 +1958,7 @@ mod tests {
         let record = run(
             &modal,
             &found,
-            Vec::new,
+            &Known::default(),
             Ask::Hourly,
             |_: &[AgentAvailability]| {},
         )

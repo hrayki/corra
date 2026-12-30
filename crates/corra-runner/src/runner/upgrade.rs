@@ -264,15 +264,13 @@ impl Runner {
             let Ok(found) = tokio::task::spawn_blocking(agents::found).await else {
                 return;
             };
-            let known = || shared.lock().unwrap().clone().unwrap_or_default();
             let checked = Mutex::new(Some(checked));
             agents::updates::run(
                 &places,
                 &found,
-                known,
+                &shared,
                 ask,
                 |now: &[AgentAvailability]| {
-                    *shared.lock().unwrap() = Some(now.to_vec());
                     out.send(RunnerMsg::Agents {
                         agents: now.to_vec(),
                     });

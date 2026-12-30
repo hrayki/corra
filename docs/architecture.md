@@ -1015,8 +1015,10 @@ keeps running. Every download is checked against the signed `SHA256SUMS`, and De
 version. The whole Desktop always has the newest app in it, so a new install starts with it.
 
 Every hour, busy or not, a runner checks for newer versions of its agents and installs them for the agents it installed
-itself. Running sessions keep their version: a new one takes effect when a session starts. A version that failed to
-install is tried again after a day, or when you ask. On a paired computer the runner keeps its own copy of every agent
+itself, side by side, so a thread that needs one agent updated first waits for that one alone. A download whose
+connection drops goes on from where it stopped, up to five times without a byte more. Running sessions keep their
+version: a new one takes effect when a session starts. A version that failed to install is tried again after a day, or
+when you ask. On a paired computer the runner keeps its own copy of every agent
 under `~/.corra`: that check also fetches one for each agent the user has, and a thread's start installs an agent nobody
 has. The user's copy runs until then and is never changed; both read the same login, settings and sessions. Codex comes
 straight from its platform package on npm, so it needs no Node. On a cloud machine an agent the project's own setup
