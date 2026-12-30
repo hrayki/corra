@@ -239,8 +239,8 @@ fn shown_version(out: &str) -> Option<String> {
     })
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct Stamp {
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Stamp {
     size: u64,
     modified: i64,
     changed: i64,
@@ -253,7 +253,7 @@ struct Said {
 }
 
 #[cfg(unix)]
-fn stamp(program: &Path) -> Option<Stamp> {
+pub(super) fn stamp(program: &Path) -> Option<Stamp> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(program).ok()?;
     let nanos = |s: i64, n: i64| s.saturating_mul(1_000_000_000).saturating_add(n);
@@ -265,7 +265,7 @@ fn stamp(program: &Path) -> Option<Stamp> {
 }
 
 #[cfg(not(unix))]
-fn stamp(_: &Path) -> Option<Stamp> {
+pub(super) fn stamp(_: &Path) -> Option<Stamp> {
     None
 }
 

@@ -17,6 +17,7 @@ use super::updates::{
 use super::{Listed, Loaded, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
+mod database;
 mod saved;
 
 pub struct Opencode;
@@ -54,12 +55,10 @@ impl Harness for Opencode {
     }
 
     fn history(&self, _cwd: &Path, _session: &str) -> Vec<PathBuf> {
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| crate::paths::home().join(".local/share"));
+        let folder = database::folder();
         ["opencode.db", "opencode.db-wal"]
-            .map(|f| data.join("opencode").join(f))
             .into_iter()
+            .filter_map(|f| Some(folder.as_ref()?.join(f)))
             .filter(|p| p.is_file())
             .collect()
     }
@@ -79,7 +78,7 @@ impl Harness for Opencode {
             else {
                 return Ok(vec![]);
             };
-            saved::export(&bin, &cwd, &session, &dir, saved::WAITS).await
+            cli(&bin, &cwd).export(&session, &dir).await
         })
     }
 
@@ -181,7 +180,7 @@ impl AcpAgent for Opencode {
                 let Some(dir) = saved::export_dir(&store_dir(), session) else {
                     continue;
                 };
-                if let Err(e) = saved::import(bin, &ctx.cwd, &dir, session, saved::WAITS).await {
+                if let Err(e) = cli(bin, &ctx.cwd).import(session, &dir).await {
                     tracing::warn!("{e:#}");
                 }
             }
@@ -495,6 +494,15 @@ fn git_wrapper(cmd: &mut Command, ctx: &SessionCtx) {
     cmd.env("CORRA_OPENCODE_GIT", &real_git)
         .env("CORRA_OPENCODE_GIT_KEY", key)
         .env("CORRA_OPENCODE_THREADS", places.opencode_sessions());
+}
+
+fn cli(bin: &Path, cwd: &Path) -> saved::Cli {
+    saved::Cli {
+        bin: bin.to_path_buf(),
+        cwd: cwd.to_path_buf(),
+        databases: database::folder(),
+        waits: saved::WAITS,
+    }
 }
 
 fn store_dir() -> PathBuf {

@@ -165,6 +165,8 @@ struct Inbox {
     sync_tick: tokio::time::Interval,
 }
 
+type SavesWaiting = Arc<Mutex<HashMap<(ThreadId, String), tokio::sync::watch::Receiver<bool>>>>;
+
 struct Runner {
     sessions: HashMap<ThreadId, Session>,
     ended_while_offline: HashMap<ThreadId, Option<String>>,
@@ -196,6 +198,7 @@ struct Runner {
     link_tx: mpsc::UnboundedSender<link::LinkEvent>,
     unsaved: Arc<Mutex<HashSet<ThreadId>>>,
     saves: Arc<tokio::sync::Semaphore>,
+    saves_waiting: SavesWaiting,
     hub_counts_saves: Arc<std::sync::atomic::AtomicBool>,
     fresh: bool,
     outgoing: outgoing::Outgoing,
@@ -316,6 +319,7 @@ pub async fn run(cli: Options) -> Result<()> {
         link_tx,
         unsaved: Arc::default(),
         saves: Arc::new(tokio::sync::Semaphore::new(host.jobs(SAVE_BYTES))),
+        saves_waiting: Default::default(),
         hub_counts_saves: Arc::default(),
         fresh: true,
         outgoing: outgoing::Outgoing::new(blob_sender, sent_tx),

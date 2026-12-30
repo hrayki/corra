@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -5,7 +6,7 @@ use corra_core::versions::newer;
 use corra_proto::app::HubToApp;
 use corra_proto::runner::RunnerMsg;
 use corra_proto::*;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::{Ending, HeldPrompt, OutTx, Runner, Session, settled, tell};
 use crate::agents::{AgentOut, Message, SessionCmd, SessionCtx};
@@ -244,8 +245,14 @@ impl Runner {
         let out = OutTx(self.bg_tx.clone());
         let unsaved = self.unsaved.clone();
         let counted = self.hub_counts_saves.clone();
+        let waiting = self.saves_waiting.clone();
+        let key = (thread, session_id.to_string());
+        let next = (waiting.clone(), key.clone());
         let saved = move |error: Option<String>| {
             let ok = error.is_none();
+            if ok && next.0.lock().unwrap().contains_key(&next.1) {
+                return;
+            }
             let mut unsaved = unsaved.lock().unwrap();
             if ok {
                 unsaved.remove(&thread);
@@ -263,30 +270,44 @@ impl Runner {
             }
             return None;
         }
-        let harness = agents::harness(agent);
-        let (base, files) = (
-            harness.session_base(cwd),
-            harness.session_files(cwd, session_id),
-        );
-        let sync = self.sync.clone();
-        if files.is_empty() || sync.is_none() {
+        let Some(sync) = self.sync.clone() else {
             if asked {
                 saved(None);
             }
             return None;
-        }
-        let sync = sync?;
+        };
+        let (done, ends) = watch::channel(false);
+        match waiting.lock().unwrap().entry(key.clone()) {
+            Entry::Occupied(waiting) => {
+                let mut ends = waiting.get().clone();
+                return Some(tokio::spawn(async move {
+                    if ends.wait_for(|done| *done).await.is_err() {
+                        tracing::debug!(%thread, "the save another one joined was dropped");
+                    }
+                }));
+            }
+            Entry::Vacant(free) => free.insert(ends),
+        };
         self.unsaved.lock().unwrap().insert(thread);
+        let harness = agents::harness(agent);
+        let base = harness.session_base(cwd);
         let (cwd, session) = (cwd.to_path_buf(), session_id.to_string());
         let turns = self.saves.clone();
         Some(tokio::spawn(async move {
             let _turn = turns.acquire_owned().await.ok();
-            let exported = harness.export_session(cwd, session, files);
-            let result = sync.upload_after(agent, thread, &base, exported).await;
+            let files = async {
+                waiting.lock().unwrap().remove(&key);
+                let (at, id) = (cwd.clone(), session.clone());
+                let files =
+                    tokio::task::spawn_blocking(move || harness.session_files(&at, &id)).await?;
+                harness.export_session(cwd, session, files).await
+            };
+            let result = sync.upload_after(agent, thread, &base, files).await;
             if let Err(e) = &result {
                 tracing::warn!(%thread, "couldn't save session files to the hub: {e:#}");
             }
             saved(result.err().map(|e| format!("{e:#}")));
+            done.send_replace(true);
         }))
     }
 

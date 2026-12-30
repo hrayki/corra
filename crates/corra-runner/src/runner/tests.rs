@@ -95,6 +95,7 @@ fn runner_with(log: EventLog) -> Runner {
         link_tx,
         unsaved: Default::default(),
         saves: Arc::new(tokio::sync::Semaphore::new(1)),
+        saves_waiting: Default::default(),
         hub_counts_saves: Default::default(),
         fresh: true,
         outgoing: outgoing::Outgoing::new(None, mpsc::unbounded_channel().0),
@@ -1953,4 +1954,70 @@ async fn a_message_doesnt_pin_the_model_the_agent_picked_for_itself() {
         asked(&mut r, model("picked"), "d2").as_deref(),
         Some("picked")
     );
+}
+
+#[tokio::test]
+async fn saves_asked_for_while_one_runs_become_one_that_sees_the_newest_files() {
+    let dir = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", dir.path()) };
+    let mut r = test_runner(dir.path());
+    let (asked, mut asks) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
+    let (put, mut puts) = mpsc::unbounded_channel::<String>();
+    let hub = axum::Router::new()
+        .route(
+            "/runner/files/{thread}",
+            axum::routing::get(move || {
+                let (answer, go) = oneshot::channel();
+                asked.send(answer).unwrap();
+                async move {
+                    go.await.unwrap();
+                    "[]"
+                }
+            })
+            .put(move |body: String| {
+                put.send(body).unwrap();
+                async {}
+            }),
+        )
+        .route(
+            "/runner/chunks/{thread}",
+            axum::routing::post(async || axum::Json(serde_json::json!({ "missing": [] }))),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, hub).await.unwrap() });
+    r.sync = Some(sync::Syncer::new(
+        &url,
+        "token",
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    ));
+    let (out, mut said) = mpsc::unbounded_channel();
+    r.bg_tx = out;
+    r.hub_counts_saves
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let (thread, session) = (new_id(), uuid::Uuid::now_v7().to_string());
+    let files = crate::agents::harness(AgentKind::Claude).session_base(dir.path());
+    std::fs::create_dir_all(files.join(&session)).unwrap();
+    std::fs::write(files.join(&session).join("first"), "1").unwrap();
+    let save = || {
+        r.save_session(thread, AgentKind::Claude, dir.path(), &session, false)
+            .unwrap()
+    };
+
+    let first = save();
+    let going = asks.recv().await.unwrap();
+    let later = [save(), save(), save()];
+    std::fs::write(files.join(&session).join("newest"), "2").unwrap();
+    going.send(()).unwrap();
+    first.await.unwrap();
+    assert!(!puts.recv().await.unwrap().contains("newest"));
+    let second = asks.recv().await.unwrap();
+    second.send(()).unwrap();
+    for one in later {
+        one.await.unwrap();
+    }
+    assert!(puts.recv().await.unwrap().contains("newest"));
+    assert!(asks.try_recv().is_err(), "a third save ran");
+    let answers: Vec<_> = std::iter::from_fn(|| said.try_recv().ok()).collect();
+    assert_eq!(answers.len(), 1, "{answers:?}");
 }

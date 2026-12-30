@@ -313,13 +313,18 @@ whole conversation. Its session files come from the hub; what it left uncommitte
 OpenCode keeps its sessions in a database rather than files, so its session files are exports (`opencode session
 export`, or `opencode export` before OpenCode 2): the session's own, and one for each subagent session it started, found
 by the child session IDs in its messages and checked against the child's parent ID. Each export goes to its own
-temporary file and replaces the last one only once it reads back. Each OpenCode command gets two minutes and a whole
-save six; past that it fails, and everything the command started is stopped. A thread's exports, their upload and the
-runner clearing them before a restore run one at a time. A session OpenCode doesn't have, or OpenCode not being
-installed, leaves nothing to save. A failed export leaves the hub's copy as it was and keeps the machine, and the thread
-gets a notice the first time it fails. Before reopening a session the runner takes the exports from the hub again and
-imports them into the thread's folder, the session first and each subagent after its parent, which adds what the
-machine's own copy lacks and removes nothing. When a project changes provider or kind, its open threads follow it: the
+temporary file and replaces the last one only once it reads back. Every save exports the session itself; a subagent is
+exported again only when its rows in OpenCode's database differ from those at its last export (`opencode/database.rs`),
+and always when the runner can't read that database. What each file held is noted beside the export folder after every
+export, so a save that fails or is stopped goes on from there. OpenCode's commands run side by side, as many as a
+quarter of the box's memory allows at 160 MiB each, up to one per core. Each gets two minutes and a whole save six; past
+that it fails, and everything the command started is stopped. A thread's exports, their upload and the runner clearing
+them before a restore run one at a time, and saves asked for while one runs become one, which reads the files as they
+are when it begins. A session OpenCode doesn't have, or OpenCode not being installed, leaves nothing to save. A failed
+export leaves the hub's copy as it was and keeps the machine, and the thread gets a notice the first time it fails.
+Before reopening a session the runner takes the exports from the hub again and imports them into the thread's folder,
+the session first and each subagent after its parent, which adds what the machine's own copy lacks and removes nothing.
+One this machine exported or imported just like that and still has is left out. When a project changes provider or kind, its open threads follow it: the
 hub deletes the old machine once no thread on it is working, waiting for an answer or busy in the background, and each
 one's session files are saved, and their next messages go to the new machine as for any machine that's gone. Until then
 they stay on the old one. What isn't pushed is lost with it, so the project page first asks the old machine, waking it,
