@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use corra_proto::Unpushed;
 use serde_json::{Value, json};
 
-use crate::git::{git, repos, standing};
+use crate::git::{git, repos, side_by_side, standing};
 
 const COMMON_DIR: [&str; 3] = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
 const BUILT: [&str; 3] = ["target", "node_modules", "dist"];
@@ -175,11 +175,29 @@ pub async fn unpushed(root: &Path) -> Result<Vec<Unpushed>> {
         let top = git(root, &["rev-parse", "--show-toplevel"], &[]).await;
         found.extend(top.ok().map(|t| (".".into(), PathBuf::from(t))));
     }
-    let mut out = vec![];
-    for (name, repo) in &found {
-        let left = unpushed_in(name, repo).await;
-        out.extend(left.with_context(|| format!("couldn't check {}", repo.display()))?);
-    }
+    let cores = crate::HOST.cores;
+    let listed = found.iter().map(async |(name, repo)| {
+        let listed = git(repo, &["worktree", "list", "--porcelain"], &[]).await;
+        let all = checkouts(&listed.with_context(|| unread(repo))?);
+        let heads: Vec<String> = all.iter().filter_map(|c| c.head.clone()).collect();
+        anyhow::Ok((name, repo, all, heads))
+    });
+    let listed: Vec<_> = side_by_side(listed, cores)
+        .await
+        .into_iter()
+        .collect::<Result<_>>()?;
+    let checks = listed.iter().flat_map(|(name, repo, all, heads)| {
+        all.iter().enumerate().map(move |(i, c)| async move {
+            let elsewhere = (i == 0).then_some(heads.as_slice());
+            let left = unpushed_in(name, repo, c, elsewhere).await;
+            left.with_context(|| unread(repo))
+        })
+    });
+    let left: Vec<_> = side_by_side(checks, cores)
+        .await
+        .into_iter()
+        .collect::<Result<_>>()?;
+    let mut out: Vec<Unpushed> = left.into_iter().flatten().collect();
     if !found.iter().any(|(name, _)| name == ".") {
         let at = root.to_path_buf();
         let files = tokio::task::spawn_blocking(move || outside_repos(&at)).await??;
@@ -222,34 +240,35 @@ async fn commits_on(repo: &Path, from: &str, except: &[&str]) -> Result<u32> {
     Ok(git(repo, &args, &[]).await?.trim().parse()?)
 }
 
-async fn unpushed_in(name: &str, repo: &Path) -> Result<Vec<Unpushed>> {
-    let listed = git(repo, &["worktree", "list", "--porcelain"], &[]).await?;
-    let all = checkouts(&listed);
-    let heads: Vec<&str> = all.iter().filter_map(|c| c.head.as_deref()).collect();
-    let mut out = vec![];
-    for (i, c) in all.iter().enumerate() {
-        let mut left = Unpushed {
-            repo: name.into(),
-            folder: text(&c.folder),
-            ..Default::default()
-        };
-        if i == 0 {
-            left.elsewhere = commits_on(repo, "--branches", &heads).await?;
-            let stashes = git(repo, &["stash", "list"], &[]).await?;
-            left.stashes = stashes.lines().count() as u32;
-        }
-        if let Some(head) = &c.head {
-            left.commits = commits_on(repo, head, &[]).await?;
-        }
-        if !c.bare && c.folder.exists() {
-            let changed = git(&c.folder, &["status", "--porcelain"], &[]).await?;
-            left.files = changed.lines().count() as u32;
-        }
-        if left.commits + left.elsewhere + left.stashes + left.files > 0 {
-            out.push(left);
-        }
+fn unread(repo: &Path) -> String {
+    format!("couldn't check {}", repo.display())
+}
+
+async fn unpushed_in(
+    name: &str,
+    repo: &Path,
+    c: &Checkout,
+    elsewhere: Option<&[String]>,
+) -> Result<Option<Unpushed>> {
+    let mut left = Unpushed {
+        repo: name.into(),
+        folder: text(&c.folder),
+        ..Default::default()
+    };
+    if let Some(heads) = elsewhere {
+        let heads: Vec<&str> = heads.iter().map(String::as_str).collect();
+        left.elsewhere = commits_on(repo, "--branches", &heads).await?;
+        let stashes = git(repo, &["stash", "list"], &[]).await?;
+        left.stashes = stashes.lines().count() as u32;
     }
-    Ok(out)
+    if let Some(head) = &c.head {
+        left.commits = commits_on(repo, head, &[]).await?;
+    }
+    if !c.bare && c.folder.exists() {
+        let changed = git(&c.folder, &["status", "--porcelain"], &[]).await?;
+        left.files = changed.lines().count() as u32;
+    }
+    Ok((left.commits + left.elsewhere + left.stashes + left.files > 0).then_some(left))
 }
 
 fn outside_repos(root: &Path) -> std::io::Result<u32> {

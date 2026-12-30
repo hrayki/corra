@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 use corra_proto::reply::{ChangedFile, RepoChanges};
 use corra_proto::{FileChange, RepoCheckpoint, ThreadId};
 use futures_util::StreamExt;
+use futures_util::stream::{Buffered, Collect, Iter};
 use tokio::process::Command;
 
 pub type Checkpoints = Vec<(String, String)>;
@@ -604,13 +605,16 @@ async fn fill(
     problems.into_iter().flatten().collect()
 }
 
-pub(crate) async fn side_by_side<T>(
-    jobs: impl IntoIterator<Item = impl Future<Output = T>>,
+type SideBySide<F> = Collect<Buffered<Iter<std::vec::IntoIter<F>>>, Vec<<F as Future>::Output>>;
+
+pub(crate) fn side_by_side<F: Future>(
+    jobs: impl IntoIterator<Item = F>,
     at_once: usize,
-) -> Vec<T> {
-    let jobs: Vec<_> = jobs.into_iter().collect();
-    let running = futures_util::stream::iter(jobs).buffered(at_once.max(1));
-    running.collect().await
+) -> SideBySide<F> {
+    let jobs: Vec<F> = jobs.into_iter().collect();
+    futures_util::stream::iter(jobs)
+        .buffered(at_once.max(1))
+        .collect()
 }
 
 async fn ensure_repo(
