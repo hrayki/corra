@@ -115,7 +115,7 @@ export function DeleteMachine(props: {
     return `The latest of ${listed(names)} is only on this machine. The messages stay, but ${its} would forget what came after the last save.${wake}`
   }
   const remove = async () => {
-    let kept: string[] = []
+    let kept = unsaved()
     const ran = await props.run(async () => {
       kept = (await props.remove(unsaved().length > 0)).unsaved
     })
