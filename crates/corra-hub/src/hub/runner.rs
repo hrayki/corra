@@ -2063,37 +2063,27 @@ pub(super) struct Unsaved {
 
 impl Hub {
     async fn github_standing(&self) -> Result<HashMap<MachineId, Standing>> {
-        let managers: HashSet<ProjectId> = self
-            .db
-            .projects()
-            .await?
-            .into_iter()
-            .filter(|p| p.trusted)
-            .map(|p| p.id)
-            .collect();
-        let mut seen: HashMap<MachineId, (bool, bool)> = HashMap::new();
-        for t in self.db.threads().await? {
-            let Some(m) = t.machine.filter(|_| t.is_open()) else {
-                continue;
-            };
-            let (manager, other) = seen.entry(m).or_default();
-            if managers.contains(&t.project) {
-                *manager = true;
-            } else {
-                *other = true;
-            }
-        }
-        Ok(seen
-            .into_iter()
-            .map(|(m, seen)| {
-                let standing = match seen {
-                    (true, false) => Standing::Holds,
-                    (true, true) => Standing::Shares,
-                    (false, _) => Standing::Lacks,
-                };
-                (m, standing)
+        self.db
+            .read(|c| {
+                c.prepare(
+                    "SELECT t.machine, MAX(p.trusted), MIN(p.trusted) FROM threads t
+                       JOIN projects p ON p.id = t.project
+                      WHERE t.machine IS NOT NULL
+                        AND (t.settled_at IS NULL AND t.hidden_at IS NULL
+                             OR t.status IN ('starting', 'running', 'waiting'))
+                      GROUP BY t.machine",
+                )?
+                .query_map([], |r| {
+                    let standing = match (r.get(1)?, r.get(2)?) {
+                        (true, true) => Standing::Holds,
+                        (true, false) => Standing::Shares,
+                        (false, _) => Standing::Lacks,
+                    };
+                    Ok((uuid(r.get(0)?), standing))
+                })?
+                .collect()
             })
-            .collect())
+            .await
     }
 
     pub async fn holds_github(&self, machine: MachineId) -> Result<bool> {

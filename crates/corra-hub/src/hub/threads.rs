@@ -88,6 +88,19 @@ pub(crate) fn in_trash_for_good(t: &Thread, now: i64) -> bool {
         .is_some_and(|at| now - at >= TIME_TO_UNDO.as_millis() as i64)
 }
 
+fn maybe_stray(c: &rusqlite::Connection, quiet_since: i64) -> rusqlite::Result<Vec<Thread>> {
+    let ids = c
+        .prepare(
+            "SELECT id FROM threads WHERE updated_at <= ?1
+                AND (status IN ('starting', 'running', 'waiting')
+                     OR status = 'idle' AND id IN (SELECT thread FROM queue))",
+        )?
+        .query_map([quiet_since], |r| Ok(uuid(r.get(0)?)))?
+        .collect::<rusqlite::Result<Vec<ThreadId>>>()?;
+    let found = ids.into_iter().map(|id| corra_core::threads::thread(c, id));
+    found.filter_map(Result::transpose).collect()
+}
+
 struct Forked {
     thread: ThreadId,
     session: String,
@@ -385,8 +398,12 @@ impl Hub {
     }
 
     pub async fn settle_strays(&self, now: i64) -> Result<()> {
-        for t in self.db.threads().await? {
-            if self.delivering(t.id).await || now - t.updated_at < STRAY_AFTER_MS {
+        for t in self
+            .db
+            .read(move |c| maybe_stray(c, now - STRAY_AFTER_MS))
+            .await?
+        {
+            if self.delivering(t.id).await {
                 continue;
             }
             match t.status {
@@ -2040,26 +2057,26 @@ impl Hub {
                 || t.settled_at.is_some()
                 || t.pinned_at.is_some()
                 || t.status != ThreadStatus::Idle
+                || now - t.updated_at < cutoff
                 || self.delivering(t.id).await
                 || !self.queued(t.id).await.is_empty()
                 || parents.contains(&t.id)
             {
                 continue;
             }
-            if now - t.updated_at >= cutoff
-                && let Some(t) = self
-                    .db
-                    .modify_thread(t.id, move |t| {
-                        let idle = t.settled_at.is_none()
-                            && t.pinned_at.is_none()
-                            && t.hidden_at.is_none()
-                            && t.status == ThreadStatus::Idle;
-                        if idle {
-                            t.settled_at = Some(now);
-                        }
-                        idle
-                    })
-                    .await?
+            if let Some(t) = self
+                .db
+                .modify_thread(t.id, move |t| {
+                    let idle = t.settled_at.is_none()
+                        && t.pinned_at.is_none()
+                        && t.hidden_at.is_none()
+                        && t.status == ThreadStatus::Idle;
+                    if idle {
+                        t.settled_at = Some(now);
+                    }
+                    idle
+                })
+                .await?
             {
                 self.close_term(&t);
                 self.publish_thread(t.id).await;
