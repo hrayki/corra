@@ -6,6 +6,7 @@ use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
 use corra_proto::*;
 use corra_runner::sync::{Syncer, walk};
+use futures_util::future::BoxFuture;
 
 struct Rig {
     url: String,
@@ -36,7 +37,13 @@ async fn machine(hub: &HubRef, name: &str, project: ProjectId) -> (MachineId, St
     (m.id, token)
 }
 
+type Before = std::sync::Arc<dyn Fn(String) -> BoxFuture<'static, ()> + Send + Sync>;
+
 async fn rig() -> Rig {
+    rig_that_waits(std::sync::Arc::new(|_| Box::pin(async {}))).await
+}
+
+async fn rig_that_waits(before_a_chunk: Before) -> Rig {
     let data = tempfile::tempdir().unwrap();
     let built = corra_hub::build(corra_hub::Options {
         data: data.path().to_path_buf(),
@@ -47,7 +54,22 @@ async fn rig() -> Rig {
     .await
     .unwrap();
     let hub = built.state.hub.clone();
-    let app = corra_hub::finish(built.router);
+    let app = corra_hub::finish(built.router).layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let path = request.uri().path();
+            let chunk = path
+                .starts_with("/runner/chunk/")
+                .then(|| path.rsplit('/').next().unwrap().to_string())
+                .filter(|_| request.method() == axum::http::Method::GET);
+            let before = before_a_chunk.clone();
+            async move {
+                if let Some(chunk) = chunk {
+                    before(chunk).await;
+                }
+                next.run(request).await
+            }
+        },
+    ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -202,6 +224,128 @@ async fn a_second_machine_gets_back_every_byte_and_changes_send_only_their_chunk
     let files = r.hub.session_files(r.thread, None).await.unwrap();
     let wal = files.iter().find(|f| f.path == "conv.db-wal").unwrap();
     assert_eq!((wal.size, wal.chunks.len()), (0, 0));
+}
+
+fn syncer(r: &Rig, token: &str) -> corra_runner::sync::SyncRef {
+    Syncer::new(
+        &r.url,
+        token,
+        corra_host::Transfers::for_host(corra_host::Host::read()),
+    )
+}
+
+fn a_conversation_of_small_files(base: &Path, n: u32) {
+    for i in 0..n {
+        let step = base.join(format!("brain/a/steps/{i}"));
+        std::fs::create_dir_all(&step).unwrap();
+        std::fs::write(step.join("output.txt"), noise(300 + i as usize, i + 100)).unwrap();
+    }
+    std::fs::write(base.join("conv.db"), noise(5000, 7)).unwrap();
+    std::fs::write(base.join("conv.db-wal"), noise(900, 8)).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_of_many_small_files_comes_back_several_files_at_a_time() {
+    let pair = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let r = rig_that_waits(std::sync::Arc::new(move |_| {
+        let pair = pair.clone();
+        Box::pin(async move {
+            pair.wait().await;
+        })
+    }))
+    .await;
+    let here = tempfile::tempdir().unwrap();
+    a_conversation_of_small_files(here.path(), 40);
+    std::fs::remove_file(here.path().join("conv.db")).unwrap();
+    std::fs::remove_file(here.path().join("conv.db-wal")).unwrap();
+    syncer(&r, &r.first)
+        .upload(
+            AgentKind::Claude,
+            r.thread,
+            here.path(),
+            files_in(here.path()),
+        )
+        .await
+        .unwrap();
+    let there = tempfile::tempdir().unwrap();
+    let told = std::sync::Mutex::new(vec![]);
+    let second = syncer(&r, &r.second);
+    let restored = tokio::time::timeout(
+        Duration::from_secs(5),
+        second.restore_replacing(AgentKind::Claude, r.thread, there.path(), &[], &|percent| {
+            told.lock().unwrap().push(percent)
+        }),
+    )
+    .await
+    .expect("the files came one at a time")
+    .unwrap();
+    assert_eq!(restored, 40);
+    same_files(here.path(), there.path());
+    assert_eq!(told.into_inner().unwrap().into_iter().max(), Some(100));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_stopped_partway_goes_on_from_the_files_already_there() {
+    let database = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let waits = std::sync::Arc::new(tokio::sync::Notify::new());
+    let pass = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let r = rig_that_waits({
+        let (database, asked) = (database.clone(), asked.clone());
+        let (waits, pass) = (waits.clone(), pass.clone());
+        std::sync::Arc::new(move |chunk| {
+            let held = *database.lock().unwrap() == chunk;
+            asked.lock().unwrap().push(chunk);
+            let (waits, pass) = (waits.clone(), pass.clone());
+            Box::pin(async move {
+                if held {
+                    waits.notify_one();
+                    pass.acquire().await.unwrap().forget();
+                }
+            })
+        })
+    })
+    .await;
+    let here = tempfile::tempdir().unwrap();
+    a_conversation_of_small_files(here.path(), 30);
+    syncer(&r, &r.first)
+        .upload(
+            AgentKind::Claude,
+            r.thread,
+            here.path(),
+            files_in(here.path()),
+        )
+        .await
+        .unwrap();
+    let files = r.hub.session_files(r.thread, None).await.unwrap();
+    let db = files.iter().find(|f| f.path == "conv.db").unwrap();
+    database.lock().unwrap().clone_from(&db.chunks[0]);
+
+    let there = tempfile::tempdir().unwrap();
+    let second = syncer(&r, &r.second);
+    tokio::select! {
+        done = second.restore(AgentKind::Claude, r.thread, there.path()) => {
+            panic!("it finished without its database: {done:?}")
+        }
+        () = waits.notified() => {}
+    }
+    let left = files_in(there.path());
+    assert_eq!(left.len(), 31, "every file but the database: {left:?}");
+    assert!(!there.path().join("conv.db").exists());
+
+    asked.lock().unwrap().clear();
+    pass.add_permits(1);
+    second
+        .restore(AgentKind::Claude, r.thread, there.path())
+        .await
+        .unwrap();
+    same_files(here.path(), there.path());
+    assert_eq!(files_in(there.path()).len(), 32);
+    assert_eq!(
+        asked.lock().unwrap().len(),
+        2,
+        "only the database and its -wal"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

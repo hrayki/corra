@@ -30,6 +30,14 @@ impl Harness for Opencode {
         installed()
     }
 
+    fn ensure_installed(
+        &'static self,
+        out: super::session::Out,
+        _managed: bool,
+    ) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move { install(&out).await.map(drop) })
+    }
+
     fn skills_folder(&self) -> Option<PathBuf> {
         Some(crate::paths::home().join(".agents/skills"))
     }
@@ -160,7 +168,7 @@ impl AcpAgent for Opencode {
     }
 
     fn install<'a>(&'a self, ctx: &'a SessionCtx) -> BoxFuture<'a, Result<PathBuf>> {
-        Box::pin(install(ctx))
+        Box::pin(install(&ctx.out))
     }
 
     fn reopen<'a>(&'a self, ctx: &'a SessionCtx, bin: &'a Path) -> BoxFuture<'a, ()> {
@@ -299,14 +307,14 @@ pub fn installed() -> Option<PathBuf> {
     super::on_path("opencode")
 }
 
-async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
+async fn install(out: &super::session::Out) -> Result<PathBuf> {
     if let Some(p) = installed() {
         return Ok(p);
     }
     let places = super::updates::Places::here(false);
     let client = super::updates::client();
     let release = latest(&client, &places).await?;
-    ctx.out.notice(
+    out.notice(
         NoticeLevel::Info,
         format!("Installing OpenCode {} on this machine.", release.version),
     );

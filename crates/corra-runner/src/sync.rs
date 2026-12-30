@@ -3,11 +3,11 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use corra_host::{Load, Priority, Transfers, Tried};
 use corra_proto::files::{CHUNK, Links, Missing, Needed, SessionFile, Upload};
 use corra_proto::{AgentKind, ThreadId};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
@@ -19,6 +19,10 @@ pub struct Syncer {
 }
 
 pub type SyncRef = Arc<Syncer>;
+
+const PARTIAL: &str = ".corra-restore";
+const LINKS_AT_ONCE: usize = 1000;
+const FILE_COST: u64 = 64 << 10;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Hashed {
@@ -171,6 +175,7 @@ enum Origin {
 
 struct Step {
     sha: String,
+    size: u64,
     origin: Origin,
 }
 
@@ -179,24 +184,49 @@ enum Piece {
     At(PathBuf, usize),
 }
 
-fn plan(chunks: &[String], mine: &HashMap<String, usize>, links: &Links) -> Vec<Step> {
+fn plan(
+    f: &SessionFile,
+    mine: &HashMap<String, usize>,
+    links: &HashMap<String, String>,
+) -> Vec<Step> {
     let mut first: HashMap<&str, usize> = HashMap::new();
-    let mut steps = Vec::with_capacity(chunks.len());
-    for (i, sha) in chunks.iter().enumerate() {
+    let sizes = f.chunk_sizes().unwrap_or_default();
+    let mut steps = Vec::with_capacity(f.chunks.len());
+    for (i, (sha, size)) in f.chunks.iter().zip(sizes).enumerate() {
         let origin = if let Some(&old) = mine.get(sha) {
             Origin::Old(old)
         } else if let Some(&new) = first.get(sha.as_str()) {
             Origin::New(new)
         } else {
             first.insert(sha, i);
-            Origin::Hub(links.links.get(sha).cloned())
+            Origin::Hub(links.get(sha).cloned())
         };
         steps.push(Step {
             sha: sha.clone(),
+            size,
             origin,
         });
     }
     steps
+}
+
+struct Partial(PathBuf);
+
+impl Partial {
+    fn beside(path: &Path) -> Partial {
+        let name = corra_proto::new_id();
+        Partial(path.with_file_name(format!(".{name}{PARTIAL}")))
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.0)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("couldn't remove {}: {e}", self.0.display());
+        }
+    }
 }
 
 async fn write_in_order<G, Fut>(
@@ -205,22 +235,23 @@ async fn write_in_order<G, Fut>(
     into: &Path,
     transfers: &Transfers,
     get: G,
+    copied: impl Fn(u64),
 ) -> Result<std::fs::File>
 where
     G: Fn(String, Option<String>) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = Tried<Vec<u8>, anyhow::Error>> + Send + 'static,
 {
-    let mut out = std::fs::File::create(into)?;
-    let fetches: Vec<(String, Option<String>)> = steps
+    let mut out = None;
+    let fetches: Vec<(String, u64, Option<String>)> = steps
         .iter()
         .filter_map(|step| match &step.origin {
-            Origin::Hub(link) => Some((step.sha.clone(), link.clone())),
+            Origin::Hub(link) => Some((step.sha.clone(), step.size, link.clone())),
             Origin::Old(_) | Origin::New(_) => None,
         })
         .collect();
-    let jobs = futures_util::stream::iter(fetches).map(move |(sha, link)| {
+    let jobs = futures_util::stream::iter(fetches).map(move |(sha, size, link)| {
         let get = get.clone();
-        (Load::in_memory(CHUNK), move || {
+        (Load::in_memory(size), move || {
             get(sha.clone(), link.clone())
         })
     });
@@ -236,8 +267,8 @@ where
             Origin::Old(i) => Piece::At(old.to_path_buf(), i),
             Origin::New(i) => Piece::At(into.to_path_buf(), i),
         };
-        let (file, sha) = (old.to_path_buf(), step.sha);
-        out = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
+        let (file, into, sha) = (old.to_path_buf(), into.to_path_buf(), step.sha);
+        out = tokio::task::spawn_blocking(move || -> Result<Option<std::fs::File>> {
             use std::io::Write;
             let bytes = match piece {
                 Piece::Fetched(bytes) => bytes,
@@ -246,12 +277,88 @@ where
             if sha256_hex(&bytes) != sha {
                 bail!("a chunk of {} changed while it was read", file.display());
             }
+            let mut out = match out {
+                Some(out) => out,
+                None => started(&into)?,
+            };
             out.write_all(&bytes)?;
-            Ok(out)
+            Ok(Some(out))
         })
         .await??;
+        copied(step.size);
     }
+    match out {
+        Some(out) => Ok(out),
+        None => Ok(started(into)?),
+    }
+}
+
+fn started(into: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = into.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::File::create(into)
+}
+
+#[derive(Default)]
+struct Lacking {
+    files: Vec<SessionFile>,
+    databases: Vec<Vec<SessionFile>>,
+    emptied: Vec<SessionFile>,
+}
+
+fn lacking(base: &Path, remote: HashMap<String, SessionFile>) -> std::io::Result<Lacking> {
+    let mut out = Lacking::default();
+    let mut databases: std::collections::BTreeMap<String, Vec<SessionFile>> =
+        std::collections::BTreeMap::new();
+    for (rel, f) in remote {
+        if is_sqlite_shm(&rel) {
+            continue;
+        }
+        if let Some(db) = sqlite_sidecar_parent(&rel) {
+            if !base.join(db).exists() {
+                if f.size == 0 {
+                    out.emptied.push(f);
+                } else {
+                    databases.entry(db.to_string()).or_default().insert(0, f);
+                }
+            }
+            continue;
+        }
+        let path = base.join(&rel);
+        if rel.ends_with(".db") {
+            if !path.exists() {
+                for suffix in ["-shm", "-wal", "-journal"] {
+                    remove_stale(&base.join(format!("{rel}{suffix}")))?;
+                }
+                databases.entry(rel).or_default().push(f);
+            }
+            continue;
+        }
+        let here = match std::fs::metadata(&path) {
+            Ok(m) => !is_append_only(&rel) || m.len() >= f.size,
+            Err(_) => false,
+        };
+        if !here {
+            out.files.push(f);
+        }
+    }
+    out.files.sort_by(|a, b| a.path.cmp(&b.path));
+    out.databases = databases.into_values().collect();
     Ok(out)
+}
+
+struct Copying<'a> {
+    done: std::sync::atomic::AtomicU64,
+    whole: u64,
+    told: &'a (dyn Fn(u8) + Send + Sync),
+}
+
+impl Copying<'_> {
+    fn add(&self, n: u64) {
+        let done = self.done.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
+        (self.told)((done * 100 / self.whole.max(1)).min(100) as u8);
+    }
 }
 
 async fn remove_dirs(dirs: &[PathBuf]) {
@@ -322,17 +429,18 @@ impl Syncer {
         thread: ThreadId,
     ) -> Result<HashMap<String, SessionFile>> {
         let net = &self.net;
-        let r = net
-            .http
-            .get(format!("{}/runner/files/{thread}", net.base))
-            .query(&[("agent", agent.as_str())])
-            .bearer_auth(&net.token)
-            .send()
+        let list = || {
+            let asked = net
+                .http
+                .get(format!("{}/runner/files/{thread}", net.base))
+                .query(&[("agent", agent.as_str())])
+                .bearer_auth(&net.token);
+            answer(asked, "the list of its files")
+        };
+        let files: Vec<SessionFile> = self
+            .transfers
+            .run(Priority::Waited, Load::in_memory(0), list)
             .await?;
-        if !r.status().is_success() {
-            bail!("hub answered {}", r.status());
-        }
-        let files: Vec<SessionFile> = r.json().await?;
         if let Some(bad) = files.iter().find(|f| f.chunk_sizes().is_none()) {
             bail!(
                 "the hub listed {} with chunks that don't fit its size",
@@ -367,7 +475,7 @@ impl Syncer {
             .into_iter()
             .filter_map(|file| {
                 let rel = file.strip_prefix(base).ok()?.to_string_lossy().to_string();
-                (!is_sqlite_shm(&rel)).then_some((rel, file))
+                (!is_sqlite_shm(&rel) && !rel.ends_with(PARTIAL)).then_some((rel, file))
             })
             .collect();
         items.sort_by_key(|(rel, _)| sqlite_sidecar_parent(rel).is_none());
@@ -548,7 +656,8 @@ impl Syncer {
     }
 
     pub async fn restore(&self, agent: AgentKind, thread: ThreadId, base: &Path) -> Result<usize> {
-        self.restore_replacing(agent, thread, base, &[]).await
+        self.restore_replacing(agent, thread, base, &[], &|_| {})
+            .await
     }
 
     pub async fn restore_replacing(
@@ -557,140 +666,125 @@ impl Syncer {
         thread: ThreadId,
         base: &Path,
         stale: &[PathBuf],
+        told: &(dyn Fn(u8) + Send + Sync),
     ) -> Result<usize> {
-        let lock = self.lock(thread);
-        let _g = lock.lock().await;
-        remove_dirs(stale).await;
+        let locked = self.lock(thread).lock_owned().await;
+        let stale = stale.to_vec();
+        let _locked = tokio::spawn(async move {
+            remove_dirs(&stale).await;
+            locked
+        })
+        .await?;
         let remote = self.remote(agent, thread).await?;
-        let mut restored_dbs = HashSet::new();
-        for rel in remote.keys() {
-            if !rel.ends_with(".db") {
-                continue;
-            }
-            if !tokio::fs::try_exists(base.join(rel)).await.unwrap_or(false) {
-                restored_dbs.insert(rel.clone());
+        let lacks = {
+            let base = base.to_path_buf();
+            tokio::task::spawn_blocking(move || lacking(&base, remote)).await??
+        };
+        for f in &lacks.emptied {
+            self.set_sent(thread, &f.path, Hashed::of(f));
+        }
+        let all = || lacks.files.iter().chain(lacks.databases.iter().flatten());
+        let links = self.links(thread, all()).await?;
+        let copying = Copying {
+            done: Default::default(),
+            whole: all().map(|f| f.size + FILE_COST).sum(),
+            told,
+        };
+        let restored = all().count();
+        let alone = lacks.files.iter().map(|f| vec![f.clone()]).collect();
+        let mut failed = None;
+        for units in [alone, lacks.databases.clone()] {
+            let mut going = futures_util::stream::iter(units)
+                .map(|unit: Vec<SessionFile>| {
+                    let (links, copying) = (&links, &copying);
+                    async move {
+                        for f in unit {
+                            self.fetch(thread, &f, base, links, copying)
+                                .await
+                                .with_context(|| format!("copying {}", f.path))?;
+                            self.set_sent(thread, &f.path, Hashed::of(&f));
+                        }
+                        anyhow::Ok(())
+                    }
+                })
+                .buffer_unordered(self.transfers.most());
+            while let Some(done) = going.next().await {
+                if let Err(e) = done {
+                    failed.get_or_insert(e);
+                }
             }
         }
-        let mut ordered: Vec<SessionFile> = remote.into_values().collect();
-        ordered.sort_by_key(|f| (sqlite_sidecar_parent(&f.path).is_some(), f.path.clone()));
-        let mut n = 0;
-        for f in ordered {
-            let rel = f.path.clone();
-            if is_sqlite_shm(&rel) {
-                continue;
-            }
-            let path = base.join(&rel);
-            if let Some(parent_db) = sqlite_sidecar_parent(&rel) {
-                if !restored_dbs.contains(parent_db) {
-                    continue;
-                }
-                if f.size == 0 {
-                    remove_stale(&path).await?;
-                    self.set_sent(thread, &rel, Hashed::of(&f));
-                    continue;
-                }
-            } else if is_append_only(&rel) {
-                let local = tokio::fs::metadata(&path)
-                    .await
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-                if local >= f.size {
-                    continue;
-                }
-            } else if rel.ends_with(".db") {
-                if !restored_dbs.contains(&rel) {
-                    continue;
-                }
-            } else if tokio::fs::try_exists(&path).await.unwrap_or(false) {
-                continue;
-            }
-            if rel.ends_with(".db") {
-                for suffix in ["-shm", "-wal", "-journal"] {
-                    remove_stale(&base.join(format!("{rel}{suffix}"))).await?;
-                }
-            }
-            self.fetch(thread, &f, &path).await?;
-            self.set_sent(thread, &rel, Hashed::of(&f));
-            n += 1;
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(restored),
         }
-        Ok(n)
     }
 
-    async fn fetch(&self, thread: ThreadId, f: &SessionFile, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
+    async fn fetch(
+        &self,
+        thread: ThreadId,
+        f: &SessionFile,
+        base: &Path,
+        links: &HashMap<String, String>,
+        copying: &Copying<'_>,
+    ) -> Result<()> {
+        let path = base.join(&f.path);
         let local = {
-            let p = path.to_path_buf();
+            let p = path.clone();
             tokio::task::spawn_blocking(move || hash_file(&p, &[]).unwrap_or_default()).await?
         };
         let mine: HashMap<String, usize> = local
             .chunks
-            .iter()
-            .enumerate()
-            .map(|(i, sha)| (sha.clone(), i))
-            .collect();
-        let wanted: Vec<String> = f
-            .chunks
-            .iter()
-            .filter(|sha| !mine.contains_key(*sha))
-            .cloned()
-            .collect::<HashSet<_>>()
             .into_iter()
+            .enumerate()
+            .map(|(i, sha)| (sha, i))
             .collect();
-        let links = self.links(thread, &wanted).await?;
         let net = self.net.clone();
-        let tmp = path.with_file_name(format!(
-            ".{}.corra-restore",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        ));
-        let steps = plan(&f.chunks, &mine, &links);
         let get = move |sha: String, link: Option<String>| {
             let net = net.clone();
             async move { net.get_chunk(thread, sha, link).await }
         };
-        let (from, size) = (path.to_path_buf(), f.size);
-        async {
-            let out = write_in_order(steps, &from, &tmp, &self.transfers, get).await?;
-            let into = tmp.clone();
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                out.sync_all()?;
-                if out.metadata()?.len() != size {
-                    bail!("{} came back the wrong size", from.display());
-                }
-                std::fs::rename(&into, &from)?;
-                Ok(())
-            })
-            .await?
-        }
-        .await
-        .inspect_err(|_| {
-            if let Err(e) = std::fs::remove_file(&tmp)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!("couldn't remove {}: {e}", tmp.display());
-            }
+        let steps = plan(f, &mine, links);
+        let partial = Partial::beside(&path);
+        let out = write_in_order(steps, &path, &partial.0, &self.transfers, get, |n| {
+            copying.add(n)
         })
+        .await?;
+        let (from, size) = (partial.0.clone(), f.size);
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            out.sync_all()?;
+            if out.metadata()?.len() != size {
+                bail!("it came back the wrong size");
+            }
+            std::fs::rename(&from, &path)?;
+            Ok(())
+        })
+        .await??;
+        copying.add(FILE_COST);
+        Ok(())
     }
 
-    async fn links(&self, thread: ThreadId, wanted: &[String]) -> Result<Links> {
-        if wanted.is_empty() {
-            return Ok(Links::default());
-        }
-        let net = &self.net;
-        let r = net
-            .http
-            .post(format!("{}/runner/chunks/{thread}/links", net.base))
-            .bearer_auth(&net.token)
-            .json(&Needed {
-                chunks: wanted.to_vec(),
+    async fn links(
+        &self,
+        thread: ThreadId,
+        files: impl Iterator<Item = &SessionFile>,
+    ) -> Result<HashMap<String, String>> {
+        let wanted: HashSet<&String> = files.flat_map(|f| &f.chunks).collect();
+        let wanted: Vec<String> = wanted.into_iter().cloned().collect();
+        let batches: Vec<Vec<String>> = wanted.chunks(LINKS_AT_ONCE).map(Vec::from).collect();
+        futures_util::stream::iter(batches)
+            .map(|some| async move {
+                let load = Load::in_memory(0);
+                self.transfers
+                    .run(Priority::Waited, load, || self.net.links(thread, &some))
+                    .await
             })
-            .send()
-            .await?;
-        if !r.status().is_success() {
-            bail!("hub answered {} for chunk links", r.status());
-        }
-        Ok(r.json().await?)
+            .buffer_unordered(self.transfers.most())
+            .try_fold(HashMap::new(), |mut all, some| async move {
+                all.extend(some.links);
+                Ok(all)
+            })
+            .await
     }
 }
 
@@ -749,6 +843,17 @@ impl Net {
         )
     }
 
+    async fn links(&self, thread: ThreadId, chunks: &[String]) -> Tried<Links, anyhow::Error> {
+        let asked = self
+            .http
+            .post(format!("{}/runner/chunks/{thread}/links", self.base))
+            .bearer_auth(&self.token)
+            .json(&Needed {
+                chunks: chunks.to_vec(),
+            });
+        answer(asked, "links to its chunks").await
+    }
+
     async fn get_chunk(
         &self,
         thread: ThreadId,
@@ -756,7 +861,21 @@ impl Net {
         link: Option<String>,
     ) -> Tried<Vec<u8>, anyhow::Error> {
         let sent = match link {
-            Some(url) => self.bucket.get(url).send().await,
+            Some(url) => match self.bucket.get(url).send().await {
+                Ok(r) if r.status() == reqwest::StatusCode::FORBIDDEN => {
+                    let fresh = match self.links(thread, std::slice::from_ref(&sha)).await {
+                        Tried::Done(mut fresh) => fresh.links.remove(&sha),
+                        Tried::Throttled(e) => return Tried::Throttled(e),
+                        Tried::Failed(e) => return Tried::Failed(e),
+                        Tried::Refused(e) => return Tried::Refused(e),
+                    };
+                    match fresh {
+                        Some(url) => self.bucket.get(url).send().await,
+                        None => Ok(r),
+                    }
+                }
+                sent => sent,
+            },
             None => {
                 self.http
                     .get(format!("{}/runner/chunk/{thread}/{sha}", self.base))
@@ -787,6 +906,24 @@ impl Net {
     }
 }
 
+async fn answer<T: serde::de::DeserializeOwned>(
+    asked: reqwest::RequestBuilder,
+    what: &str,
+) -> Tried<T, anyhow::Error> {
+    let r = match asked.send().await {
+        Ok(r) => r,
+        Err(e) => return unsent(e),
+    };
+    let status = r.status();
+    if !status.is_success() {
+        return Tried::answered(status.as_u16(), anyhow!("hub answered {status} for {what}"));
+    }
+    match r.json().await {
+        Ok(out) => Tried::Done(out),
+        Err(e) => unsent(e),
+    }
+}
+
 async fn snapshot(file: PathBuf, keep: Vec<String>) -> Result<(Source, Hashed)> {
     tokio::task::spawn_blocking(move || {
         if is_append_only(&file.to_string_lossy()) {
@@ -806,11 +943,9 @@ fn gone(e: &anyhow::Error) -> bool {
         .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
-async fn remove_stale(path: &Path) -> Result<()> {
-    match tokio::fs::remove_file(path).await {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            Err(anyhow::Error::new(e).context(format!("removing {}", path.display())))
-        }
+fn remove_stale(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
 }
@@ -913,6 +1048,22 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_link_that_ran_out_is_asked_for_again() {
+        let sha = sha256_hex(b"the chunk");
+        let fresh = bucket_answering(vec![(200, "the chunk")]).await;
+        let links = serde_json::json!({ "links": { sha.clone(): fresh } }).to_string();
+        let old = bucket_answering(vec![(403, "expired"), (200, links.leak())]).await;
+        let net = Net {
+            http: crate::tls::hub_http_client(None),
+            bucket: crate::tls::third_party_http_builder().build().unwrap(),
+            base: old.trim_end_matches("/blob").into(),
+            token: String::new(),
+        };
+        let got = net.get_chunk(corra_proto::new_id(), sha, Some(old)).await;
+        assert!(matches!(got, Tried::Done(bytes) if bytes == b"the chunk"));
+    }
+
+    #[tokio::test]
     async fn a_session_file_that_grows_while_it_is_sent_sends_what_was_hashed() {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
@@ -1000,14 +1151,19 @@ pub(crate) mod tests {
                 async move { Tried::<_, anyhow::Error>::Done(bytes) }
             }
         };
-        let steps = plan(&chunks, &mine, &Links::default());
+        let whole = SessionFile {
+            path: "conv.db".into(),
+            size: data.len() as u64,
+            chunks: chunks.clone(),
+        };
+        let steps = plan(&whole, &mine, &HashMap::new());
         let from_hub: Vec<usize> = (0..steps.len())
             .filter(|&i| matches!(steps[i].origin, Origin::Hub(_)))
             .collect();
         let ahead = 4;
         let transfers = Transfers::new(ahead, ahead as u64 * CHUNK, corra_host::Strain::default());
         drop(
-            write_in_order(steps, &old, &into, &transfers, get)
+            write_in_order(steps, &old, &into, &transfers, get, |_| {})
                 .await
                 .unwrap(),
         );

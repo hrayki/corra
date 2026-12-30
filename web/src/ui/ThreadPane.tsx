@@ -129,7 +129,9 @@ export function ThreadPane(props: { id: string }) {
   const doing = () => {
     if (thread()?.status !== 'starting') return starts() && !turnsById().has(starts()!.client) ? 'Sending' : 'Working'
     const stage = state.projectStatus[thread()!.project]?.stage
-    return stage ?? (machine() && isAwake(machine()!) ? 'Starting the agent' : machine() ? 'Waking the machine' : 'Starting a machine')
+    if (stage) return stage
+    if (!machine()) return 'Starting a machine'
+    return isAwake(machine()!) ? state.live[props.id]?.starting || 'Starting the agent' : 'Waking the machine'
   }
   const saysDoing = () => {
     const last = view()?.turns.at(-1)

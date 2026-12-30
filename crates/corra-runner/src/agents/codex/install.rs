@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use corra_proto::NoticeLevel;
 
-use super::super::SessionCtx;
 use super::super::updates::{
     MAX_DOWNLOAD, PART, Places, RUN_WAIT, Release, discard, expose, fetch_checked,
     installed_version, npm_download, npm_latest, point, prune_dirs, unpack_tree,
@@ -37,14 +36,14 @@ pub async fn latest(client: &reqwest::Client, places: &Places) -> Result<Release
     Ok(Release { version, download })
 }
 
-pub async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
+pub async fn install(out: &super::super::session::Out) -> Result<PathBuf> {
     if let Some(p) = installed() {
         return Ok(p);
     }
     let places = Places::here(false);
     let client = super::super::updates::client();
     let release = latest(&client, &places).await?;
-    ctx.out.notice(
+    out.notice(
         NoticeLevel::Info,
         format!("Installing Codex {} on this machine.", release.version),
     );

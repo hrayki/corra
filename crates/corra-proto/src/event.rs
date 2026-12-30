@@ -133,6 +133,9 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         work: Option<Vec<BackgroundWork>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        starting: Option<String>,
     },
     Compacted {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,6 +191,19 @@ impl Event {
             working: Some(working),
             commands: Some(commands),
             work: Some(work),
+            starting: None,
+        }
+    }
+
+    pub fn starting(doing: impl Into<String>) -> Event {
+        Event::Status {
+            context: None,
+            background: None,
+            agents: None,
+            working: None,
+            commands: None,
+            work: None,
+            starting: Some(doing.into()),
         }
     }
 }

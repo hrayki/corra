@@ -43,6 +43,14 @@ impl Harness for Codex {
         install::installed()
     }
 
+    fn ensure_installed(
+        &'static self,
+        out: super::session::Out,
+        _managed: bool,
+    ) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move { install::install(&out).await.map(drop) })
+    }
+
     fn skills_folder(&self) -> Option<PathBuf> {
         Some(crate::paths::home().join(".agents/skills"))
     }

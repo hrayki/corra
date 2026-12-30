@@ -248,6 +248,7 @@ pub(super) fn background(ctx: &SessionCtx, at: i64) {
         working: None,
         commands: None,
         work: None,
+        starting: None,
     });
 }
 

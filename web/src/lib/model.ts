@@ -52,6 +52,7 @@ export type LiveStatus = {
   continue_off?: boolean
   reminders?: ReminderItem[]
   access?: AccessCard[]
+  starting?: string
 }
 
 export type DraftRestore = { parts: InputPart[][]; replace: boolean }

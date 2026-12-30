@@ -256,11 +256,16 @@ impl Out {
             working: None,
             commands: None,
             work: None,
+            starting: None,
         });
     }
 
     pub fn work(&self, work: Vec<BackgroundWork>) {
         self.event(Event::work(work));
+    }
+
+    pub fn starting(&self, doing: impl Into<String>) {
+        self.event(Event::starting(doing));
     }
 }
 

@@ -260,6 +260,12 @@ read the agent's program and the thread's history (`Harness::history`) ahead whi
 which gets about 690 MB/s. That matters most in a long thread: Claude Code reads its whole session file to resume, and
 with many pictures that can be 1 GB.
 
+Before the agent runs, three things happen side by side: the project's repos are cloned or brought up to date and their
+state is recorded for the checkpoints, the agent is installed or updated, and the thread's pictures and session files are
+made ready. Stop ends that wait at once and gives the message back. A clone, a pull or an install that had begun goes on
+by itself, and the next start waits for it rather than doing it twice. When copying the session files takes over two
+seconds, the thread says how far it is, from `starting` in the runner's live status.
+
 The checkpoint before and after a turn starts from a copy of the repo's own index with its times kept, so git reads only
 the files that changed. If the index marks files as assume-unchanged or skip-worktree, or holds unmerged entries, the
 checkpoint starts from HEAD so it sees their edits too. After a wake it reads them all once, since the restored files
@@ -857,7 +863,11 @@ project's icon is a PNG of at most 2 MB, kept as one blob the project names by i
 in the database (path, size and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. The runner sends
 only the chunks the hub lacks, and a restore fetches only the chunks the machine lacks, each once, and writes them in
 order as they arrive, so it holds a few chunks at a time, never a whole file; with a bucket, both go straight to it
-through links the hub signs for 15 minutes. The hub keeps blobs only in a bucket that refuses an object whose bytes
+through links the hub signs for 15 minutes, asked for a thousand at a time and again for one that ran out. A restore
+copies many files at once, as many as the transfer gate below allows. A file takes its name only once it's complete, and
+a SQLite database comes after everything else and after its own `-wal`, so a restore that is stopped or fails partway
+goes on from the files already there and never opens half a conversation. A file that can't be fetched doesn't keep the
+others from coming. The hub asks the bucket about chunks uploaded through links the same way, many at once. The hub keeps blobs only in a bucket that refuses an object whose bytes
 don't match the sha256 it is sent with (it checks once by sending one that doesn't), and every upload carries that
 sha256, so an object always holds the bytes its name says; an object the hub didn't write itself counts only once the
 bucket reports that sha256 for it. A blob nothing names (no event, session file, project icon, or message queued or on its way) is
@@ -896,7 +906,7 @@ each further failure, up to a day. That VACUUM also switches the file to increme
 
 Every bulk transfer to or from the bucket or the hub goes through one adaptive gate per process, in `crates/corra-host`:
 the hub's blob writes, including the move above, and a runner's session-file chunks and images. It keeps at least two
-transfers going and adds more while throughput keeps rising and each 64 KiB takes no more than one and a half times the
+transfers going and adds more while it gets more done and transfers of a size take no more than one and a half times the
 quickest it has seen with two going; it halves when the bucket throttles (408, 429, 503, 504, a 400 whose code is
 RequestTimeout, or a timeout), and cuts by a quarter on another failure or when the box strains (its async threads
 running over 50 ms late, or less than a tenth of its memory free). What transfers hold in memory is kept within a budget

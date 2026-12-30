@@ -373,7 +373,7 @@ async fn a_restore_clears_old_exports_only_once_a_running_save_is_done() {
     let mut restoring = {
         let (sync, base, stale) = (sync.clone(), dir.path().to_path_buf(), exports.clone());
         tokio::spawn(async move {
-            sync.restore_replacing(AgentKind::Claude, thread, &base, &[stale])
+            sync.restore_replacing(AgentKind::Claude, thread, &base, &[stale], &|_| {})
                 .await
         })
     };

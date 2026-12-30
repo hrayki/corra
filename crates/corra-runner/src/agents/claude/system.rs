@@ -548,6 +548,7 @@ pub(super) fn running_agents(ctx: &SessionCtx, st: &State) {
         working: Some(st.working),
         commands: Some(st.commands),
         work: Some(work),
+        starting: None,
     });
 }
 

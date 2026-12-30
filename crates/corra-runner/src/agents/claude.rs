@@ -54,6 +54,17 @@ impl Harness for Claude {
         Some(PathBuf::from(claude_bin())).filter(|b| b.is_absolute() && b.is_file())
     }
 
+    fn ensure_installed(
+        &'static self,
+        out: super::session::Out,
+        managed: bool,
+    ) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move {
+            let say = |text| out.notice(NoticeLevel::Info, text);
+            install::install(&Places::here(managed), say).await
+        })
+    }
+
     fn pin(&self) -> &'static str {
         "CORRA_CLAUDE_BIN"
     }
@@ -683,6 +694,7 @@ async fn converse(
         working: Some(0),
         commands: Some(0),
         work: None,
+        starting: None,
     });
     let (deferred_tx, mut deferred_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     st.deferred = Some(deferred_tx);

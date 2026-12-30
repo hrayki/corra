@@ -15,6 +15,7 @@ pub mod updates;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use corra_core::notes::NOTE;
@@ -22,6 +23,7 @@ use corra_proto::*;
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use crate::pull::Pulls;
 use corra_proto::files::SessionFile;
@@ -30,6 +32,9 @@ use corra_proto::runner::{AgentEnv, AgentLaunch, MAX_MESSAGE};
 use updates::{Found, Places, Release};
 
 pub type Env = Vec<(String, String)>;
+
+const COPYING_SHOWS_AFTER: Duration = Duration::from_secs(2);
+const COPYING_TOLD_EVERY: Duration = Duration::from_millis(500);
 
 pub struct Wanted {
     pub session: FoundSession,
@@ -236,6 +241,12 @@ pub trait Harness: Sync {
     fn kind(&self) -> AgentKind;
 
     fn installed(&self) -> Option<PathBuf>;
+
+    fn ensure_installed(
+        &'static self,
+        out: session::Out,
+        managed: bool,
+    ) -> BoxFuture<'static, Result<()>>;
 
     fn session_base(&self, cwd: &Path) -> PathBuf;
 
@@ -692,7 +703,9 @@ async fn prepare_input_with(
     parts
 }
 
-fn prepare_sends(ctx: &mut SessionCtx) {
+fn prepare_sends(ctx: &mut SessionCtx) -> Arc<tokio::sync::Notify> {
+    let stopped = Arc::new(tokio::sync::Notify::new());
+    let stop = stopped.clone();
     let (tx, rx) = mpsc::unbounded_channel();
     let mut upstream = std::mem::replace(&mut ctx.cmds, rx);
     let out = ctx.out.clone();
@@ -737,6 +750,10 @@ fn prepare_sends(ctx: &mut SessionCtx) {
                     out.uses_model(s.model.as_ref());
                     SessionCmd::Settings(s)
                 }
+                SessionCmd::Interrupt | SessionCmd::Stop => {
+                    stop.notify_one();
+                    cmd
+                }
                 other => other,
             };
             if tx.send(cmd).is_err() {
@@ -744,15 +761,19 @@ fn prepare_sends(ctx: &mut SessionCtx) {
             }
         }
     });
+    stopped
 }
 
 async fn begin_turn(
-    pulls: &Pulls,
+    pulls: &Arc<Pulls>,
     thread: ThreadId,
     input: &[InputPart],
     out: &session::Out,
 ) -> Option<String> {
-    let told = pulls.begin(thread, input).await?;
+    let (pulls, input) = (pulls.clone(), input.to_vec());
+    let told = tokio::spawn(async move { pulls.begin(thread, &input).await })
+        .await
+        .expect("bringing the repos up to date doesn't panic")?;
     if let Some(news) = told.news {
         out.notice(NoticeLevel::Info, news);
     }
@@ -787,12 +808,30 @@ pub fn spawn(mut ctx: SessionCtx, ready: Option<Ready>) {
     }
     tokio::spawn(async move {
         ctx.out.uses_model(ctx.spec.settings.model.as_ref());
-        prepare_sends(&mut ctx);
+        let stopped = prepare_sends(&mut ctx);
         let first = ctx.initial.take();
-        let (note, input) = tokio::join!(
-            up_to_date(&ctx, first.as_ref()),
-            ready_to_run(&ctx, ready, first.as_ref()),
-        );
+        let started = tokio::select! {
+            biased;
+            () = stopped.notified() => None,
+            started = async {
+                tokio::join!(
+                    up_to_date(&ctx, first.as_ref()),
+                    ready_to_run(&ctx, ready, first.as_ref()),
+                )
+            } => Some(started),
+        };
+        let Some((note, (input, installed))) = started else {
+            ctx.out.starting("");
+            ctx.out.exited(None);
+            return;
+        };
+        if let Err(e) = installed {
+            let name = ctx.spec.agent.name();
+            ctx.out
+                .notice(NoticeLevel::Error, format!("{name} stopped: {e:#}"));
+            ctx.out.exited(Some(format!("{e:#}")));
+            return;
+        }
         ctx.initial = first.map(|m| {
             let notes: Vec<String> = note.into_iter().chain(m.note).collect();
             Message {
@@ -801,38 +840,54 @@ pub fn spawn(mut ctx: SessionCtx, ready: Option<Ready>) {
                 ..m
             }
         });
-        {
-            let mut b = ctx.baseline.lock().await;
-            for (name, path) in crate::git::repos(&ctx.cwd) {
-                if let Ok(sha) = crate::git::snapshot(&path).await {
-                    b.push((name, sha));
-                }
-            }
-        }
         harness(ctx.spec.agent).run(ctx).await;
     });
 }
 
 async fn up_to_date(ctx: &SessionCtx, first: Option<&Message>) -> Option<String> {
-    for p in crate::git::ensure_repos_with_proxy(
-        &ctx.cwd,
-        &ctx.hub_url,
-        &ctx.git_token,
-        ctx.git_proxy.as_deref(),
-        &ctx.spec.repos,
-    )
+    let (cwd, hub, token) = (ctx.cwd.clone(), ctx.hub_url.clone(), ctx.git_token.clone());
+    let (proxy, repos) = (ctx.git_proxy.clone(), ctx.spec.repos.clone());
+    let problems = tokio::spawn(async move {
+        crate::git::ensure_repos_with_proxy(&cwd, &hub, &token, proxy.as_deref(), &repos).await
+    })
     .await
-    {
+    .expect("filling the project folder doesn't panic");
+    for p in problems {
         ctx.out.notice(NoticeLevel::Warning, p);
     }
-    begin_turn(&ctx.pulls, ctx.spec.thread, &first?.input, &ctx.out).await
+    let note = match first {
+        Some(m) => begin_turn(&ctx.pulls, ctx.spec.thread, &m.input, &ctx.out).await,
+        None => None,
+    };
+    let mut baseline = ctx.baseline.lock().await;
+    for (name, path) in crate::git::repos(&ctx.cwd) {
+        if let Ok(sha) = crate::git::snapshot(&path).await {
+            baseline.push((name, sha));
+        }
+    }
+    note
 }
 
 async fn ready_to_run(
     ctx: &SessionCtx,
     ready: Option<Ready>,
     first: Option<&Message>,
-) -> Vec<InputPart> {
+) -> (Vec<InputPart>, Result<()>) {
+    let input = async {
+        let input = first.map(|m| m.input.clone()).unwrap_or_default();
+        let shelf = crate::images::Shelf::here();
+        prepare_initial_input(input, &ctx.out, &shelf, ctx.spec.agent).await
+    };
+    let conversation = async {
+        if let Some(sync) = ctx.sync.clone() {
+            restore(ctx, &sync).await;
+        }
+    };
+    let (installed, input, ()) = tokio::join!(program(ctx, ready), input, conversation);
+    (input, installed)
+}
+
+async fn program(ctx: &SessionCtx, ready: Option<Ready>) -> Result<()> {
     if let Some(Ready { saying, done }) = ready {
         if let Some(text) = saying {
             ctx.out.notice(NoticeLevel::Info, text);
@@ -841,17 +896,7 @@ async fn ready_to_run(
             ctx.out.notice(NoticeLevel::Warning, text);
         }
     }
-    let input = match first {
-        Some(m) => {
-            let shelf = crate::images::Shelf::here();
-            prepare_initial_input(m.input.clone(), &ctx.out, &shelf, ctx.spec.agent).await
-        }
-        None => vec![],
-    };
-    if let Some(sync) = ctx.sync.clone() {
-        restore(ctx, &sync).await;
-    }
-    input
+    tokio::spawn(harness(ctx.spec.agent).ensure_installed(ctx.out.clone(), ctx.managed)).await?
 }
 
 pub use crate::paths::on_path;
@@ -879,9 +924,21 @@ async fn restore(ctx: &SessionCtx, sync: &crate::sync::Syncer) {
         None if ctx.spec.resume_session.is_some() => sources.push((thread, own)),
         None => {}
     }
+    let show_at = std::sync::Mutex::new(Instant::now() + COPYING_SHOWS_AFTER);
+    let told = |percent: u8| {
+        let now = Instant::now();
+        let mut next = show_at.lock().unwrap();
+        if now < *next {
+            return;
+        }
+        *next = now + COPYING_TOLD_EVERY;
+        ctx.out.starting(format!(
+            "Copying the conversation to the machine, {percent}%"
+        ));
+    };
     for (t, stale) in sources {
         match sync
-            .restore_replacing(ctx.spec.agent, t, &base, &stale)
+            .restore_replacing(ctx.spec.agent, t, &base, &stale, &told)
             .await
         {
             Ok(n) if n > 0 => tracing::info!(%thread, "restored {n} session files from the hub"),
@@ -889,6 +946,7 @@ async fn restore(ctx: &SessionCtx, sync: &crate::sync::Syncer) {
             Err(e) => tracing::warn!(%thread, "couldn't restore session files: {e:#}"),
         }
     }
+    ctx.out.starting("");
 }
 
 #[cfg(test)]
@@ -1084,6 +1142,47 @@ mod tests {
             longest.push(image.width.unwrap());
         }
         assert!(longest[1] < longest[0], "{longest:?}");
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_the_conversation_is_copied_ends_the_start_at_once() {
+        unsafe { std::env::set_var("CORRA_CLAUDE_BIN", "/bin/true") };
+        let hub = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (out, mut said) = mpsc::unbounded_channel();
+        let mut ctx = session(rx);
+        ctx.cwd = folder.path().to_path_buf();
+        ctx.out = session::Out::new(out);
+        ctx.spec.resume_session = Some("11111111-1111-4111-8111-111111111111".into());
+        ctx.sync = Some(crate::sync::Syncer::new(
+            &format!("http://{}", hub.local_addr().unwrap()),
+            "token",
+            corra_host::Transfers::for_host(corra_host::Host::read()),
+        ));
+        ctx.initial = Some(Message {
+            id: "m1".into(),
+            input: vec![],
+            note: None,
+        });
+        spawn(ctx, None);
+        let (_asks_for_the_files, _) = hub.accept().await.unwrap();
+        tx.send(SessionCmd::Interrupt).unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let said = said.recv().await.expect("the session said how it ended");
+                if let AgentOut::Exited { error } = said {
+                    return error;
+                }
+                assert!(
+                    matches!(&said, AgentOut::Event(e) if e.is_transient()),
+                    "the stopped message was handled: {said:?}"
+                );
+            }
+        })
+        .await
+        .expect("the stop waited for the copy");
+        assert_eq!(ended, None);
     }
 
     #[tokio::test]

@@ -33,6 +33,14 @@ impl Harness for Antigravity {
         installed()
     }
 
+    fn ensure_installed(
+        &'static self,
+        out: super::session::Out,
+        _managed: bool,
+    ) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move { install(&out).await.map(drop) })
+    }
+
     fn skills_folder(&self) -> Option<PathBuf> {
         Some(crate::paths::home().join(".gemini/skills"))
     }
@@ -153,7 +161,7 @@ impl AcpAgent for Antigravity {
     }
 
     fn install<'a>(&'a self, ctx: &'a SessionCtx) -> BoxFuture<'a, Result<PathBuf>> {
-        Box::pin(install(ctx))
+        Box::pin(install(&ctx.out))
     }
 
     fn args(&self, cmd: &mut Command, ctx: &SessionCtx, bypass: bool) {
@@ -386,14 +394,14 @@ pub async fn fetch_usage() -> Result<AgentUsage> {
     })
 }
 
-async fn install(ctx: &SessionCtx) -> Result<PathBuf> {
+async fn install(out: &super::session::Out) -> Result<PathBuf> {
     if let Some(p) = installed() {
         return Ok(p);
     }
     let places = super::updates::Places::here(false);
     let client = super::updates::client();
     let release = latest(&client, &places).await?;
-    ctx.out.notice(
+    out.notice(
         NoticeLevel::Info,
         format!(
             "Installing Antigravity CLI {} on this machine.",

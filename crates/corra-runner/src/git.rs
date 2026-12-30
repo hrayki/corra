@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{Result, bail};
 use corra_proto::reply::{ChangedFile, RepoChanges};
@@ -554,6 +556,14 @@ async fn sync_existing_repo(
     None
 }
 
+fn being_filled(root: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    static FOLDERS: LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    let mut folders = FOLDERS.lock().unwrap();
+    folders.retain(|_, held| Arc::strong_count(held) > 1);
+    folders.entry(root.to_path_buf()).or_default().clone()
+}
+
 pub async fn ensure_repos_with_proxy(
     root: &Path,
     hub: &str,
@@ -561,6 +571,8 @@ pub async fn ensure_repos_with_proxy(
     git_proxy: Option<&str>,
     repos: &[corra_proto::Repo],
 ) -> Vec<String> {
+    let filling = being_filled(root);
+    let _alone = filling.lock().await;
     let mut problems = vec![];
     let hub = hub.trim_end_matches('/');
     let header = format!("Authorization: Bearer {token}");
