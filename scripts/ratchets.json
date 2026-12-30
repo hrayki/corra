@@ -44,7 +44,7 @@
     "crates/corra-runner/src/agents/updates.rs": 2,
     "crates/corra-runner/src/calls.rs": 1,
     "crates/corra-runner/src/files.rs": 3,
-    "crates/corra-runner/src/git.rs": 7,
+    "crates/corra-runner/src/git.rs": 5,
     "crates/corra-runner/src/git_proxy.rs": 4,
     "crates/corra-runner/src/main.rs": 1,
     "crates/corra-runner/src/secrets.rs": 2,

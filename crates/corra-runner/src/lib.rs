@@ -3,6 +3,7 @@ pub mod agent_token;
 pub mod agents;
 pub mod calls;
 mod cleanup;
+mod clone;
 pub mod copy;
 pub mod files;
 pub mod gh;

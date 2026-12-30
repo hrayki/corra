@@ -9,6 +9,8 @@ use futures_util::StreamExt;
 use futures_util::stream::{Buffered, Collect, Iter};
 use tokio::process::Command;
 
+use crate::clone;
+
 pub type Checkpoints = Vec<(String, String)>;
 pub type Baseline = std::sync::Arc<tokio::sync::Mutex<Checkpoints>>;
 
@@ -145,7 +147,7 @@ pub async fn fast_forward(repo: &Path) -> std::result::Result<(), String> {
     })
 }
 
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+pub(crate) const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 pub async fn uncommitted(root: &Path) -> Vec<RepoChanges> {
     let mut out = vec![];
@@ -491,7 +493,7 @@ pub async fn github_repo(dir: &Path) -> Option<String> {
     repo_of_url(&url.ok()?)
 }
 
-fn hub_remote_base<'a>(remote: &'a str, gh: &str) -> Option<&'a str> {
+pub(crate) fn hub_remote_base<'a>(remote: &'a str, gh: &str) -> Option<&'a str> {
     let gh = gh.trim().trim_matches('/').trim_end_matches(".git");
     if !gh.contains('/') {
         return None;
@@ -597,6 +599,10 @@ async fn fill(
     let hub = hub.trim_end_matches('/');
     let header = format!("Authorization: Bearer {token}");
     let whole_folder = repos.iter().any(|r| r.name == ".");
+    swept(root.to_path_buf()).await;
+    if let Some(above) = root.parent().filter(|_| whole_folder) {
+        swept(above.to_path_buf()).await;
+    }
     let filling = repos
         .iter()
         .map(|r| ensure_repo(root, hub, &header, git_proxy, r));
@@ -632,76 +638,49 @@ async fn ensure_repo(
     };
     let url = format!("{hub}/git/{gh}.git");
     let key = format!("http.{hub}/.extraHeader");
+    let want = clone::Wanted {
+        gh,
+        url: &url,
+        hub,
+        key: &key,
+        header,
+        git_proxy,
+    };
     if dir.join(".git").exists() {
-        return sync_existing_repo(&dir, gh, hub, &url, &key, header).await;
+        match clone::look_at(&dir, &want).await {
+            clone::Found::Repo => {
+                return sync_existing_repo(&dir, gh, hub, &url, &key, header).await;
+            }
+            clone::Found::CutOff(why) => return Some(why),
+            clone::Found::Cleared => {}
+        }
     }
-    let existed = match std::fs::read_dir(&dir).map(|mut e| e.next().is_none()) {
+    swept(dir.clone()).await;
+    match std::fs::read_dir(&dir).map(|mut e| e.next().is_none()) {
         Ok(false) => {
             return Some(format!(
                 "{} already holds files and isn't a clone of {gh}, so Corra left it alone; move it away to have {gh} cloned there",
                 dir.display()
             ));
         }
-        Ok(true) => true,
+        Ok(true) => {}
         Err(_) if dir.symlink_metadata().is_ok() => {
             return Some(format!(
                 "{} isn't a folder, so Corra didn't clone {gh} there",
                 dir.display()
             ));
         }
-        Err(_) => false,
-    };
+        Err(_) => {}
+    }
     if let Some(parent) = dir.parent() {
         let _ = tokio::fs::create_dir_all(parent).await;
     }
-    let mut last = String::new();
-    for attempt in 0..3 {
-        if attempt > 0 {
-            undo_clone(&dir, existed).await;
-            tokio::time::sleep(std::time::Duration::from_secs(2 * attempt)).await;
-        }
-        let mut cmd = Command::new("git");
-        cmd.arg("-c")
-            .arg(format!("{key}={header}"))
-            .args(STALLED_FOR_A_MINUTE)
-            .arg("clone")
-            .arg("--quiet")
-            .arg(&url)
-            .arg(&dir)
-            .kill_on_drop(true);
-        apply_git_env(&mut cmd, hub, git_proxy, None);
-        match cmd.output().await {
-            Ok(o) if o.status.success() => {
-                let _ = git(&dir, &["config", &key, header], &[]).await;
-                return None;
-            }
-            Ok(o) => last = String::from_utf8_lossy(&o.stderr).trim().to_string(),
-            Err(e) => {
-                last = format!("couldn't run git: {e}");
-                break;
-            }
-        }
-    }
-    Some(format!("couldn't clone {gh}: {last}"))
+    clone::clone(&dir, &want).await
 }
 
-async fn undo_clone(dir: &Path, existed: bool) {
-    if !existed {
-        let _ = tokio::fs::remove_dir_all(dir).await;
-        return;
-    }
-    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
-        return;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let path = entry.path();
-        let gone = match entry.file_type().await {
-            Ok(t) if t.is_dir() => tokio::fs::remove_dir_all(&path).await,
-            Ok(_) | Err(_) => tokio::fs::remove_file(&path).await,
-        };
-        if let Err(e) = gone {
-            tracing::warn!("couldn't clear a failed clone from {}: {e}", path.display());
-        }
+async fn swept(folder: PathBuf) {
+    if let Err(e) = tokio::task::spawn_blocking(move || clone::sweep(&folder)).await {
+        tracing::warn!("looking for cut off clones failed: {e}");
     }
 }
 

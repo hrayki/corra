@@ -497,6 +497,14 @@ agents and their terminals, through `MISE_SYSTEM_CONFIG_FILE` and mise's shims f
 system config: a repo's own mise config, and on a paired computer the user's global one, win where they name the same
 tool.
 
+A clone is made in a hidden folder beside its own (`.corra-clone-<id>`, in `clone.rs`) and takes its name only once it's
+complete and on disk, so one that was killed never passes for a repo. The clone holds a lock on that folder, which git
+keeps even when the runner that started it is gone; a later start clears the hidden folders nobody holds. Files that
+appear in the target meanwhile stay, and the log says so. A folder above that can't be written to, a target on a disk of
+its own, or an empty target some program works in is filled in place instead. A repo an older runner left half made is
+cleared and cloned again only when nothing in it is anyone's (no commit, branch, file, staged file, setting or hook of
+its own, and no checkpoint that saw a file) and no program uses it; otherwise it stays and the log says so.
+
 Every agent can read, change and run its own project's script with `projects.setup`, which runs it on the machine the
 agent is on. That gives it nothing new on a cloud machine, where it is root already. A paired computer runs as the user,
 so a script an agent changed (`script_by`) isn't run there until someone presses **Run it**, in the thread or on the
