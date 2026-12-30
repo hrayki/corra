@@ -1372,7 +1372,9 @@ deletes the threads nested under it: the hub stops them and deletes their fresh 
 has no uncommitted changes, keeping its branch.
 
 What's left of a worktree is cleaned up by a job per worktree in `worktree_chores` (`worktrees.rs`), which the hub does
-once its machine is connected, so a sleeping or offline machine is cleaned when it's back. Ten minutes after a thread
+once its machine is connected, so a sleeping or offline machine is cleaned when it's back. Nothing waits for one: a round
+puts off the jobs it takes by ten minutes before it starts them, so two rounds never do the same one, and a job is
+forgotten only once it's done. Ten minutes after a thread
 with a worktree is settled or moved, the runner deletes the `target`, `node_modules` and `dist` folders that git
 ignores in it, and leaves the code, uncommitted changes and other ignored files, so a reopened thread carries on after a
 rebuild. A deleted thread's worktree is removed the same way; one with uncommitted changes stays, without those folders.

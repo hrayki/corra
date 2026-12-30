@@ -74,9 +74,7 @@ pub async fn spawn(hub: Arc<Hub>) {
         retry_sleep_cleanups(&hub).await;
     });
     every(&hub, Duration::ZERO, soon, |hub| async move {
-        if let Err(e) = crate::worktrees::tidy(&hub, now_ms()).await {
-            tracing::warn!("cleaning up worktrees failed: {e:#}");
-        }
+        crate::worktrees::tidy_soon(&hub, now_ms());
     });
     every(&hub, Duration::ZERO, soon, |hub| async move {
         if let Err(e) = hub.settle_strays(now_ms()).await {

@@ -466,6 +466,61 @@ async fn a_worktree_thread_gets_its_own_folder_and_branch_and_deleting_removes_i
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn deleting_a_thread_waits_for_no_worktree_and_asks_a_silent_machine_once() {
+    let s = setup().await;
+    let silent = s
+        .hub
+        .db()
+        .insert_machine(NewMachine {
+            name: "silent".into(),
+            provider: EXISTING_PROVIDER.into(),
+            project: None,
+            size: EXISTING_PROVIDER.into(),
+            disk_gb: None,
+            token_hash: hash_token(&new_token("cm")),
+            provider_ref: None,
+            status: MachineStatus::Connected,
+            kind: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let (tx, mut asked) = tokio::sync::mpsc::unbounded_channel();
+    s.hub.attach_runner(silent, tx, Default::default()).await;
+    for path in ["/w/a", "/w/b"] {
+        let t = Thread {
+            id: new_id(),
+            machine: Some(silent),
+            cwd: path.into(),
+            hidden_at: Some(1),
+            status: ThreadStatus::Idle,
+            worktree: Some(Worktree {
+                path: path.into(),
+                branch: "b".into(),
+            }),
+            ..s.lead.clone()
+        };
+        s.hub.db().insert_thread(&t).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(30), s.hub.delete_thread(t.id))
+            .await
+            .expect("deleting waited for the machine")
+            .unwrap();
+    }
+    let mut removed = vec![];
+    while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_secs(5), asked.recv()).await {
+        if let HubMsg::Request {
+            body: RunnerRequest::WorktreeRemove { dest, .. },
+            ..
+        } = msg
+        {
+            removed.push(dest);
+        }
+    }
+    removed.sort();
+    assert_eq!(removed, ["/w/a", "/w/b"]);
+}
+
 async fn turn_starts(hub: &HubRef, thread: ThreadId, turn: &str) {
     let started = Event::TurnStarted {
         turn: turn.into(),

@@ -49,19 +49,15 @@ pub(crate) async fn remove_later(hub: &Hub, gone: Vec<(Thread, String)>, now: i6
         .await
 }
 
-async fn due(hub: &Hub, now: i64) -> Result<Vec<Chore>> {
+async fn claim_due(hub: &Hub, now: i64) -> Result<Vec<Chore>> {
+    let connected = hub.connected_machines();
     hub.db()
-        .write(|c| {
+        .write(move |c| -> rusqlite::Result<_> {
             c.execute(
                 "DELETE FROM worktree_chores WHERE machine IN (SELECT id FROM machines WHERE status = 'destroyed')",
                 [],
-            )
-        })
-        .await?;
-    let all: Vec<Chore> = hub
-        .db()
-        .read(move |c| {
-            c.prepare(
+            )?;
+            let mut due: Vec<Chore> = c.prepare(
                 "SELECT machine, path, branch, root, remove FROM worktree_chores WHERE at <= ?1 ORDER BY at",
             )?
             .query_map([now], |r| {
@@ -75,15 +71,18 @@ async fn due(hub: &Hub, now: i64) -> Result<Vec<Chore>> {
                     remove: r.get(4)?,
                 })
             })?
-            .readable("the worktrees to clean")
+            .readable("the worktrees to clean")?;
+            due.retain(|chore| connected.contains(&chore.machine));
+            due.truncate(AT_ONCE);
+            for chore in &due {
+                c.execute(
+                    "UPDATE worktree_chores SET at = ?3 WHERE machine = ?1 AND path = ?2",
+                    params![chore.machine.to_string(), chore.worktree.path, now + AGAIN_AFTER_MS],
+                )?;
+            }
+            Ok(due)
         })
-        .await?;
-    let mut now_possible: Vec<Chore> = all
-        .into_iter()
-        .filter(|c| hub.runner_connected(c.machine))
-        .collect();
-    now_possible.truncate(AT_ONCE);
-    Ok(now_possible)
+        .await
 }
 
 async fn in_use(hub: &Hub, c: &Chore) -> Result<bool> {
@@ -116,32 +115,44 @@ async fn run(hub: &Hub, c: &Chore) -> Result<bool> {
     Ok(true)
 }
 
+pub(crate) fn tidy_soon(hub: &Arc<Hub>, now: i64) {
+    let hub = hub.clone();
+    tokio::spawn(async move {
+        if let Err(e) = tidy(&hub, now).await {
+            tracing::warn!("cleaning up worktrees failed: {e:#}");
+        }
+    });
+}
+
 pub async fn tidy(hub: &Arc<Hub>, now: i64) -> Result<()> {
-    let chores = due(hub, now).await?;
-    let done = futures_util::future::join_all(chores.into_iter().map(|c| async move {
-        let done = run(hub, &c).await.unwrap_or_else(|e| {
-            tracing::info!(path = %c.worktree.path, "couldn't clean up a worktree yet: {e:#}");
-            false
-        });
-        (c, done)
-    }))
-    .await;
-    hub.db()
-        .write(move |tx| -> rusqlite::Result<()> {
-            for (c, done) in &done {
-                let sql = if *done {
-                    "DELETE FROM worktree_chores WHERE machine = ?1 AND path = ?2 AND at <= ?3"
-                } else {
-                    "UPDATE worktree_chores SET at = ?3 + ?4 WHERE machine = ?1 AND path = ?2 AND at <= ?3"
-                };
-                let (machine, path) = (c.machine.to_string(), &c.worktree.path);
-                if *done {
-                    tx.execute(sql, params![machine, path, now])?;
-                } else {
-                    tx.execute(sql, params![machine, path, now, AGAIN_AFTER_MS])?;
-                }
+    let chores = claim_due(hub, now).await?;
+    futures_util::future::join_all(chores.into_iter().map(|c| async move {
+        match run(hub, &c).await {
+            Ok(true) => finish(hub, c, now).await,
+            Ok(false) => Ok(()),
+            Err(e) => {
+                tracing::info!(path = %c.worktree.path, "couldn't clean up a worktree yet: {e:#}");
+                Ok(())
             }
-            Ok(())
+        }
+    }))
+    .await
+    .into_iter()
+    .collect()
+}
+
+async fn finish(hub: &Hub, c: Chore, claimed: i64) -> Result<()> {
+    hub.db()
+        .write(move |tx| {
+            tx.execute(
+                "DELETE FROM worktree_chores WHERE machine = ?1 AND path = ?2 AND at = ?3",
+                params![
+                    c.machine.to_string(),
+                    c.worktree.path,
+                    claimed + AGAIN_AFTER_MS
+                ],
+            )
+            .map(drop)
         })
         .await
 }

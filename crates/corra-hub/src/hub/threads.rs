@@ -2068,7 +2068,7 @@ impl Hub {
             self.discard_thread_at(n, at.clone()).await?;
         }
         if gone.iter().any(|n| n.worktree.is_some()) {
-            crate::worktrees::tidy(self, now).await?;
+            crate::worktrees::tidy_soon(self, now);
         }
         Ok(())
     }
