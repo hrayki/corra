@@ -541,17 +541,15 @@ mod tests {
             .await
             .unwrap();
         let compact = pair(corra_proto::AUTO_COMPACT_VAR, "500000");
-        assert_eq!(
-            env(&hub, AgentKind::Claude, off).await,
-            std::slice::from_ref(&compact)
-        );
-        assert!(env(&hub, AgentKind::Antigravity, off).await.is_empty());
+        for agent in [AgentKind::Claude, AgentKind::Antigravity] {
+            assert_eq!(env(&hub, agent, off).await, std::slice::from_ref(&compact));
+        }
         let claude = env(&hub, AgentKind::Claude, on).await;
         assert!(claude.contains(&pair("CLAUDE_CODE_OAUTH_TOKEN", "hub-claude")));
         assert!(claude.contains(&compact));
         assert_eq!(
             env(&hub, AgentKind::Antigravity, on).await,
-            [pair("GEMINI_API_KEY", "hub-gemini")]
+            [compact, pair("GEMINI_API_KEY", "hub-gemini")]
         );
     }
 

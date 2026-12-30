@@ -23,6 +23,7 @@ pub enum AskKind {
     Permissions { permissions: Value },
     Question { ids: Vec<String> },
     Plan { item: Item },
+    Wonder { questions: Vec<String> },
 }
 
 pub struct Ask {
@@ -204,6 +205,10 @@ pub fn on_item_completed(ctx: &SessionCtx, st: &mut State, item: &Value) {
                 }
             }
         }
+        "agentMessage" if wonders(item) => {
+            st.text.remove(&id);
+            wonder(ctx, st, turn, item);
+        }
         "agentMessage" | "plan" => {
             let text = item["text"]
                 .as_str()
@@ -286,6 +291,50 @@ pub fn on_item_completed(ctx: &SessionCtx, st: &mut State, item: &Value) {
             }
         }
     }
+}
+
+fn wonders(item: &Value) -> bool {
+    item["questions"].as_array().is_some_and(|q| !q.is_empty())
+}
+
+fn wonder(ctx: &SessionCtx, st: &mut State, turn: String, item: &Value) {
+    let asked = item["questions"].as_array().into_iter().flatten();
+    let questions: Vec<Question> = asked
+        .map(|q| Question {
+            question: q["title"]
+                .as_str()
+                .unwrap_or("Codex has a question")
+                .to_string(),
+            header: None,
+            options: q["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|o| {
+                    Some(QuestionOption {
+                        label: o.as_str()?.to_string(),
+                        description: None,
+                    })
+                })
+                .collect(),
+            multi_select: false,
+            options_only: false,
+        })
+        .collect();
+    let ask = Ask {
+        rpc: Value::Null,
+        kind: AskKind::Wonder {
+            questions: questions.iter().map(|q| q.question.clone()).collect(),
+        },
+    };
+    let id = format!("codex-{}", uuid::Uuid::now_v7());
+    st.asks.ask(
+        &ctx.out,
+        id,
+        turn,
+        AgentRequest::Question { questions },
+        ask,
+    );
 }
 
 pub fn close_plan(ctx: &SessionCtx, st: &State, mut plan: Item, ended: ToolStatus) {

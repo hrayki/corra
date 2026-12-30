@@ -35,7 +35,6 @@
     "crates/corra-launcher/src/control.rs": 4,
     "crates/corra-launcher/src/fetch.rs": 5,
     "crates/corra-launcher/src/main.rs": 16,
-    "crates/corra-runner/src/agents/antigravity.rs": 4,
     "crates/corra-runner/src/agents/child.rs": 2,
     "crates/corra-runner/src/agents/claude/import.rs": 2,
     "crates/corra-runner/src/agents/record.rs": 1,

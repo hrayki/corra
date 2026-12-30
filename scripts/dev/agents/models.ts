@@ -3,7 +3,8 @@ import http from "node:http";
 export type Call =
   | { do: "run"; command: string; left: boolean; asks: boolean }
   | { do: "write"; path: string; text: string }
-  | { do: "agent"; name: string; prompt: string };
+  | { do: "agent"; name: string; prompt: string }
+  | { do: "wonder"; question: string; options: string[] };
 
 export type Reply = ({ calls: Call[] } | { text: string }) & {
   tokens?: number;
@@ -40,6 +41,10 @@ function call(step: string): Call | null {
       };
     case "write":
       return { do: "write", path: rest[0], text: rest.slice(1).join(" ") };
+    case "wonder": {
+      const [question, ...options] = after.split(" | ");
+      return { do: "wonder", question, options };
+    }
     case "agent": {
       const [name, inner] = after.split(" | ");
       return { do: "agent", name, prompt: program(...inner.split(" ; ")) };
@@ -131,6 +136,20 @@ const anthropic: Wire = {
               });
             if (c.do === "write")
               return tool("Write", { file_path: c.path, content: c.text });
+            if (c.do === "wonder")
+              return tool("AskUserQuestion", {
+                questions: [
+                  {
+                    question: c.question,
+                    header: "Choice",
+                    multiSelect: false,
+                    options: c.options.map((label) => ({
+                      label,
+                      description: label,
+                    })),
+                  },
+                ],
+              });
             return tool("Agent", {
               description: c.name,
               prompt: c.prompt,
@@ -242,6 +261,17 @@ const responses: Wire = {
         return script(
           `text(await tools.apply_patch(${given(patch(c.path, c.text))}))`,
         );
+      if (c.do === "wonder")
+        return {
+          type: "function_call",
+          id: `fc_${n}`,
+          call_id: `call_${n}`,
+          namespace: "functions",
+          name: "request_user_input_async",
+          arguments: given({
+            questions: [{ title: c.question, options: c.options }],
+          }),
+        };
       return {
         type: "function_call",
         id: `fc_${n}`,
@@ -317,6 +347,16 @@ const gemini: Wire = {
           Content: c.text,
           Overwrite: true,
         });
+      if (c.do === "wonder")
+        return tool("ask_question", {
+          questions: [
+            {
+              question: c.question,
+              options: c.options,
+              is_multi_select: false,
+            },
+          ],
+        });
       return tool("invoke_subagent", {
         TypeName: "self",
         Role: c.name,
@@ -385,6 +425,19 @@ const chat: Wire = {
         });
       if (c.do === "write")
         return tool("write", { path: c.path, content: c.text });
+      if (c.do === "wonder")
+        return tool("question", {
+          questions: [
+            {
+              question: c.question,
+              header: "Choice",
+              options: c.options.map((label) => ({
+                label,
+                description: label,
+              })),
+            },
+          ],
+        });
       return tool("subagent", {
         agent: "general",
         description: c.name,

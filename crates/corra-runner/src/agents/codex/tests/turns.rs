@@ -623,36 +623,39 @@ async fn an_outage_is_told_once_and_a_single_reconnect_not_at_all() {
 }
 
 fn work(events: &[AgentOut]) -> Vec<String> {
-    let last = events.iter().rev().find_map(|o| match o {
-        AgentOut::Event(Event::Status {
+    let mut now = vec![];
+    for o in events {
+        if let AgentOut::Event(Event::Status {
             work: Some(work), ..
-        }) => Some(work.iter().map(|w| w.id.clone()).collect()),
-        _ => None,
-    });
-    last.unwrap_or_default()
+        }) = o
+        {
+            now = work.iter().map(|w| w.id.clone()).collect();
+        }
+    }
+    now
 }
 
 fn rows_ended(events: &[AgentOut]) -> Vec<(String, String)> {
-    events
-        .iter()
-        .filter_map(|o| match o {
-            AgentOut::Event(Event::ItemCompleted { turn, item })
-                if matches!(item.body, ItemBody::ToolCall { .. }) =>
-            {
-                Some((item.id.clone(), turn.clone()))
-            }
-            _ => None,
-        })
-        .collect()
+    let mut ended = vec![];
+    for o in events {
+        if let AgentOut::Event(Event::ItemCompleted { turn, item }) = o
+            && matches!(item.body, ItemBody::ToolCall { .. })
+        {
+            ended.push((item.id.clone(), turn.clone()));
+        }
+    }
+    ended
 }
 
 #[tokio::test]
 async fn a_command_left_running_shows_until_it_ends_and_can_be_stopped_alone() {
     let mut rig = start("left", key(), |_| {}, say("serve it"));
     rig.until(|e| ends(e) == 1 && work(e) == ["cmd-1"]).await;
-    let turn = rig.events.iter().find_map(|o| match o {
-        AgentOut::Event(Event::TurnStarted { turn, .. }) => Some(turn.clone()),
-        _ => None,
+    let turn = rig.events.iter().find_map(|o| {
+        let AgentOut::Event(Event::TurnStarted { turn, .. }) = o else {
+            return None;
+        };
+        Some(turn.clone())
     });
     let turn = turn.unwrap();
     assert_eq!(rows_ended(&rig.events), [("cmd-2".into(), turn.clone())]);

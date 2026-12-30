@@ -67,7 +67,7 @@ const lab = await Lab.open({
   installs: path.join(cache, "corra-agents"),
 });
 
-const AT_ONCE = 4;
+const AT_ONCE = os.availableParallelism() < 8 ? 2 : 4;
 const broken: string[] = [];
 
 async function one(agent: AgentKind, a: Ability) {
@@ -87,8 +87,10 @@ async function one(agent: AgentKind, a: Ability) {
   }
 }
 
+const wanted = ABILITIES.filter((a) => a.name.includes(args.only));
+
 async function check(agent: AgentKind) {
-  const left = ABILITIES.filter((a) => a.name.includes(args.only));
+  const left = wanted.filter((a) => !a.alone);
   const lane = async () => {
     for (let a = left.shift(); a; a = left.shift()) await one(agent, a);
   };
@@ -100,6 +102,8 @@ for (const sig of ["SIGINT", "SIGTERM"] as const)
 
 try {
   await Promise.all(agents.map(check));
+  for (const a of wanted.filter((x) => x.alone))
+    for (const agent of agents) await one(agent, a);
   if (args.tools)
     for (const [name, takes] of lab.models.tools)
       console.log(`${name}(${takes})`);

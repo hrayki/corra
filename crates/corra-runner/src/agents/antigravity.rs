@@ -885,20 +885,29 @@ struct Running {
 
 const TRANSCRIPT: &str = ".system_generated/logs/transcript.jsonl";
 
+fn send(to: &mpsc::UnboundedSender<Side>, side: Side) {
+    if to.send(side).is_err() {
+        tracing::debug!("nobody listens to this conversation any more");
+    }
+}
+
 impl Running {
     fn tell(&mut self, conversation: &str, tx: &mpsc::UnboundedSender<Side>) {
         let log = brain(conversation).join(TRANSCRIPT);
         for (item, done) in self.log.read(&self.tool, &log) {
             let tool = self.tool.clone();
-            let _ = tx.send(Side::Item { tool, item, done });
+            send(tx, Side::Item { tool, item, done });
         }
         for (item, step, command) in std::mem::take(&mut self.log.left) {
             let conversation = conversation.to_string();
-            let _ = tx.send(Side::Left {
-                item,
-                task: Task::Step { conversation, step },
-                command,
-            });
+            send(
+                tx,
+                Side::Left {
+                    item,
+                    task: Task::Step { conversation, step },
+                    command,
+                },
+            );
         }
     }
 }
@@ -935,7 +944,7 @@ fn watch(session: &str) -> Watch {
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
             for _ in said.lines(&own).iter().filter(|l| is_checkpoint(l)) {
-                let _ = tx.send(Side::Compacted);
+                send(&tx, Side::Compacted);
             }
             loop {
                 match calls_rx.try_recv() {
@@ -955,10 +964,13 @@ fn watch(session: &str) -> Watch {
             }
             waiting.retain(|s| match claim(&mut calls, s) {
                 Some(c) => {
-                    let _ = tx.send(Side::Started {
-                        tool: c.tool.clone(),
-                        session: s.conversation.clone(),
-                    });
+                    send(
+                        &tx,
+                        Side::Started {
+                            tool: c.tool.clone(),
+                            session: s.conversation.clone(),
+                        },
+                    );
                     running.insert(
                         s.conversation.clone(),
                         Running {
@@ -985,11 +997,14 @@ fn watch(session: &str) -> Watch {
                 };
                 if let Some(mut r) = running.remove(&sender) {
                     r.tell(&sender, &tx);
-                    let _ = tx.send(Side::Finished {
-                        tool: r.tool,
-                        text,
-                        failed: false,
-                    });
+                    send(
+                        &tx,
+                        Side::Finished {
+                            tool: r.tool,
+                            text,
+                            failed: false,
+                        },
+                    );
                 }
             }
         }

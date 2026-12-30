@@ -17,6 +17,7 @@ import {
 
 export type Ability = {
   name: string;
+  alone?: true;
   without?: Partial<Record<AgentKind, string>>;
   run: (lab: Lab, agent: AgentKind) => Promise<void>;
 };
@@ -328,14 +329,44 @@ export const ABILITIES: Ability[] = [
     },
   },
   {
+    name: "asks you a question and hears your answer",
+    run: async (lab, agent) => {
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        "wonder Which colour? | Red | Blue",
+        "say Asked.",
+      );
+      const ask = await until("it asks", () => t.asks()[0]);
+      assert.ok(ask.request.type === "question");
+      const [q] = ask.request.questions;
+      assert.equal(q.question, "Which colour?");
+      assert.deepEqual(
+        q.options.map((o) => o.label),
+        ["Red", "Blue"],
+      );
+      const before = lab.models.asked.length;
+      await t.answer(ask.id, { type: "answers", answers: [["Blue"]] });
+      await t.over();
+      await until("the model hears the answer", () =>
+        lab.models.asked
+          .slice(before)
+          .some((a) => /Which colour\?[^]*Blue/.test(a.seen.whole)),
+      );
+      assert.equal(t.asks().length, 0);
+    },
+  },
+  {
     name: "signs in from a thread on a computer of your own",
+    alone: true,
     without: {
       antigravity: "Google's sign-in page can't be scripted",
       claude: "Anthropic's sign-in page can't be scripted",
       opencode: "runs its free models without a sign-in",
     },
     run: async (lab, agent) => {
-      const t = await lab.signedOut(agent, "remember APPLE", "say Hello.");
+      await lab.useHubLogins(false);
+      const t = await lab.talk(agent, {}, "remember APPLE", "say Hello.");
       const ask = await until("it asks to sign in", () => t.asks()[0]);
       assert.ok(ask.request.type === "hub_action");
       const asks = ask.request.input as Record<string, unknown>;

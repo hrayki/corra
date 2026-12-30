@@ -226,10 +226,6 @@ pub struct HarnessInfo {
     #[cfg_attr(feature = "ts", ts(skip))]
     pub rewinds_since: u32,
     #[serde(default)]
-    pub supports_subagents: bool,
-    #[serde(default)]
-    pub supports_background_work: bool,
-    #[serde(default)]
     pub supports_stop_task: bool,
     #[serde(default)]
     pub supports_usage: bool,
@@ -237,8 +233,6 @@ pub struct HarnessInfo {
     pub supports_effort: bool,
     #[serde(default)]
     pub tells_model_switch: bool,
-    #[serde(default)]
-    pub supports_permission_modes: bool,
     #[serde(default)]
     pub supports_images: bool,
     #[serde(default)]
@@ -378,13 +372,10 @@ fn base(kind: AgentKind) -> HarnessInfo {
         supports_fork_at_turn: false,
         supports_rewind: false,
         rewinds_since: 1,
-        supports_subagents: false,
-        supports_background_work: false,
         supports_stop_task: false,
         supports_usage: false,
         supports_effort: false,
         tells_model_switch: false,
-        supports_permission_modes: true,
         supports_images: true,
         sessions_change_account: false,
         installs_itself: false,
@@ -427,8 +418,6 @@ impl HarnessInfo {
                 supports_fork: true,
                 supports_fork_at_turn: true,
                 supports_rewind: true,
-                supports_subagents: true,
-                supports_background_work: true,
                 supports_stop_task: true,
                 supports_usage: true,
                 supports_effort: true,
@@ -479,8 +468,6 @@ impl HarnessInfo {
                     auto_window_max: Some(786_432),
                     ..Compaction::of("/compact", None, None, false, true)
                 },
-                supports_subagents: true,
-                supports_background_work: true,
                 supports_usage: true,
                 supports_effort: true,
                 installs_itself: true,
@@ -509,8 +496,6 @@ impl HarnessInfo {
                 images: images::codex(),
                 supports_effort: true,
                 supports_usage: true,
-                supports_subagents: true,
-                supports_background_work: true,
                 supports_stop_task: true,
                 supports_fork: true,
                 supports_fork_at_turn: true,
@@ -541,8 +526,6 @@ impl HarnessInfo {
                 images: images::opencode(),
                 titles_itself: true,
                 compaction: Compaction::of("/compact", None, None, true, false),
-                supports_subagents: true,
-                supports_background_work: true,
                 supports_effort: true,
                 supports_usage: true,
                 installs_itself: true,

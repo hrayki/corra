@@ -280,7 +280,7 @@ async fn antigravity_subagents_background_commands_and_corra_tools_use_the_share
             None
         }
     });
-    assert!(harness.is_some_and(|h| h.supports_fork && h.supports_subagents));
+    assert!(harness.is_some_and(|h| h.supports_fork && h.supports_rewind));
 
     let started = tool_items(&evs, false);
     let sub = started.iter().find(|i| i.id == "call_sub").unwrap();

@@ -44,6 +44,9 @@ enum RpcKind {
         keep: Option<Vec<String>>,
     },
     Terminate,
+    Answer {
+        text: String,
+    },
 }
 
 #[derive(Clone)]
@@ -80,6 +83,7 @@ pub(super) struct Driver {
     instructions: Option<String>,
     last: Option<String>,
     look: Vec<(String, Option<Vec<String>>)>,
+    answers: Vec<String>,
 }
 
 impl Driver {
@@ -240,6 +244,7 @@ async fn talk(
         instructions: None,
         last: None,
         look: vec![],
+        answers: vec![],
     };
     if let Some(msg) = ctx.initial.take() {
         driver.reserved = Some(driver.msg(msg));
@@ -654,6 +659,9 @@ async fn on_send(
     if let Some(request) = plan_asked(st) {
         decide_plan(ctx, rpc, st, driver, &request, KEEP_PLANNING).await?;
     }
+    for request in wondered(st) {
+        hear(ctx, rpc, st, driver, &request, RequestResponse::CANCELLED).await?;
+    }
     if !st.turns.is_open() {
         if st.asks.is_empty() && driver.held.is_empty() && !driver.steering() {
             return begin(ctx, rpc, st, driver, msg).await;
@@ -756,6 +764,8 @@ async fn on_command(
         SessionCmd::Respond { request, response } => {
             if plan_asked(st).as_ref() == Some(&request) {
                 decide_plan(ctx, rpc, st, driver, &request, response).await?;
+            } else if wondered(st).contains(&request) {
+                hear(ctx, rpc, st, driver, &request, response).await?;
             } else {
                 answer(ctx, rpc, st, &request, response).await?;
             }
@@ -892,7 +902,12 @@ async fn apply_settings(
         let ids: Vec<String> = st
             .asks
             .iter()
-            .filter(|(_, a)| !matches!(a.kind, AskKind::Question { .. } | AskKind::Plan { .. }))
+            .filter(|(_, a)| {
+                !matches!(
+                    a.kind,
+                    AskKind::Question { .. } | AskKind::Plan { .. } | AskKind::Wonder { .. }
+                )
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
@@ -923,6 +938,11 @@ async fn answer(
                 ToolStatus::Denied
             };
             close_plan(ctx, st, item.clone(), status);
+            st.asks
+                .resolved(&ctx.out, request, response, st.turns.is_open());
+            return Ok(());
+        }
+        (AskKind::Wonder { .. }, _) => {
             st.asks
                 .resolved(&ctx.out, request, response, st.turns.is_open());
             return Ok(());
@@ -959,13 +979,76 @@ async fn answer(
     Ok(())
 }
 
+fn wondered(st: &State) -> Vec<String> {
+    st.asks
+        .iter()
+        .filter(|(_, a)| matches!(a.kind, AskKind::Wonder { .. }))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+async fn hear(
+    ctx: &SessionCtx,
+    rpc: &mut Rpc,
+    st: &mut State,
+    driver: &mut Driver,
+    request: &str,
+    response: RequestResponse,
+) -> Result<()> {
+    let asked = st.asks.iter().find(|(id, _)| *id == request);
+    if let Some((_, Ask { kind, .. })) = asked
+        && let (AskKind::Wonder { questions }, RequestResponse::Answers { answers }) =
+            (kind, &response)
+    {
+        let said = questions.iter().zip(answers);
+        let lines: Vec<String> = said
+            .map(|(question, picked)| format!("{question}\n{}", picked.join(", ")))
+            .collect();
+        driver.answers.push(lines.join("\n\n"));
+    }
+    answer(ctx, rpc, st, request, response).await?;
+    tell_answers(ctx, rpc, st, driver).await?;
+    if driver.native == Native::None && st.turns.is_open() && st.asks.is_empty() {
+        ended_turn(ctx, st, driver, TurnOutcome::Completed, None, None);
+    }
+    Ok(())
+}
+
+async fn tell_answers(
+    ctx: &SessionCtx,
+    rpc: &mut Rpc,
+    st: &mut State,
+    driver: &mut Driver,
+) -> Result<()> {
+    if driver.answers.is_empty() || driver.native == Native::Awaiting {
+        return Ok(());
+    }
+    let text = std::mem::take(&mut driver.answers).join("\n\n");
+    let Native::Active(turn) = &driver.native else {
+        return prompt(ctx, rpc, st, driver, None, &[InputPart::Text { text }]).await;
+    };
+    let input = [InputPart::Text { text: text.clone() }];
+    let id = rpc
+        .request(
+            "turn/steer",
+            json!({
+                "threadId": driver.thread_id,
+                "input": user_input(None, &input, &crate::images::Shelf::here(), &[]),
+                "expectedTurnId": turn,
+            }),
+        )
+        .await?;
+    driver.pending.insert(id, RpcKind::Answer { text });
+    Ok(())
+}
+
 fn plan_asked(st: &State) -> Option<String> {
     let mut asks = st.asks.iter();
     asks.find(|(_, a)| matches!(a.kind, AskKind::Plan { .. }))
         .map(|(id, _)| id.clone())
 }
 
-fn ask_plan(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, native: &str, item: Item) {
+fn rest(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, native: &str) {
     driver.native = Native::None;
     driver.last = Some(native.to_string());
     let early = std::mem::take(&mut driver.early);
@@ -974,6 +1057,10 @@ fn ask_plan(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, native: &str,
     }
     st.close_text(ctx);
     st.retries = 0;
+}
+
+fn ask_plan(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, native: &str, item: Item) {
+    rest(ctx, st, driver, native);
     let turn = st.current_turn(ctx);
     ctx.out.started(turn.clone(), item.clone());
     let mut plan = String::new();
@@ -1208,7 +1295,7 @@ async fn on_reply(
                 driver.look.push((thread, Some(keep)));
                 look(rpc, driver).await?;
             }
-            RpcKind::Compact | RpcKind::Terminate => {}
+            RpcKind::Compact | RpcKind::Terminate | RpcKind::Answer { .. } => {}
         }
         return Ok(());
     };
@@ -1244,6 +1331,12 @@ async fn on_reply(
         RpcKind::Terminals { thread, .. } => {
             tracing::debug!("codex listed no commands: {text}");
             st.commands.only(&ctx.out, &mut st.work, &thread, &[]);
+        }
+        RpcKind::Answer { text } => {
+            driver.answers.insert(0, text);
+            if driver.native == Native::None && st.turns.is_open() {
+                tell_answers(ctx, rpc, st, driver).await?;
+            }
         }
         RpcKind::Terminate => ctx.out.notice(
             NoticeLevel::Warning,
@@ -1340,7 +1433,10 @@ async fn turn_started(
         return Ok(());
     }
     match &driver.native {
-        Native::Awaiting => known(rpc, st, driver, turn).await?,
+        Native::Awaiting => {
+            known(rpc, st, driver, turn).await?;
+            tell_answers(ctx, rpc, st, driver).await?;
+        }
         Native::None if !st.turns.is_open() => {
             st.failed = None;
             st.limited = false;
@@ -1349,6 +1445,9 @@ async fn turn_started(
             driver.kids.resume();
             st.turns
                 .wake(&ctx.out, &st.settings, Some("Continued on its own.".into()));
+            driver.native = Native::Active(turn.to_string());
+        }
+        Native::None if !wondered(st).is_empty() => {
             driver.native = Native::Active(turn.to_string());
         }
         Native::None | Native::Active(_) => {}
@@ -1423,6 +1522,17 @@ async fn turn_completed(
             return Ok(());
         }
         close_plan(ctx, st, plan, ToolStatus::Completed);
+    }
+    let unanswered = wondered(st);
+    if outcome == TurnOutcome::Completed && !driver.stopping {
+        let answered = !driver.answers.is_empty();
+        if answered || !unanswered.is_empty() {
+            rest(ctx, st, driver, id);
+            return tell_answers(ctx, rpc, st, driver).await;
+        }
+    }
+    for request in unanswered {
+        answer(ctx, rpc, st, &request, RequestResponse::CANCELLED).await?;
     }
     let resets_at = if limited && outcome == TurnOutcome::Failed {
         limit_reset(ctx, rpc, st).await?

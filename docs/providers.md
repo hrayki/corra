@@ -21,18 +21,31 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   November 30, 2026) allow running the unmodified `agy` behind another UI over ACP, but not using its OAuth tokens
   outside `agy` or turning it into a raw model proxy, so Corra only talks ACP to `agy` and never reads its credentials.
   `agy` calls every MCP tool through its own `call_mcp_tool`, which Corra shows as the tool it calls. A subagent is done
-  when it messages its parent or when `agy` says it went idle, whichever comes first.
+  when it messages its parent or when `agy` says it went idle, whichever comes first. ACP has no word for stopping one
+  task, so Corra cancels a subagent's own session, and ends a command by the processes `agy` marked with its tool call
+  (`ANTIGRAVITY_SOURCE_METADATA`). A command that outlives its turn, like a dev server, shows until those processes are
+  gone, also when a subagent started it. A fork or rewind passes the last message to keep in
+  `_meta.jetbrains.air.fork`, which `agy` takes from 1.5.28 on; an older one forks from the last turn and can't rewind.
+  `agy` can't rewind over ACP, so a rewound thread goes on in a fork of its conversation. `agy` doesn't tell ACP when it
+  compacts, so the runner reads the checkpoint from its transcript. The compaction size goes in
+  `AGY_CLI_AUTO_COMPACT_OVERRIDE`; above 786,432 tokens `agy` uses that number.
 
 - **Codex** (`codex app-server`): supported directly through `@openai/codex`'s JSON-RPC app-server. The runner downloads
   Codex's build for the machine from npm into `~/.corra/codex/` the first time a thread needs it. It uses the ChatGPT
   plan the hub signed in to (see `architecture.md`), else `codex.access_token`, else `openai.api_key`, or on a paired
-  computer that keeps its own logins, the login Codex saved there. Codex can't take a message sent now while it compacts
-  or before it has named its turn. The runner holds the message and sends it ahead of the hub's queue once Codex can
-  take it, as a turn of its own if the turn has ended. Codex's own interrupt leaves subagents running, so Stop also
-  interrupts each subagent of the turn. A subagent shows under the name Codex gave its task, with its model, and its
-  tokens count under that model; Codex doesn't pass on what it was asked. It shows as working until its turn ends, then
-  as done, failed or stopped, with its last message or error. An approval a subagent asks for after the parent's turn has ended
-  shows after that turn.
+  computer that keeps its own logins, the login Codex saved there, which a thread can start itself with a code to enter
+  on OpenAI's page. Codex can't take a message sent now while it compacts or before it has named its turn. The runner
+  holds the message and sends it ahead of the hub's queue once Codex can take it, as a turn of its own if the turn has
+  ended. Codex's own interrupt leaves subagents running, so Stop also interrupts each subagent of the turn. A subagent
+  shows under the name Codex gave its task, with its model, and its tokens count under that model; Codex doesn't pass on
+  what it was asked. It shows as working until its turn ends, then as done, failed or stopped, with its last message or
+  error. An approval a subagent asks for after the parent's turn has ended shows after that turn. Codex keeps a command
+  running past its turn, and interrupting a turn or subagent leaves the command it was waiting for alive as well. So the
+  runner asks for the list (`thread/backgroundTerminals/list`) when a turn ends, shows what still runs, and ends one
+  with `thread/backgroundTerminals/terminate`; Stop ends the command the turn waited for and leaves earlier ones. Newer
+  models ask questions without waiting (`request_user_input_async`). Corra shows the same card as for any question and
+  keeps the turn open until it's answered; the answer goes to Codex as a message. Codex lists its skills, which Corra
+  offers after `/` and attaches to the message that names one.
 - **OpenCode** (`opencode acp`): supported, through OpenCode's own ACP server. The runner downloads OpenCode's build for
   the machine from npm into `~/.corra/opencode/` the first time a thread needs it. It uses `opencode.api_key` (OpenCode
   Go and Zen), `anthropic.api_key`, `openai.api_key` and `gemini.api_key`, and on a paired computer that keeps its own
@@ -55,20 +68,20 @@ in [architecture.md](architecture.md).
 Antigravity and OpenCode share one ACP client in the runner (`agents/acp/`); what differs between them is in each one's
 own file: how it's installed and updated, behind the `Harness` trait, and how it speaks ACP, behind `AcpAgent`. Claude
 Code (`agents/claude/`) and Codex (`agents/codex/`) each have their own native driver. Each harness describes what it
-can do in a `HarnessInfo` (fork, rewind, subagents, background work, usage, effort, permission modes and the access each
-allows, the images each of its models takes, and how it takes each shared agent setting), and the app shows only what
-the thread's harness supports. Of the shared agent settings, Codex's attribution follows its signed-in account,
-Antigravity and OpenCode have no memory or attribution to turn off, and OpenCode sends no telemetry. Codex takes
-telemetry off as `-c analytics.enabled=false`, `-c feedback.enabled=false` and `-c otel.metrics_exporter="none"` passed
-directly to `codex app-server`. Telemetry off also stops Claude Code fetching its feature flags, which a few of its
-features need. Claude Code forks from any turn and rewinds. Codex forks from the last turn, and from an earlier one it
-ran through Corra by passing that turn's Codex id to `thread/fork` as `lastTurnId`. It rewinds with `thread/revert`,
-which takes turns out of the conversation; Corra undoes their file changes itself, as for Claude Code. Codex can't
-rewind a conversation it saved in its older format, so the runner looks at the format first (`history_mode` at the top
-of the session file) and refuses with the reason before anything changed. Antigravity and
-OpenCode fork their whole session, so they fork from the last turn only, when the session says it can, and can't rewind.
-Subagents, background commands and waits reach the app in one shape whichever harness ran them, and Corra's MCP tools
-are named `corra.<tool>` in the timeline whatever name the harness gave them.
+can do in a `HarnessInfo` (fork, rewind, stopping one task, usage, effort, permission modes and the access each allows,
+the images each of its models takes, and how it takes each shared agent setting), and the app shows only what the
+thread's harness supports. Of the shared agent settings, Codex's attribution follows its signed-in account, Antigravity
+and OpenCode have no memory or attribution to turn off, and OpenCode sends no telemetry. Codex takes telemetry off as
+`-c analytics.enabled=false`, `-c feedback.enabled=false` and `-c otel.metrics_exporter="none"` passed directly to
+`codex app-server`. Telemetry off also stops Claude Code fetching its feature flags, which a few of its features need.
+Claude Code forks from any turn and rewinds. Codex forks from the last turn, and from an earlier one it ran through
+Corra by passing that turn's Codex id to `thread/fork` as `lastTurnId`. It rewinds with `thread/revert`, which takes
+turns out of the conversation; Corra undoes their file changes itself, as for Claude Code. Codex can't rewind a
+conversation it saved in its older format, so the runner looks at the format first (`history_mode` at the top of the
+session file) and refuses with the reason before anything changed. Antigravity forks from any message and rewinds by
+going on in such a fork. OpenCode forks its whole session, so it forks from the last turn only, when the session says it
+can, and can't rewind. Subagents, background commands and waits reach the app in one shape whichever harness ran them,
+and Corra's MCP tools are named `corra.<tool>` in the timeline whatever name the harness gave them.
 
 Claude Code and Codex say when they answer with another model than the thread's (`tells_model_switch`), and the thread
 shows a notice with both models and the reason the agent gave. Claude Code switches the whole session when a safety
@@ -92,7 +105,7 @@ Each permission mode has an access level: what it lets the agent do without aski
 | ----------- | ----------------- | ------------ | ---------------- | --------------- | --------------- | ------------------------------------- |
 | Claude Code | **Manual**, Plan  | Accept edits |                  | Auto            |                 | Bypass permissions, Bypass everything |
 | Antigravity | **Default**, Plan | Accept edits |                  | Auto            |                 | Bypass permissions |
-| Codex       | Read-only, Plan   |              | Workspace access | **Auto review** |                 | Full access        |
+| Codex       | Read-only, Plan   | Accept edits | Workspace access | **Auto review** |                 | Full access        |
 | OpenCode    |                   |              |                  |                 | **Build**, Plan | Bypass permissions |
 
 The mode in bold is the default. OpenCode's Plan can't edit files but runs shell commands without asking, so it ranks
@@ -103,6 +116,10 @@ the workspace and runs commands in `agy`'s own sandbox, and `agy` reviews what w
 some accounts, not with an API key, and only where its sandbox works, so the app shows it only when `agy` lists it. A
 thread set to Auto where it isn't offered runs in Accept edits and says so. Codex's Read-only runs commands that only
 read inside its sandbox without asking.
+
+Codex has no mode of its own for taking edits and asking for the rest. In **Accept edits** it runs in the read-only
+sandbox, where it asks for each edit, and the runner says yes to one that stays in the workspace and out of `.git`,
+`.codex` and `.agents`.
 
 Codex's Plan is its own plan mode (`collaborationMode` on every turn) inside the read-only sandbox. A plan it proposes
 waits in the thread for a yes. **Approve and start** moves the thread to Workspace access and tells Codex to go ahead in
@@ -143,8 +160,8 @@ A project's page picks its provider and size, and can change them later. The res
 - **Daytona**: supported, on its current API at `api.daytona.com`, or the address in `daytona.api_url`. Corra makes
   persistent sandboxes from Daytona's default Linux image, which has no compilers, that boot with the project's CPUs and
   memory (a Daytona core is two CPUs). Its API can't resize a sandbox or set its disk, so a new size applies to the next
-  machine and there's no disk choice. It waits up to 3 minutes for a sandbox to start or stop. Asleep, a sandbox is stopped and keeps its disk. It's stopped 24 hours after it starts, so one still awake is
-  put to sleep before then.
+  machine and there's no disk choice. It waits up to 3 minutes for a sandbox to start or stop. Asleep, a sandbox is
+  stopped and keeps its disk. It's stopped 24 hours after it starts, so one still awake is put to sleep before then.
 - **E2B**: supported, on `e2b.app` or the domain in `e2b.domain`, such as a self-hosted E2B. The API is at
   `api.<domain>`, and sandboxes at `sandbox.<domain>` on E2B's own domains or `49983-<id>.<domain>` on any other. A
   sandbox starts from the `base` template, or the one in `e2b.template`, with that template's CPUs and memory (base has
@@ -153,28 +170,28 @@ A project's page picks its provider and size, and can change them later. The res
   restored is rebooted from its disk. Corra asks for 24 hours with auto-pause, the most E2B allows on Pro; when the
   team's plan allows less, as Hobby's hour does, it asks for that. One still awake is put to sleep before its time runs
   out.
-- **Agent37**: supported, on `api.agent37.com`. Corra makes a persistent VM, a performance VM or a lighter container from
-  Agent37's own `agent37-base` template, picked per project, and starts the runner in it as root, with its home in
-  `/home/node`, the disk Agent37 keeps when a template is updated. A performance VM holds its cores
-  for it alone, for builds and other sustained CPU, and costs 4 times a container while awake. Agent37 takes whole sizes
-  only (CPUs × GB): a container is 2×4, 4×8, 4×16 or 4×32; a VM is any of those or 2×8, 8×32 or 8×64; a performance VM
-  is any container size or 8×64; the picker offers just those. Disks can be chosen from 2 GB up to each size's cap: a
-  container's disk caps at 12, 20, 40 or 80 GB for 2×4, 4×8, 4×16 or 4×32 (defaults 12, 20, 40 or 40), and a VM's or
-  performance VM's caps at 60 GB on 2×4 and 100 GB on the rest (default 40). A bigger disk grows at its next wake; a
-  smaller one applies to its next machine. Asleep, an instance is frozen with its memory, so programs carry on when it
-  wakes; one whose memory can't be restored boots from its disk and Corra starts its runner again. Only the disk is
-  billed while it sleeps. Agent37 also runs the hub's Android phone (see [architecture.md](architecture.md#the-phone)).
+- **Agent37**: supported, on `api.agent37.com`. Corra makes a persistent VM, a performance VM or a lighter container
+  from Agent37's own `agent37-base` template, picked per project, and starts the runner in it as root, with its home in
+  `/home/node`, the disk Agent37 keeps when a template is updated. A performance VM holds its cores for it alone, for
+  builds and other sustained CPU, and costs 4 times a container while awake. Agent37 takes whole sizes only (CPUs × GB):
+  a container is 2×4, 4×8, 4×16 or 4×32; a VM is any of those or 2×8, 8×32 or 8×64; a performance VM is any container
+  size or 8×64; the picker offers just those. Disks can be chosen from 2 GB up to each size's cap: a container's disk
+  caps at 12, 20, 40 or 80 GB for 2×4, 4×8, 4×16 or 4×32 (defaults 12, 20, 40 or 40), and a VM's or performance VM's
+  caps at 60 GB on 2×4 and 100 GB on the rest (default 40). A bigger disk grows at its next wake; a smaller one applies
+  to its next machine. Asleep, an instance is frozen with its memory, so programs carry on when it wakes; one whose
+  memory can't be restored boots from its disk and Corra starts its runner again. Only the disk is billed while it
+  sleeps. Agent37 also runs the hub's Android phone (see [architecture.md](architecture.md#the-phone)).
 - **Sail**: supported, on `sailbox-api.sailresearch.com`, always in its `us-east` region. A machine is a full VM
   (Docker, FUSE and systemd work, KVM doesn't) that grows on demand up to the project's CPU, memory and disk limits and
-  is billed on what it uses while awake. It starts from Sail's own devbox image: Debian 12 with systemd, Docker, compilers
-  and mise. Sail's plain image has no systemd, and one with it added would have to be built with Sail's SDK. The hub adds a
-  `corra-runner` service, which starts the runner at every boot, so a machine that reboots or comes back without its
-  memory recovers on its own. Each hub keeps its machines in a Sail app of its own, `corra-<hub>`. The machine's token goes in through a command's environment, not the
-  machine's, which anyone in the Sail account can read. Asleep, a machine is paused with its memory and costs nothing;
-  Sail's own automatic sleep is off, and `pause` is used because a machine put to `sleep` could wake on its own. A new
-  size applies at the next wake without restarting programs, and a disk only grows. Usage shows what Sail's spend API says
-  the hub's machines cost. When the account runs out of credit
-  Sail pauses every machine, and Corra keeps them asleep until there is some.
+  is billed on what it uses while awake. It starts from Sail's own devbox image: Debian 12 with systemd, Docker,
+  compilers and mise. Sail's plain image has no systemd, and one with it added would have to be built with Sail's SDK.
+  The hub adds a `corra-runner` service, which starts the runner at every boot, so a machine that reboots or comes back
+  without its memory recovers on its own. Each hub keeps its machines in a Sail app of its own, `corra-<hub>`. The
+  machine's token goes in through a command's environment, not the machine's, which anyone in the Sail account can read.
+  Asleep, a machine is paused with its memory and costs nothing; Sail's own automatic sleep is off, and `pause` is used
+  because a machine put to `sleep` could wake on its own. A new size applies at the next wake without restarting
+  programs, and a disk only grows. Usage shows what Sail's spend API says the hub's machines cost. When the account runs
+  out of credit Sail pauses every machine, and Corra keeps them asleep until there is some.
 - **Your servers**: supported. Corra splits a Linux server into a machine for each project with the LXC that the
   server's own package manager installs. All of them share its CPU, memory and disk, so one that works alone gets
   everything. Add one you have with a line to paste, or rent one at Advin Servers, DigitalOcean or Hetzner with your own

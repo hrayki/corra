@@ -61,6 +61,26 @@ pane, so one shot holds every pane whole. `--wait MS` sets how long each page se
 the pages in the theme with that id. `scripts/theme DIR OUT` checks a theme and packs it, as [themes.md](themes.md)
 describes. `scripts/dev-hub status` shows what runs, and `reset-machines` puts the seeded machines back.
 
+## The agents check
+
+    scripts/agents                          # every ability with every agent
+    scripts/agents --agent codex --only stop
+    scripts/agents --tools                  # the tools each agent gives its model
+
+`scripts/agents` starts a real hub and a real runner in a new folder in your home, lets the runner install the newest
+Claude Code, Codex, OpenCode and Antigravity (kept in `~/.cache/corra-agents`), and has each one do everything in
+`scripts/dev/agents/abilities.ts`: stop one background command or subagent and leave the others, rewind, fork from an
+earlier message, compact by hand and at a chosen size, ask before a command, take edits without asking, follow a skill,
+ask a question, sign in. Only the models are scripted. `models.ts` speaks the four APIs the agents call and does what
+the `do:` lines of a message say, like `do: leave sleep 60` or `do: agent Kid | run ls`, so it needs no account and
+costs nothing. `issuer.ts` stands in for OpenAI's sign-in. An ability an agent can't have says why in `without`. What
+the agents and the runner said to each other is in the kept folder, under `bench/home/.corra/recordings`.
+
+`.github/workflows/agents.yml` runs it when the runner changes on `next`, and every morning, because an agent's own
+update can break Corra too. It isn't part of the `ci` workflow, so a company's outage can't hold up a release.
+
+When an agent gives its tools new names or arguments, `--tools` lists them and `models.ts` is where to change them.
+
 ## The stress test
 
     scripts/stress                          # one new seed, three rounds

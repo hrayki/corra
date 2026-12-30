@@ -129,9 +129,9 @@ export function AgentRow(props: { thread?: string; item: ItemView; kids?: Map<st
 
 export function RunningTasks(props: { thread: string; cwd?: string }) {
   const rows = createMemo(() =>
-    (runningWork(state.live[props.thread]) ?? []).flatMap((w) => {
+    (runningWork(state.live[props.thread]) ?? []).flatMap((w, _, all) => {
       const f = findCall(state.views[props.thread], w.id)
-      if (f?.item.parent) return []
+      if (f?.item.parent && all.some((o) => o.id === f.item.parent)) return []
       return [{ work: w, found: f, kids: f ? kidsOf(f.turn) : undefined }]
     }),
   )
