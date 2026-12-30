@@ -5,6 +5,7 @@ import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Page } from 'playwright'
+import { sent, unsent } from './hub.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -54,17 +55,21 @@ async function withPage(run: (page: Page, calls: () => Promise<{ op: string }[]>
   }
 }
 
+const signedOut = (page: Page) =>
+  page.evaluate(() =>
+    window.outside({
+      count: 0,
+      asks: false,
+      looking: false,
+      missed: [{ agent: 'antigravity', error: 'Antigravity needs a Google sign-in', sign_in: true }],
+    }),
+  )
+
 test('an agent signed out on the computer is offered a sign-in', () =>
   withPage(async (page, calls) => {
-    await page.evaluate(() =>
-      window.outside({
-        count: 0,
-        asks: false,
-        looking: false,
-        missed: [{ agent: 'antigravity', error: 'Antigravity needs a Google sign-in', sign_in: true }],
-      }),
-    )
+    await signedOut(page)
     await page.getByRole('button', { name: 'Sign in' }).click()
+    assert.deepEqual(await sent(page, 'agent_sign_in'), { op: 'agent_sign_in', machine: 'aa01', agent: 'antigravity' })
     assert.equal(await page.getByRole('link', { name: 'Open the sign-in page' }).getAttribute('href'), 'https://example.test/sign-in')
     await page.getByPlaceholder('Paste the code here').fill('wrong')
     await page.getByRole('button', { name: 'Sign in' }).click()
@@ -75,6 +80,24 @@ test('an agent signed out on the computer is offered a sign-in', () =>
     await page.getByPlaceholder('Paste the code here').waitFor({ state: 'detached' })
     const finished = (await calls()).filter((c) => c.op === 'agent_finish_sign_in')
     assert.deepEqual(finished.at(-1), { op: 'agent_finish_sign_in', machine: 'aa01', attempt: 'sign-in-1', code: 'good-code' })
+  }))
+
+test('a sign-in called off, or left behind when its row goes, ends on the computer too', () =>
+  withPage(async (page) => {
+    const signIn = page.getByRole('button', { name: 'Sign in' })
+    const code = page.getByPlaceholder('Paste the code here')
+    for (const leave of [
+      () => page.getByRole('button', { name: 'Cancel' }).click(),
+      () => page.evaluate(() => window.outside({ count: 0, asks: false, looking: false, missed: [] })),
+    ]) {
+      await signedOut(page)
+      await signIn.click()
+      await code.waitFor()
+      assert.ok(await unsent(page, 'agent_cancel_sign_in'))
+      await leave()
+      assert.deepEqual(await sent(page, 'agent_cancel_sign_in'), { op: 'agent_cancel_sign_in', machine: 'aa01', attempt: 'sign-in-1' })
+      await code.waitFor({ state: 'detached' })
+    }
   }))
 
 test('threads found on a computer are offered once, brought in with one press and shown as they arrive', () =>

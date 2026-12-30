@@ -7,6 +7,8 @@ import { ContextMenuHost, Menu, contextMenu } from '../../src/ui/menus'
 import { setState } from '../../src/lib/state'
 import type { RequestView } from '../../src/lib/timeline'
 import type { AccessAsk } from '../../src/proto/AccessAsk'
+import type { JsonValue } from '../../src/proto/serde_json/JsonValue'
+import type { RequestResponse } from '../../src/proto/RequestResponse'
 
 const COMMAND: RequestView = {
   id: 'r1',
@@ -44,6 +46,16 @@ const QUESTIONS: RequestView = {
   },
 }
 
+const hub = (id: string, action: string, input: JsonValue): RequestView => ({ id, request: { type: 'hub_action', action, input } })
+
+const ONE_BY_ONE: Record<string, RequestView> = {
+  command: { id: 'r1', request: { type: 'tool_approval', tool: 'Bash', input: { command: 'rm -rf build' }, for_session: true } },
+  plan: { id: 'p1', request: { type: 'plan_approval', plan: 'Sort the shelves, then label them.' } },
+  merge: hub('m1', 'github.pr.merge', { repo: 'acme/shop', number: 12, title: 'Sort the shelves', head: 'sort', base: 'main' }),
+  secret: hub('s1', 'secret.request', { name: 'SHOP_KEY', why: 'To deploy the shop' }),
+  sign: hub('g1', 'agent.sign_in', { agent: 'Antigravity', url: 'https://sign.test/in' }),
+}
+
 const access = (id: string): RequestView => ({ id, request: { type: 'hub_action', action: 'access.request', input: structuredClone(ASK) } })
 
 function Fixture() {
@@ -66,6 +78,7 @@ declare global {
     push: (px: number) => void
     flood: () => void
     told: number
+    answered: (response: RequestResponse) => void
   }
 }
 
@@ -100,6 +113,14 @@ function Long() {
   )
 }
 
+function One(props: { r: RequestView }) {
+  const [response, setResponse] = createSignal<RequestResponse>()
+  window.answered = setResponse
+  return <RequestCard thread="t1" r={{ ...props.r, response: response() }} />
+}
+
+const one = ONE_BY_ONE[new URLSearchParams(location.search).get('one') ?? '']
+
 const asks = new URLSearchParams(location.search).has('access')
 
 const long = new URLSearchParams(location.search).has('long')
@@ -109,7 +130,7 @@ const questions = new URLSearchParams(location.search).has('questions')
 render(
   () => (
     <Show when={!long} fallback={<Long />}>
-      <Show when={asks} fallback={questions ? <RequestCard thread="t1" r={QUESTIONS} /> : <Fixture />}>
+      <Show when={asks} fallback={one ? <One r={one} /> : questions ? <RequestCard thread="t1" r={QUESTIONS} /> : <Fixture />}>
         <Access />
       </Show>
     </Show>

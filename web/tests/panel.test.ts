@@ -4,7 +4,9 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser } from 'playwright'
+import type { Browser, Page } from 'playwright'
+import type { StoredEvent } from '../src/proto/StoredEvent.ts'
+import { answers, becomes, known, refusing, says, sent } from './hub.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -163,3 +165,80 @@ test('a very long diff draws its first lines and the rest when asked, and copies
     await context.close()
   }
 })
+
+async function onPanel(run: (page: Page) => Promise<void>) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  try {
+    await page.goto(`${base}tests/panel/index.html`)
+    await page.locator('[data-ui="side-panel"]').waitFor()
+    await run(page)
+  } finally {
+    await page.close()
+  }
+}
+
+test('the threads a thread started show what each answered last', () =>
+  onPanel(async (page) => {
+    const root = await known(page, 'thread', 't1')
+    await answers(page, 'last_replies', [{ thread: 't2', seq: 4, text: 'The shelves are sorted.' }])
+    await says(page, {
+      t: 'thread',
+      thread: { ...root, id: 't2', title: 'Sort', started_by: 't1', last_reply_seq: 4, seen_seq: 4, last_seq: 4 },
+    })
+    assert.deepEqual(await sent(page, 'last_replies'), { op: 'last_replies', threads: ['t2'] })
+    await page.getByText('The shelves are sorted.').waitFor()
+    await answers(page, 'last_replies', [{ thread: 't2', seq: 6, text: 'And labelled.' }])
+    await becomes(page, 'thread', 't2', { last_reply_seq: 6 })
+    await page.getByText('And labelled.').waitFor()
+  }))
+
+test('a subagent stops from its panel, and the button is back when the hub says no', () =>
+  onPanel(async (page) => {
+    const ran = (status: 'running' | 'completed'): StoredEvent[] => [
+      { seq: 1, ts: 1000, kind: 'turn_started', turn: 'turn', input: [{ type: 'text', text: 'Look around' }], settings: {} },
+      {
+        seq: 2,
+        ts: 2000,
+        kind: status === 'running' ? 'item_started' : 'item_completed',
+        turn: 'turn',
+        item: {
+          id: 'agent-1',
+          type: 'tool_call',
+          name: 'Agent',
+          input: {},
+          subagent: { description: 'Count the shelves', prompt: 'Count them', background: false },
+          status,
+        },
+      },
+    ]
+    const feed = (events: StoredEvent[]) =>
+      page.evaluate((m) => window.feed(JSON.parse(m)), JSON.stringify({ t: 'window', thread: 't1', events, from_seq: 1, earlier: false }))
+    await feed(ran('running'))
+    await page.evaluate(() => window.openPanel({ kind: 'agent', tool: 'agent-1' }))
+    const stop = page.getByRole('button', { name: 'Stop', exact: true })
+    await refusing(page, 'stop_agent', async (why) => {
+      await stop.click()
+      await page.getByText(why).waitFor()
+      await stop.waitFor()
+    })
+    await stop.click()
+    assert.deepEqual(await sent(page, 'stop_agent'), { op: 'stop_agent', thread: 't1', tool: 'agent-1' })
+    await feed(ran('completed'))
+    await page.getByRole('button', { name: /^Stop/ }).waitFor({ state: 'detached' })
+  }))
+
+test('a panel that needs a sleeping machine wakes it', () =>
+  onPanel(async (page) => {
+    await becomes(page, 'project', 'p1', { provider: 'modal' })
+    await becomes(page, 'machine', 'm1', { provider: 'modal', project: 'p1', status: 'asleep' })
+    await page.getByRole('tab', { name: 'Changes' }).click()
+    const wake = page.getByRole('button', { name: 'Wake machine' })
+    await refusing(page, 'wake_project', async (why) => {
+      await wake.click()
+      await page.getByText(why).waitFor()
+    })
+    await wake.click()
+    assert.deepEqual(await sent(page, 'wake_project'), { op: 'wake_project', project: 'p1' })
+    await becomes(page, 'machine', 'm1', { status: 'connected' })
+    await wake.waitFor({ state: 'detached' })
+  }))

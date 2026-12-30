@@ -5,6 +5,8 @@ import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Locator, Page } from 'playwright'
+import type { RequestResponse } from '../src/proto/RequestResponse.ts'
+import { refusing, sent } from './hub.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const ui = path.join(web, 'src', 'ui')
@@ -68,7 +70,7 @@ async function middle(target: Locator) {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
 }
 
-const sent = (page: Page) => page.evaluate(() => window.heard.map((c) => c.response))
+const responses = (page: Page) => page.evaluate(() => window.heard.map((c) => c.response))
 
 async function tap(page: Page, name: string) {
   const { x, y } = await middle(button(page, name))
@@ -79,11 +81,11 @@ test('Enter with nothing focused allows once and Escape denies', async () => {
   await withPage(async (page) => {
     assert.equal(await page.locator('[data-request] button').count(), 2)
     await page.keyboard.press('Enter')
-    assert.deepEqual(await sent(page), [{ type: 'allow', always: false }])
+    assert.deepEqual(await responses(page), [{ type: 'allow', always: false }])
   })
   await withPage(async (page) => {
     await page.keyboard.press('Escape')
-    assert.deepEqual(await sent(page), [{ type: 'deny' }])
+    assert.deepEqual(await responses(page), [{ type: 'deny' }])
   })
 })
 
@@ -91,16 +93,16 @@ test('Enter on the focused Deny button denies', () =>
   withPage(async (page) => {
     await page.getByRole('button', { name: 'Deny' }).focus()
     await page.keyboard.press('Enter')
-    assert.deepEqual(await sent(page), [{ type: 'deny' }])
+    assert.deepEqual(await responses(page), [{ type: 'deny' }])
   }))
 
 test('Escape denies from a focused link while Enter leaves it to the link', () =>
   withPage(async (page) => {
     await page.getByRole('link', { name: 'Thread 1' }).focus()
     await page.keyboard.press('Enter')
-    assert.deepEqual(await sent(page), [])
+    assert.deepEqual(await responses(page), [])
     await page.keyboard.press('Escape')
-    assert.deepEqual(await sent(page), [{ type: 'deny' }])
+    assert.deepEqual(await responses(page), [{ type: 'deny' }])
   }))
 
 test('Escape closes an open menu without denying, and the next Escape denies', () =>
@@ -113,10 +115,10 @@ test('Escape closes an open menu without denying, and the next Escape denies', (
       await page.getByRole('menu').waitFor()
       await page.keyboard.press('Escape')
       assert.equal(await page.getByRole('menu').count(), 0)
-      assert.deepEqual(await sent(page), [])
+      assert.deepEqual(await responses(page), [])
     }
     await page.keyboard.press('Escape')
-    assert.deepEqual(await sent(page), [{ type: 'deny' }])
+    assert.deepEqual(await responses(page), [{ type: 'deny' }])
   }))
 
 test('a second tap never lands on what a new card put under the finger', () =>
@@ -130,7 +132,7 @@ test('a second tap never lands on what a new card put under the finger', () =>
         await page.evaluate((by) => window.push(document.querySelector('[data-space]')!.clientHeight + by), finger.y - there.y)
         await page.touchscreen.tap(finger.x, finger.y)
       }
-      assert.deepEqual(await sent(page), [{ type: 'allow', always: false }])
+      assert.deepEqual(await responses(page), [{ type: 'allow', always: false }])
     },
     { access: true },
   ))
@@ -144,10 +146,10 @@ test('a press that began before the card was still for a while never counts, how
       await page.mouse.down()
       await active(page)
       await page.mouse.up()
-      assert.deepEqual(await sent(page), [])
+      assert.deepEqual(await responses(page), [])
       await page.mouse.down()
       await page.mouse.up()
-      assert.deepEqual(await sent(page), [{ type: 'allow', always: false }])
+      assert.deepEqual(await responses(page), [{ type: 'allow', always: false }])
     },
     { access: true },
   ))
@@ -157,7 +159,7 @@ test('a card that keeps moving, or was just uncovered, takes no answer', () =>
     async (page) => {
       await page.evaluate(() => window.push(310))
       await button(page, 'Allow once').dispatchEvent('click')
-      assert.deepEqual(await sent(page), [])
+      assert.deepEqual(await responses(page), [])
       await active(page)
       await page.evaluate(() => {
         const cover = document.createElement('div')
@@ -168,10 +170,10 @@ test('a card that keeps moving, or was just uncovered, takes no answer', () =>
       await page.waitForSelector('[data-waits]')
       await page.evaluate(() => document.getElementById('cover')!.remove())
       await tap(page, 'Allow once')
-      assert.deepEqual(await sent(page), [])
+      assert.deepEqual(await responses(page), [])
       await active(page)
       await tap(page, 'Allow once')
-      assert.equal((await sent(page)).length, 1)
+      assert.equal((await responses(page)).length, 1)
     },
     { access: true },
   ))
@@ -188,7 +190,7 @@ test('a long card is allowed only once every name in it was on screen', async ()
     const opened = await page.evaluate(() => performance.now())
     await page.waitForFunction((from) => performance.now() > from + 1500, opened)
     await tap(page, 'Allow for 24 hours')
-    assert.deepEqual(await sent(page), [])
+    assert.deepEqual(await responses(page), [])
     await page.getByText('SECRET_4').waitFor()
     await page.waitForFunction(() => {
       const r = [...document.querySelectorAll('li')].find((l) => l.textContent?.includes('SECRET_4'))!.getBoundingClientRect()
@@ -199,7 +201,7 @@ test('a long card is allowed only once every name in it was on screen', async ()
     await toEnd()
     await active(page)
     await tap(page, 'Allow for 24 hours')
-    assert.deepEqual(await sent(page), [{ type: 'allow', always: false }])
+    assert.deepEqual(await responses(page), [{ type: 'allow', always: false }])
   } finally {
     await context.close()
   }
@@ -212,7 +214,7 @@ test('No and the first step of Always work at once', () =>
       await tap(page, 'Always for this project')
       await tap(page, 'Back')
       await tap(page, 'No')
-      assert.deepEqual(await sent(page), [{ type: 'deny' }])
+      assert.deepEqual(await responses(page), [{ type: 'deny' }])
     },
     { access: true },
   ))
@@ -224,14 +226,14 @@ test('attaching something for good is asked once more, with a way back', () =>
       await active(page)
       await tap(page, 'Always for this project')
       await tap(page, 'Attach for good')
-      assert.deepEqual(await sent(page), [])
+      assert.deepEqual(await responses(page), [])
       await active(page)
       await tap(page, 'Back')
       await active(page)
       await tap(page, 'Always for this project')
       await active(page)
       await tap(page, 'Attach for good')
-      assert.deepEqual(await sent(page), [{ type: 'allow', always: true }])
+      assert.deepEqual(await responses(page), [{ type: 'allow', always: true }])
     },
     { access: true },
   ))
@@ -279,11 +281,11 @@ test('Enter in Something else goes to the question still open, and answers once 
     await page.keyboard.press('Shift+Enter')
     await page.keyboard.type('and links')
     await page.keyboard.press('Enter')
-    assert.deepEqual(await sent(page), [])
+    assert.deepEqual(await responses(page), [])
     assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Tabs')
     await other(0).fill('A list')
     await page.keyboard.press('Enter')
-    assert.deepEqual(await sent(page), [{ type: 'answers', answers: [['A list'], ['Build', 'Types\nand links']] }])
+    assert.deepEqual(await responses(page), [{ type: 'answers', answers: [['A list'], ['Build', 'Types\nand links']] }])
   }))
 
 test('on a touch screen Enter in Something else starts a new line', () =>
@@ -292,5 +294,68 @@ test('on a touch screen Enter in Something else starts a new line', () =>
     await other(0).fill('A list')
     await page.keyboard.press('Enter')
     assert.equal(await other(0).inputValue(), 'A list\n')
-    assert.deepEqual(await sent(page), [])
+    assert.deepEqual(await responses(page), [])
   }, true))
+
+async function onRequest(one: string, run: (page: Page) => Promise<void>) {
+  const page = await browser.newPage()
+  try {
+    await page.goto(`${base}tests/requests/index.html?one=${one}`)
+    await page.locator('[data-request]').waitFor()
+    await run(page)
+  } finally {
+    await page.close()
+  }
+}
+
+const answered = (page: Page, response: RequestResponse) => page.evaluate((r) => window.answered(r), response)
+
+test('each kind of request goes out as it was answered, and can be answered again when the hub says no', async () => {
+  const kinds: [string, string, string, RequestResponse][] = [
+    ['command', 'r1', 'Allow for this session', { type: 'allow', always: true }],
+    ['command', 'r1', 'Deny', { type: 'deny' }],
+    ['plan', 'p1', 'Approve and start', { type: 'allow', always: false }],
+    ['merge', 'm1', 'Merge PR', { type: 'allow', always: false }],
+  ]
+  await Promise.all(
+    kinds.map(([one, request, name, response]) =>
+      onRequest(one, async (page) => {
+        const answer = page.getByRole('button', { name, exact: true })
+        await active(page)
+        await refusing(page, 'respond', async (why) => {
+          await answer.click()
+          await page.getByText(why).waitFor()
+        })
+        await answer.click()
+        assert.deepEqual(await sent(page, 'respond'), { op: 'respond', thread: 't1', request, response })
+        await answered(page, response)
+        await answer.waitFor({ state: 'detached' })
+      }),
+    ),
+  )
+})
+
+test('a secret and a sign-in code go to the hub, and stay typed when it says no', async () => {
+  await Promise.all(
+    [
+      ['secret', 's1', 'SHOP_KEY', 'Send'],
+      ['sign', 'g1', 'Sign-in code', 'Sign in'],
+    ].map(([one, request, field, name]) =>
+      onRequest(one, async (page) => {
+        const typed = page.getByLabel(field, { exact: true })
+        const give = page.getByRole('button', { name, exact: true })
+        await typed.fill('typed-value')
+        await active(page)
+        await refusing(page, 'answer_secret', async (why) => {
+          await give.click()
+          await page.getByText(why).waitFor()
+          assert.equal(await typed.inputValue(), 'typed-value')
+        })
+        await give.click()
+        assert.deepEqual(await sent(page, 'answer_secret'), { op: 'answer_secret', thread: 't1', request, value: 'typed-value' })
+        await answered(page, { type: 'allow', always: false })
+        await typed.waitFor({ state: 'detached' })
+      }),
+    ),
+  )
+})
