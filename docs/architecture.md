@@ -123,6 +123,10 @@ times. A runner that has heard nothing from the hub, pings included, for 40 seco
 again. One whose machine was frozen asleep or suspended doesn't wait that long: every second it compares the wall clock
 with the monotonic one, which stops while the machine does, and connects again when they come apart by over a second.
 
+The hub handles one machine's messages in order, one at a time, so handling one never waits for a thread's send lock
+(`Hub::sends`): a rewind holds that lock until the same machine answers. `send_next_queued` takes it when it's free, and
+otherwise sends from a task of its own.
+
 ## Inside the app
 
 `web/src/lib` holds the app's state and `web/src/ui` its screens; `lib` never imports `ui`. What the app's one

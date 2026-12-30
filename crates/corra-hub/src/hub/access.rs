@@ -944,7 +944,8 @@ impl Hub {
         }
         for thread in h.threads {
             self.publish_access(thread).await;
-            self.send_due_notes(thread).await;
+            let hub = self.clone();
+            tokio::spawn(async move { hub.send_due_notes(thread).await });
             if let Err(e) = self.tell_running(thread).await {
                 tracing::warn!(%thread, "couldn't tell the agent about its access: {e:#}");
             }

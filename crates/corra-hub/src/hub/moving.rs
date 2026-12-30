@@ -399,3 +399,11 @@ pub(super) async fn lock_of<K: Eq + std::hash::Hash>(
     let lock = locks.lock().unwrap().entry(key).or_default().clone();
     lock.lock_owned().await
 }
+
+pub(super) fn free_lock_of<K: Eq + std::hash::Hash>(
+    locks: &std::sync::Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
+    key: K,
+) -> Option<OwnedMutexGuard<()>> {
+    let lock = locks.lock().unwrap().entry(key).or_default().clone();
+    lock.try_lock_owned().ok()
+}

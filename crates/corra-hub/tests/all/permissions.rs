@@ -339,6 +339,32 @@ async fn rewind_is_refused_where_the_harness_cant_and_the_thread_still_resumes()
 }
 
 #[tokio::test]
+async fn a_turn_that_ends_during_a_rewind_doesnt_hold_up_its_machine() {
+    let mut s = setup().await;
+    let t = thread(&s, AgentKind::Claude, None, Some("sess-1")).await;
+    turn(&s, t.id, "t1", Some("a1")).await;
+    turn(&s, t.id, "t2", Some("a2")).await;
+    let rewinding = tokio::spawn({
+        let (hub, id) = (s.hub.clone(), t.id);
+        async move { hub.rewind_thread(id, "t2".into()).await }
+    });
+    let id = loop {
+        let HubMsg::Request { id, body } = s.rx.recv().await.unwrap() else {
+            continue;
+        };
+        if matches!(body, RunnerRequest::Rewind { .. }) {
+            break id;
+        }
+        s.hub.resolve_pending(s.machine, id, Ok(json!({})));
+    };
+    tokio::time::timeout(Duration::from_secs(5), turn(&s, t.id, "t3", Some("a3")))
+        .await
+        .expect("the hub waited for the rewind before it read the machine's next message");
+    s.hub.resolve_pending(s.machine, id, Ok(json!({})));
+    rewinding.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn fork_follows_what_the_harness_and_its_session_can_do() {
     let s = setup().await;
     let open = thread(&s, AgentKind::Opencode, None, Some("ses_1")).await;

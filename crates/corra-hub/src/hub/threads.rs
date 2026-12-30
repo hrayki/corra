@@ -9,7 +9,7 @@ use corra_proto::*;
 
 use rusqlite::{OptionalExtension, params};
 
-use super::moving::lock_of;
+use super::moving::{free_lock_of, lock_of};
 use super::runner::{NoAnswer, Session};
 use super::{Hub, Outbound, title_from};
 use corra_core::clock::Hlc;
@@ -899,7 +899,16 @@ impl Hub {
     }
 
     async fn promote_queued(self: &Arc<Self>, thread: ThreadId, id: Option<&str>) -> Result<()> {
-        let _guard = lock_of(&self.sends, thread).await;
+        let sending = lock_of(&self.sends, thread).await;
+        self.promote_while(sending, thread, id).await
+    }
+
+    async fn promote_while(
+        self: &Arc<Self>,
+        _sending: tokio::sync::OwnedMutexGuard<()>,
+        thread: ThreadId,
+        id: Option<&str>,
+    ) -> Result<()> {
         if let Some(away) = self.offline_computer(thread).await? {
             return self.wait_for_computer(thread, away.id).await;
         }
@@ -991,10 +1000,19 @@ impl Hub {
     }
 
     pub(crate) async fn send_next_queued(&self, thread: ThreadId) {
-        if let Some(hub) = self.me.upgrade()
-            && let Err(e) = hub.promote_queued(thread, None).await
-        {
-            tracing::warn!(%thread, "couldn't deliver a queued message: {e:#}");
+        let Some(hub) = self.me.upgrade() else {
+            return;
+        };
+        let told = move |sent: Result<()>| {
+            if let Err(e) = sent {
+                tracing::warn!(%thread, "couldn't deliver a queued message: {e:#}");
+            }
+        };
+        match free_lock_of(&self.sends, thread) {
+            Some(sending) => told(hub.promote_while(sending, thread, None).await),
+            None => {
+                tokio::spawn(async move { told(hub.promote_queued(thread, None).await) });
+            }
         }
     }
 
