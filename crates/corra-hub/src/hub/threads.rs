@@ -1561,7 +1561,13 @@ impl Hub {
         {
             self.set_thread_status(thread, ThreadStatus::Starting)
                 .await?;
-            self.wait_for_sleep(m).await;
+            if self
+                .unless_taken_back(thread, &delivery, self.wait_for_sleep(m))
+                .await?
+                .is_none()
+            {
+                return Ok(false);
+            }
             let _guard = lock_of(&self.sends, thread).await;
             if !self.still_delivering(thread, &delivery).await? {
                 return Ok(false);
@@ -1574,17 +1580,17 @@ impl Hub {
             self.set_thread_status(thread, ThreadStatus::Starting)
                 .await?;
         }
-        let (t, machine) = tokio::select! {
-            ready = self.clone().machine_for_delivery(t, approved) => ready??,
-            taken_back = self.taken_back(&delivery) => {
-                taken_back?;
-                let _guard = lock_of(&self.sends, thread).await;
-                self.still_delivering(thread, &delivery).await?;
-                return Ok(false);
-            }
+        let ready = self.clone().machine_for_delivery(t, approved);
+        let Some(ready) = self.unless_taken_back(thread, &delivery, ready).await? else {
+            return Ok(false);
         };
+        let (t, machine) = ready??;
         self.touch_machine(machine);
-        let input = self.hand_over_copies(machine, thread, input).await?;
+        let handing = self.hand_over_copies(machine, thread, input);
+        let Some(input) = self.unless_taken_back(thread, &delivery, handing).await? else {
+            return Ok(false);
+        };
+        let input = input?;
         let note = self.note(&delivery).await?;
         let input = match self.place_access(thread, machine, note.as_ref()).await? {
             Some(text) => vec![InputPart::Text { text }],
@@ -1659,6 +1665,23 @@ impl Hub {
             Some((id, d)) if id != delivery => Go::After(id, d),
             Some(_) | None => Go::On(conn),
         })
+    }
+
+    async fn unless_taken_back<T>(
+        &self,
+        thread: ThreadId,
+        delivery: &str,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<Option<T>> {
+        tokio::select! {
+            done = work => Ok(Some(done)),
+            taken_back = self.taken_back(delivery) => {
+                taken_back?;
+                let _guard = lock_of(&self.sends, thread).await;
+                self.still_delivering(thread, delivery).await?;
+                Ok(None)
+            }
+        }
     }
 
     async fn note_goes(&self, thread: ThreadId, delivery: &str) -> Result<bool> {

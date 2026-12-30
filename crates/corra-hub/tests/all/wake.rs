@@ -885,6 +885,39 @@ async fn a_message_sent_while_its_machine_goes_to_sleep_waits_and_then_wakes_it(
 }
 
 #[tokio::test]
+async fn a_stop_while_the_machine_goes_to_sleep_ends_the_wait_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, hub, fake, p) = serve(dir.path()).await;
+    *fake.status.lock().unwrap() = ProviderStatus::Running;
+    *fake.naps.lock().unwrap() = true;
+    let token = new_token("cm");
+    let m = machine(&hub, &p, MachineStatus::Connected, &token).await;
+    let t = thread(&hub, &p, m).await;
+    let dying = answering(fresh_runner(&url, &token).await, t);
+    assert!(!dying.prompted_once_quiet().await);
+    hub.touch_machine_at(m, now_ms() - 60 * 60 * 1000);
+    let sweep = {
+        let hub = hub.clone();
+        tokio::spawn(async move { corra_hub::lifecycle::sweep(&hub).await })
+    };
+    crate::until(&hub, "the sleep", || async { hub.going_to_sleep(m) }).await;
+
+    hub.send(t, text("oops"), None, false).await.unwrap();
+    crate::until(&hub, "the message waiting", || async {
+        thread_status(&hub, t).await == ThreadStatus::Starting
+    })
+    .await;
+    assert_eq!(hub.interrupt(t).await.unwrap().len(), 1);
+    crate::until(&hub, "the thread idle again", || async {
+        thread_status(&hub, t).await == ThreadStatus::Idle
+    })
+    .await;
+    assert!(hub.going_to_sleep(m));
+    fake.nap.notify_one();
+    sweep.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn a_message_its_machine_never_took_wakes_it_once_it_sleeps() {
     let dir = tempfile::tempdir().unwrap();
     let (url, hub, fake, p) = serve(dir.path()).await;
