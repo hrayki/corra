@@ -173,6 +173,11 @@ test('a repo picked from the list joins the project, and one can be taken out ag
   onProject(async (page) => {
     await answers(page, 'list_repos', [{ full_name: 'acme/shop', private: false, description: 'The shop', pushed_at: null }])
     const repos = await opened(page, /^Repos?$/)
+    await refusing(page, 'list_repos', async (why) => {
+      await press(repos, 'Add a repo')
+      await repos.getByText(why).waitFor()
+      await page.keyboard.press('Escape')
+    })
     await refusing(page, 'add_repo', async (why) => {
       await press(repos, 'Add a repo')
       await repos.getByRole('button', { name: /acme\/shop/ }).click()

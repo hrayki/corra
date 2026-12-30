@@ -624,6 +624,10 @@ test('a project machine wakes, updates its runner and sleeps, and says why it co
     await gone(page.getByRole('alert'))
     await becomes(page, 'machine', 'm-alpha', { status: 'connected' })
 
+    await refusing(page, 'update_runner', async (why) => {
+      await press(alpha, 'Update runner')
+      await page.getByText(why).waitFor()
+    })
     await press(alpha, 'Update runner')
     assert.deepEqual(await sent(page, 'update_runner'), { op: 'update_runner', machine: 'm-alpha' })
     await becomes(page, 'machine', 'm-alpha', { updating: { state: 'updating' } })
@@ -633,6 +637,10 @@ test('a project machine wakes, updates its runner and sleeps, and says why it co
     await press(alpha, 'Try again')
     assert.deepEqual(await sent(page, 'update_runner'), { op: 'update_runner', machine: 'm-alpha' })
 
+    await refusing(page, 'sleep_project', async (why) => {
+      await press(alpha, 'Sleep now')
+      await page.getByText(why).waitFor()
+    })
     await press(alpha, 'Sleep now')
     assert.deepEqual(await sent(page, 'sleep_project'), { op: 'sleep_project', project: 'p-alpha' })
     await becomes(page, 'machine', 'm-alpha', { status: 'asleep' })
@@ -735,8 +743,12 @@ test('a server is rented with the plan picked, renamed and deleted, and a refusa
       await page.getByText(why).waitFor()
       assert.equal(await key.inputValue(), 'hz-key')
     })
-    await press(page, 'Continue')
+    await refusing(page, 'server_offers', async (why) => {
+      await press(page, 'Continue')
+      await page.getByText(why).waitFor()
+    })
     assert.deepEqual(await sent(page, 'set_secret'), { op: 'set_secret', name: 'hetzner.token', value: 'hz-key' })
+    await press(page, 'Try again')
     assert.deepEqual(await sent(page, 'server_offers'), { op: 'server_offers', from: 'hetzner' })
 
     await page.getByLabel('Location').selectOption('Nuremberg')
@@ -800,6 +812,10 @@ const agentOn = (version: string, update?: AgentUpdate): Pick<Machine, 'info'> =
 
 test('Check now asks for new versions, and an agent behind updates from its own button', () =>
   onSettings('hub', async (page) => {
+    await refusing(page, 'check_agents', async (why) => {
+      await press(page, 'Check now')
+      await page.getByText(why, { exact: false }).waitFor()
+    })
     await press(page, 'Check now')
     assert.deepEqual(await sent(page, 'check_agents'), { op: 'check_agents' })
     await page.waitForFunction(() => window.heard.some((c) => c.op === 'hub_version' && c.check))
@@ -842,32 +858,33 @@ test('another device is signed out after a yes and leaves the list', () =>
     await page.getByRole('button', { name: 'This browser' }).waitFor()
   }))
 
-test('notifications turn on for this browser, send a test and turn off again', () =>
+test('notifications turn on for this browser, stay on over a reconnect, send a test and turn off again', () =>
   onSettings('general', async (page) => {
-    const on = page.getByRole('switch', { name: 'Notifications in this browser' })
-    await answers(page, 'push_key', { key: 'BAUG', on: false })
-    await on.click()
+    const toggle = (checked: boolean) => page.getByRole('switch', { name: 'Notifications in this browser', checked })
+    const subscription = { op: 'push_subscribe', endpoint: 'https://push.test/1', p256dh: 'p256dh', auth: 'auth' }
+    await toggle(false).click()
     assert.deepEqual(await sent(page, 'push_key'), { op: 'push_key' })
-    assert.deepEqual(await sent(page, 'push_subscribe'), {
-      op: 'push_subscribe',
-      endpoint: 'https://push.test/1',
-      p256dh: 'p256dh',
-      auth: 'auth',
-    })
-    await page.getByRole('switch', { name: 'Notifications in this browser', checked: true }).waitFor()
+    assert.deepEqual(await sent(page, 'push_subscribe'), subscription)
+    const test = page.getByRole('button', { name: 'Send a test' })
+    await test.waitFor()
+    await toggle(true).waitFor()
+    const browserLine = page.getByText('This browser', { exact: true }).locator('..')
+    assert.equal(await browserLine.innerText(), 'This browser', 'the hub knows this browser, yet a caveat shows')
+    for (const up of [false, true]) await page.evaluate((v) => window.settingsFixture.setConn(v), up)
+    assert.deepEqual(await sent(page, 'push_subscribe'), subscription)
 
     await refusing(page, 'push_test', async (why) => {
-      await press(page, 'Send a test')
+      await test.click()
       await page.getByText(why).waitFor()
     })
-    await press(page, 'Send a test')
+    await test.click()
     assert.deepEqual(await sent(page, 'push_test'), { op: 'push_test' })
     await page.getByRole('status').waitFor()
 
-    await on.click()
+    await toggle(true).click()
     assert.deepEqual(await sent(page, 'push_unsubscribe'), { op: 'push_unsubscribe' })
-    await page.getByRole('switch', { name: 'Notifications in this browser', checked: false }).waitFor()
-    await gone(page.getByRole('button', { name: 'Send a test' }))
+    await gone(test)
+    await toggle(false).waitFor()
   }))
 
 test('the hub hears when you look at Corra and when you look away', () =>

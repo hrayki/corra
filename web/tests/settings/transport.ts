@@ -117,6 +117,8 @@ const version = () => ({
   previous_too_old: false,
 })
 
+let pushes = false
+
 function saveEnv(c: Call) {
   const saved = { key: String(c.key ?? `e${env.length}`), label: String(c.label), var: String(c.var) }
   env.push(saved)
@@ -147,6 +149,12 @@ function answer(c: Call): unknown {
       return void secrets.delete(String(c.name))
     case 'list_providers':
       return providers()
+    case 'push_key':
+      return { key: 'BAUG', on: pushes }
+    case 'push_subscribe':
+      return void (pushes = true)
+    case 'push_unsubscribe':
+      return void (pushes = false)
     case 'hub_version':
       return version()
     case 'github_auth':

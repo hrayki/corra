@@ -5,7 +5,7 @@ import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Page } from 'playwright'
-import { sent, unsent } from './hub.ts'
+import { refusing, sent, unsent } from './hub.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -86,6 +86,12 @@ test('a sign-in called off, or left behind when its row goes, ends on the comput
   withPage(async (page) => {
     const signIn = page.getByRole('button', { name: 'Sign in' })
     const code = page.getByPlaceholder('Paste the code here')
+    await signedOut(page)
+    await signIn.click()
+    await refusing(page, 'agent_cancel_sign_in', async (why) => {
+      await page.getByRole('button', { name: 'Cancel' }).click()
+      await page.getByText(why).waitFor()
+    })
     for (const leave of [
       () => page.getByRole('button', { name: 'Cancel' }).click(),
       () => page.evaluate(() => window.outside({ count: 0, asks: false, looking: false, missed: [] })),
