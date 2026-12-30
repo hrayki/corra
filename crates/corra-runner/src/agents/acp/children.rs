@@ -4,6 +4,7 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::agent::{ChildNotice, ChildUpdate};
+use super::left::leave;
 use super::tools::{Tool, output_text, tool_view};
 use super::turn::{close_text, current};
 use super::{Side, State};
@@ -361,6 +362,7 @@ pub(super) fn child_state(ctx: &SessionCtx, st: &mut State, child: &str, state: 
 pub(super) fn on_side(ctx: &SessionCtx, st: &mut State, side: Side) {
     match side {
         Side::Started { tool, session } => {
+            st.sessions.insert(tool.clone(), session.clone());
             if let Some(sub) = st.subagents.get_mut(&tool) {
                 sub.session = Some(session);
             }
@@ -387,21 +389,34 @@ pub(super) fn on_side(ctx: &SessionCtx, st: &mut State, side: Side) {
             });
         }
         Side::Finished { tool, text, failed } => {
-            let turn = turn_of(ctx, st, &tool);
-            let status = if failed { "failed" } else { "completed" };
-            ctx.out.event(Event::ItemCompleted {
-                turn,
-                item: Item {
-                    id: format!("task:{tool}"),
-                    parent: Some(tool.clone()),
-                    body: ItemBody::TaskResult {
-                        status: status.into(),
-                        summary: None,
-                        text,
-                    },
-                },
-            });
-            st.work.end(&ctx.out, &tool);
+            if st.work.has(&tool, WorkKind::Agent) {
+                let status = if failed { "failed" } else { "completed" };
+                task_over(ctx, st, &tool, status, text);
+            }
+        }
+        Side::Left {
+            item,
+            task,
+            command,
+        } => {
+            leave(ctx, st, &item, task, command, None);
         }
     }
+}
+
+pub(super) fn task_over(ctx: &SessionCtx, st: &mut State, tool: &str, status: &str, text: String) {
+    let turn = turn_of(ctx, st, tool);
+    ctx.out.completed(
+        turn,
+        Item {
+            id: format!("task:{tool}"),
+            parent: Some(tool.to_string()),
+            body: ItemBody::TaskResult {
+                status: status.into(),
+                summary: None,
+                text,
+            },
+        },
+    );
+    st.work.end(&ctx.out, tool);
 }

@@ -18,7 +18,7 @@ type Wire = {
 };
 
 const steps = (text: string) =>
-  [...text.matchAll(/^do: (.+)$/gm)].map((m) => m[1].trim());
+  [...text.matchAll(/(?:^|content=)do: (.+)$/gm)].map((m) => m[1].trim());
 
 export const program = (...lines: string[]) =>
   lines.map((l) => `do: ${l}`).join("\n");

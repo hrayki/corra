@@ -8,6 +8,7 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use super::Watch;
+use super::left::Task;
 use crate::agents::Harness;
 use crate::agents::SessionCtx;
 
@@ -99,6 +100,24 @@ pub trait AcpAgent: Harness {
 
     fn left_env(&self, _session: &str) -> String {
         String::new()
+    }
+
+    fn processes(&self, _task: &Task) -> Vec<u32> {
+        vec![]
+    }
+
+    fn stops_children(&self) -> bool {
+        false
+    }
+
+    fn fork_at(&self, _params: &mut Value, _message: &str) {}
+
+    fn reports_compactions(&self) -> bool {
+        true
+    }
+
+    fn can(&self, _init: &Value, harness: HarnessInfo) -> HarnessInfo {
+        harness
     }
 
     fn mcp_call(&self, _name: &str, _input: &Value) -> Option<(String, Value)> {

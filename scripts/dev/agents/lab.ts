@@ -336,13 +336,14 @@ export class Talk {
 export async function until<T>(
   what: string,
   look: () => T | undefined | false,
+  now = () => "",
   seconds = 20,
 ): Promise<T> {
   const end = Date.now() + seconds * 1000;
   for (;;) {
     const found = look();
     if (found) return found;
-    if (Date.now() > end) throw new Error(`timed out: ${what}`);
+    if (Date.now() > end) throw new Error(`timed out: ${what}${now()}`);
     await sleep(50);
   }
 }

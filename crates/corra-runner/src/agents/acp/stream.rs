@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use super::agent::Retry;
 use super::children::{adopt, child_state, close_child_text};
 use super::compaction::{context_now, on_compaction};
-use super::left::Left;
+use super::left::{Left, over, row};
 use super::script::show_script_calls;
 use super::tools::{SCRIPT, Tool, mcp_args, object_or_empty, output_text, tool_input, tool_view};
 use super::turn::{close_for_step, close_slot, current, rearm_wake, show_todos};
@@ -103,6 +103,7 @@ fn on_chunk(ctx: &SessionCtx, st: &mut State, u: &Value, thought: bool) {
     };
     let message = u["messageId"].as_str().map(String::from);
     st.injected.said(message.as_deref());
+    st.anchor = message.clone().or(st.anchor.take());
     if thought {
         if st
             .text
@@ -307,6 +308,7 @@ fn on_tool_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
         return;
     };
     if !st.tools.contains_key(id) {
+        behind_update(ctx, st, id, u);
         return;
     }
     let turn = current(ctx, st);
@@ -362,6 +364,21 @@ fn on_tool_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
         leave_running(ctx, st, id, command, pid);
     }
     rearm_wake(st);
+}
+
+fn behind_update(ctx: &SessionCtx, st: &mut State, id: &str, u: &Value) {
+    let Some(row) = row(st, id) else {
+        return;
+    };
+    let out = output_text(u);
+    if !out.is_empty() {
+        row.tool.output = out;
+    }
+    match u["status"].as_str() {
+        Some("completed") => over(ctx, st, id, false),
+        Some("failed") => over(ctx, st, id, true),
+        _ => {}
+    }
 }
 
 fn merge_input(agent: &dyn AcpAgent, t: &mut Tool, u: &Value) -> bool {

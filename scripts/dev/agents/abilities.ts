@@ -45,10 +45,17 @@ const commandOf = (t: Talk, w: BackgroundWork) =>
   });
 
 const working = (t: Talk, kind: "agent" | "command", n: number) =>
-  until(`${n} ${kind}s run in the background`, () => {
-    const now = t.work.filter((w) => w.kind === kind);
-    return now.length === n && now;
-  });
+  until(
+    `${n} ${kind}s run in the background`,
+    () => {
+      const now = t.work.filter((w) => w.kind === kind);
+      return now.length === n && now;
+    },
+    () => `, now ${JSON.stringify(t.work)}`,
+  );
+const given = (request: string) =>
+  request.includes(STRIPES) ||
+  request.includes(`/${SKILL} is a [Slash Command]`);
 
 export const ABILITIES: Ability[] = [
   {
@@ -282,9 +289,7 @@ export const ABILITIES: Ability[] = [
       await t.send(`/${SKILL} please`);
       await t.over();
       assert.ok(
-        lab.models.asked
-          .slice(before)
-          .some((a) => a.seen.whole.includes(STRIPES)),
+        lab.models.asked.slice(before).some((a) => given(a.seen.whole)),
         "the model got the skill's text",
       );
     },

@@ -42,7 +42,14 @@ export function blankHarness(kind: AgentKind): HarnessInfo {
 
 export function withSession(h: HarnessInfo, session?: HarnessInfo): HarnessInfo {
   if (!session || session.kind !== h.kind || session.protocol !== 'acp') return h
-  return { ...h, supports_fork: session.supports_fork, supports_images: session.supports_images }
+  return {
+    ...h,
+    supports_fork: session.supports_fork,
+    supports_fork_at_turn: h.supports_fork_at_turn && session.supports_fork_at_turn,
+    supports_rewind: h.supports_rewind && session.supports_rewind,
+    supports_stop_task: h.supports_stop_task && session.supports_stop_task,
+    supports_images: session.supports_images,
+  }
 }
 
 export function pickHarness(kind: AgentKind, known: HarnessInfo[], opts: { session?: HarnessInfo; machine?: Machine } = {}): HarnessInfo {

@@ -32,7 +32,8 @@ pub(super) async fn initialize_acp(acp: &mut Acp, st: &mut State) -> Result<()> 
         acp.program,
         init["agentInfo"]["version"].as_str().unwrap_or("?")
     );
-    st.harness = HarnessInfo::of(st.agent.kind()).with_acp_capabilities(&init);
+    let harness = HarnessInfo::of(st.agent.kind()).with_acp_capabilities(&init);
+    st.harness = st.agent.can(&init, harness);
     st.inject = inject_of(&init);
     st.quota = super::quota::offered(&init);
     st.steering = init["_meta"]["steering"]["supported"] == true;
@@ -286,6 +287,37 @@ pub(super) async fn open_session(
     servers: &[Value],
 ) -> Result<()> {
     let label = st.agent.kind().name();
+    let rewound = ctx
+        .spec
+        .resume_session
+        .as_ref()
+        .zip(ctx.spec.resume_at.as_ref());
+    let forked = ctx.spec.fork_of.as_ref();
+    let copied = rewound
+        .map(|(session, at)| (session, Some(at), "rewind"))
+        .or_else(|| forked.map(|f| (&f.session, f.at_message.as_ref(), "fork")));
+    if let Some((session, at, doing)) = copied {
+        let mut params = session_params(ctx, st, servers, Some(session));
+        if let Some(at) = at {
+            st.agent.fork_at(&mut params, at);
+        }
+        let lost = |why: String| {
+            SessionLost(format!(
+                "{label} couldn't {doing} that conversation{why}. Your saved conversation was kept, so its history isn't lost. Try sending your message again."
+            ))
+        };
+        let r = match acp.call("session/fork", params).await? {
+            Ok(r) => r,
+            Err((_, m)) => return Err(lost(format!(" ({m})")).into()),
+        };
+        let Some(id) = r["sessionId"].as_str().filter(|s| !s.is_empty()) else {
+            return Err(lost(": the agent returned it without a session id".into()).into());
+        };
+        st.session = id.to_string();
+        st.choices.read(&r);
+        absorb_choice_updates(acp, st);
+        return Ok(());
+    }
     if let Some(id) = &ctx.spec.resume_session {
         let params = session_params(ctx, st, servers, Some(id));
         match reopen_session(acp, params).await? {
@@ -296,18 +328,6 @@ pub(super) async fn open_session(
                 return Ok(());
             }
             Err((_, m)) => return Err(SessionLost(format!("{label} couldn't reopen this conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again.")).into()),
-        }
-    } else if let Some(fork) = &ctx.spec.fork_of {
-        let params = session_params(ctx, st, servers, Some(&fork.session));
-        match acp.call("session/fork", params).await? {
-            Ok(r) if r["sessionId"].as_str().is_some_and(|s| !s.is_empty()) => {
-                st.session = r["sessionId"].as_str().unwrap_or_default().to_string();
-                st.choices.read(&r);
-                absorb_choice_updates(acp, st);
-                return Ok(());
-            }
-            Ok(_) => return Err(SessionLost(format!("{label} couldn't fork that conversation: the agent returned it without a session id. Your saved conversation was kept, so its history isn't lost. Try sending your message again.")).into()),
-            Err((_, m)) => return Err(SessionLost(format!("{label} couldn't fork that conversation ({m}). Your saved conversation was kept, so its history isn't lost. Try sending your message again.")).into()),
         }
     }
     let params = session_params(ctx, st, servers, None);

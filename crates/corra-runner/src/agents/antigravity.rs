@@ -15,14 +15,18 @@ use futures_util::future::BoxFuture;
 use super::Harness;
 use super::SessionCtx;
 use super::acp::login::Login;
-use super::acp::{ASKED, AcpAgent, Side, Watch, WatchCall};
+use super::acp::{ASKED, AcpAgent, Side, Task, Watch, WatchCall};
 use super::updates::{
     Download, MAX_DOWNLOAD, PART, Places, Release, fetch_checked, try_binary, unpack_one,
 };
 use super::{Listed, Loaded, Titled, Wanted};
 use corra_proto::reply::FoundSession;
 
+mod tasks;
+
 pub struct Antigravity;
+
+const FORKS_AT_A_MESSAGE: &str = "1.5.28";
 
 impl Harness for Antigravity {
     fn kind(&self) -> AgentKind {
@@ -216,6 +220,32 @@ impl AcpAgent for Antigravity {
 
     fn known_as(&self, name: &str) -> Option<&'static str> {
         (name == "ask_question").then_some(ASKED)
+    }
+
+    fn processes(&self, task: &Task) -> Vec<u32> {
+        tasks::processes(task)
+    }
+
+    fn stops_children(&self) -> bool {
+        true
+    }
+
+    fn fork_at(&self, params: &mut Value, message: &str) {
+        params["_meta"]["jetbrains"] = json!({ "air": { "fork": { "messageId": message } } });
+    }
+
+    fn reports_compactions(&self) -> bool {
+        false
+    }
+
+    fn can(&self, init: &Value, harness: HarnessInfo) -> HarnessInfo {
+        let version = init["agentInfo"]["version"].as_str().unwrap_or_default();
+        let known = !corra_core::versions::newer(FORKS_AT_A_MESSAGE, version);
+        HarnessInfo {
+            supports_fork_at_turn: harness.supports_fork_at_turn && known,
+            supports_rewind: harness.supports_rewind && known,
+            ..harness
+        }
     }
 
     fn watch(&self, session: &str) -> Option<Watch> {
@@ -652,6 +682,7 @@ pub fn parse_step(line: &str) -> Option<(u64, Vec<Step>)> {
 #[derive(Default)]
 pub struct Transcript {
     open: VecDeque<(String, String, Value)>,
+    left: Vec<(String, u64, Option<String>)>,
     offset: u64,
     rest: String,
 }
@@ -688,6 +719,10 @@ impl Transcript {
                 }
                 Step::Output { text, running } => {
                     if let Some((call, name, input)) = self.open.pop_front() {
+                        if running && name == "Bash" {
+                            let command = input["command"].as_str().map(String::from);
+                            self.left.push((call.clone(), index, command));
+                        }
                         out.push((
                             Item {
                                 id: call,
@@ -812,6 +847,24 @@ struct Running {
     log: Transcript,
 }
 
+impl Running {
+    fn tell(&mut self, conversation: &str, tx: &mpsc::UnboundedSender<Side>) {
+        let log = brain(conversation).join(".system_generated/logs/transcript.jsonl");
+        for (item, done) in self.log.read(&self.tool, &log) {
+            let tool = self.tool.clone();
+            let _ = tx.send(Side::Item { tool, item, done });
+        }
+        for (item, step, command) in std::mem::take(&mut self.log.left) {
+            let conversation = conversation.to_string();
+            let _ = tx.send(Side::Left {
+                item,
+                task: Task::Step { conversation, step },
+                command,
+            });
+        }
+    }
+}
+
 fn brain(session: &str) -> PathBuf {
     store_dir().join("brain").join(session)
 }
@@ -875,14 +928,7 @@ fn watch(session: &str) -> Watch {
                 None => true,
             });
             for (conv, r) in running.iter_mut() {
-                let log = brain(conv).join(".system_generated/logs/transcript.jsonl");
-                for (item, done) in r.log.read(&r.tool, &log) {
-                    let _ = tx.send(Side::Item {
-                        tool: r.tool.clone(),
-                        item,
-                        done,
-                    });
-                }
+                r.tell(conv, &tx);
             }
             for p in files(&generated.join("messages")) {
                 if !read.insert(p.clone()) {
@@ -894,16 +940,8 @@ fn watch(session: &str) -> Watch {
                 else {
                     continue;
                 };
-                if let Some(r) = running.remove(&sender) {
-                    let log = brain(&sender).join(".system_generated/logs/transcript.jsonl");
-                    let mut r = r;
-                    for (item, done) in r.log.read(&r.tool, &log) {
-                        let _ = tx.send(Side::Item {
-                            tool: r.tool.clone(),
-                            item,
-                            done,
-                        });
-                    }
+                if let Some(mut r) = running.remove(&sender) {
+                    r.tell(&sender, &tx);
                     let _ = tx.send(Side::Finished {
                         tool: r.tool,
                         text,

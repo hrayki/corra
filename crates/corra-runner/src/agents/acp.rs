@@ -35,6 +35,7 @@ use agent::command;
 pub use agent::{AcpAgent, ChildNotice, ChildUpdate, Retry, ScriptCall};
 use asks::{Ask, answer, form_fields, on_form, on_permission};
 use children::{Child, on_child, on_child_update, on_side};
+pub use left::Task;
 use open::{authenticate, initialize_acp, open_session, respawn_without_bypass};
 use settings::apply_settings;
 use steer::{Steers, drop_steers, nudge, on_steer_reply, say};
@@ -55,6 +56,11 @@ pub struct WatchCall {
 }
 
 pub enum Side {
+    Left {
+        item: String,
+        task: Task,
+        command: Option<String>,
+    },
     Started {
         tool: String,
         session: String,
@@ -670,13 +676,18 @@ struct State {
     work: Work,
     timers: Vec<(tokio::time::Instant, String)>,
     left: tokio::task::JoinSet<String>,
+    behind: left::AllBehind,
+    anchor: Option<String>,
     retry_said: Option<i64>,
     context: Option<u64>,
     asked_to_compact: bool,
+    before_compacting: Option<u64>,
     compaction: Option<compaction::Compacting>,
     children: HashMap<String, Child>,
     waiting: HashMap<String, String>,
     subagents: HashMap<String, Subagent>,
+    sessions: HashMap<String, String>,
+    to_stop: Vec<String>,
     watch: Option<Watch>,
 }
 
@@ -737,13 +748,18 @@ impl State {
             work: Work::default(),
             timers: vec![],
             left: tokio::task::JoinSet::new(),
+            behind: HashMap::new(),
+            anchor: None,
             retry_said: None,
             context: None,
             asked_to_compact: false,
+            before_compacting: None,
             compaction: None,
             children: HashMap::new(),
             waiting: HashMap::new(),
             subagents: HashMap::new(),
+            sessions: HashMap::new(),
+            to_stop: vec![],
             watch: None,
         }
     }
@@ -961,12 +977,15 @@ async fn step(
         }
         side = async { st.watch.as_mut().unwrap().events.recv().await }, if watching => {
             match side {
-                Some(side) => on_side(ctx, st, side),
+                Some(side) => {
+                    on_side(ctx, st, side);
+                    stop_children(ctx, acp, st).await?;
+                }
                 None => st.watch = None,
             }
         }
         Some(ended) = st.left.join_next() => match ended {
-            Ok(tool) => st.work.end(&ctx.out, &tool),
+            Ok(tool) => left::over(ctx, st, &tool, false),
             Err(e) => tracing::warn!("couldn't tell when a background command ended: {e}"),
         },
         _ = async { tokio::time::sleep_until(timer.unwrap()).await }, if timer.is_some() => {
@@ -998,6 +1017,7 @@ async fn exited(ctx: &SessionCtx, acp: &mut Acp, st: &mut State) -> anyhow::Erro
         format!("It ended with {code}.\n{}", acp.tail().await).trim(),
     );
     finish_turn(ctx, st, TurnOutcome::Failed, Some(text.clone()));
+    left::all_over(ctx, st);
     if open {
         EndedTurn(text).into()
     } else {
@@ -1103,9 +1123,35 @@ async fn on_command(
             }
         }
         SessionCmd::Stop => return stop_command(ctx, acp, st).await,
-        SessionCmd::StopTask { .. } | SessionCmd::SignIn { .. } => {}
+        SessionCmd::StopTask { tool } => stop_task(ctx, acp, st, &tool).await?,
+        SessionCmd::SignIn { .. } => {}
     }
     Ok(true)
+}
+
+async fn stop_task(ctx: &SessionCtx, acp: &mut Acp, st: &mut State, tool: &str) -> Result<()> {
+    if st.work.has(tool, WorkKind::Agent) {
+        st.to_stop.push(tool.to_string());
+        return stop_children(ctx, acp, st).await;
+    }
+    left::stop(st, tool);
+    Ok(())
+}
+
+async fn stop_children(ctx: &SessionCtx, acp: &mut Acp, st: &mut State) -> Result<()> {
+    if !st.agent.stops_children() {
+        return Ok(());
+    }
+    for tool in std::mem::take(&mut st.to_stop) {
+        let Some(child) = st.sessions.get(&tool) else {
+            st.to_stop.push(tool);
+            continue;
+        };
+        acp.notify("session/cancel", json!({ "sessionId": child }))
+            .await?;
+        children::task_over(ctx, st, &tool, "stopped", String::new());
+    }
+    Ok(())
 }
 
 async fn send_command(
@@ -1181,6 +1227,7 @@ async fn stop_command(ctx: &mut SessionCtx, acp: &mut Acp, st: &mut State) -> Re
     drop_held(ctx, st);
     drop_steers(ctx, st);
     finish_turn(ctx, st, TurnOutcome::Interrupted, None);
+    left::all_over(ctx, st);
     cancel_shared(acp, st).await;
     Ok(false)
 }

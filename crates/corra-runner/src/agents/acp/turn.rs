@@ -2,6 +2,8 @@ use anyhow::Result;
 use corra_proto::*;
 use serde_json::{Value, json};
 
+use super::compaction::compacted_unsaid;
+use super::left::{Row, Task, leave};
 use super::{Acp, Slot, State, WAKE_MID_REPLY, WAKE_QUIET, WAKE_TOOL_HOLD};
 use crate::agents::session;
 use crate::agents::{Message, SessionCtx};
@@ -44,11 +46,15 @@ pub(super) async fn prompt(acp: &mut Acp, st: &mut State, input: &[InputPart]) -
 pub(super) fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: Vec<InputPart>) {
     st.stop = None;
     st.failed = None;
+    st.anchor = None;
     st.retry_said = None;
     st.asked_to_compact = corra_core::find::typed(&input)
         .trim()
         .starts_with("/compact");
-    if !st.asked_to_compact {
+    if st.asked_to_compact {
+        st.last_reply = None;
+        st.before_compacting = st.context;
+    } else {
         st.context = None;
     }
     st.began = Some(tokio::time::Instant::now());
@@ -58,6 +64,7 @@ pub(super) fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: 
 pub(super) fn start_wake(ctx: &SessionCtx, st: &mut State, cause: Option<String>) -> String {
     st.stop = None;
     st.failed = None;
+    st.anchor = None;
     st.asked_to_compact = false;
     st.context = None;
     st.began = Some(tokio::time::Instant::now());
@@ -153,6 +160,7 @@ pub(super) fn finish_turn(
     let Some(turn) = st.turns.open().cloned() else {
         return;
     };
+    let answered = st.last_reply.is_some();
     let limit = st
         .last_reply
         .take()
@@ -177,8 +185,22 @@ pub(super) fn finish_turn(
         let Some(t) = st.tools.remove(&id) else {
             continue;
         };
+        let home = st.homes.get(&id).cloned().unwrap_or_else(|| turn.clone());
+        let t = if st.work.has(&id, WorkKind::Command) {
+            let label = t.input["command"].as_str().map(String::from);
+            let row = Row {
+                turn: home.clone(),
+                tool: t,
+            };
+            match leave(ctx, st, &id, Task::Call(id.clone()), label, Some(row)) {
+                Some(row) => row.tool,
+                None => continue,
+            }
+        } else {
+            t
+        };
         ctx.out.event(Event::ItemCompleted {
-            turn: st.homes.get(&id).cloned().unwrap_or_else(|| turn.clone()),
+            turn: home,
             item: Item {
                 id: id.clone(),
                 parent: None,
@@ -204,8 +226,15 @@ pub(super) fn finish_turn(
             st.work.end(&ctx.out, &id);
         }
     }
+    if st.asked_to_compact && !answered && outcome == TurnOutcome::Completed {
+        compacted_unsaid(ctx, st, &turn);
+    }
+    let anchor = st
+        .anchor
+        .take()
+        .filter(|_| st.harness.supports_fork_at_turn);
     st.turns
-        .end(&ctx.out, outcome, Some(usage), error, None, resets_at);
+        .end(&ctx.out, outcome, Some(usage), error, anchor, resets_at);
     st.wake_until = None;
 }
 

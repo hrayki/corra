@@ -231,10 +231,8 @@ fn on_task_started(ctx: &SessionCtx, st: &mut State, msg: &Value) {
     let id = msg["task_id"].as_str().unwrap_or_default().to_string();
     if let Some(tool) = msg["tool_use_id"].as_str() {
         st.task_ids.insert(tool.to_string(), id.clone());
-        if st.running_tasks.contains(&id) {
-            running_agents(ctx, st);
-        }
     }
+    let listed = st.running_tasks.contains(&id);
     if msg["task_type"] == "local_agent"
         && let Some(tool) = msg["tool_use_id"].as_str()
     {
@@ -278,6 +276,9 @@ fn on_task_started(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 description: msg["description"].as_str().unwrap_or_default().to_string(),
             },
         );
+    }
+    if listed {
+        running_agents(ctx, st);
     }
 }
 

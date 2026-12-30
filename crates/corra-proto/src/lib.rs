@@ -471,6 +471,10 @@ impl HarnessInfo {
                 title_model: Some("gemini-4-hydrogen".into()),
                 images: images::antigravity(),
                 supports_fork: true,
+                supports_fork_at_turn: true,
+                supports_rewind: true,
+                supports_stop_task: true,
+                compaction: Compaction::of("/compact", None, None, false, false),
                 supports_subagents: true,
                 supports_background_work: true,
                 supports_usage: true,
@@ -502,6 +506,8 @@ impl HarnessInfo {
                 supports_effort: true,
                 supports_usage: true,
                 supports_subagents: true,
+                supports_background_work: true,
+                supports_stop_task: true,
                 supports_fork: true,
                 supports_fork_at_turn: true,
                 supports_rewind: true,
@@ -558,6 +564,9 @@ impl HarnessInfo {
         match reported {
             Some(r) if r.kind == self.kind && r.protocol.negotiated() => HarnessInfo {
                 supports_fork: r.supports_fork,
+                supports_fork_at_turn: self.supports_fork_at_turn && r.supports_fork_at_turn,
+                supports_rewind: self.supports_rewind && r.supports_rewind,
+                supports_stop_task: self.supports_stop_task && r.supports_stop_task,
                 supports_images: r.supports_images,
                 ..self
             },

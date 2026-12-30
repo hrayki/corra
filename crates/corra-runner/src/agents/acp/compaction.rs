@@ -81,3 +81,24 @@ pub(super) fn context_now(ctx: &SessionCtx, st: &mut State, used: u64) {
         ctx.out.completed(c.turn.clone(), c.item(after, None));
     }
 }
+
+pub(super) fn compacted_unsaid(ctx: &SessionCtx, st: &State, turn: &str) {
+    if st.agent.reports_compactions() {
+        return;
+    }
+    let before = st.before_compacting;
+    ctx.out.completed(
+        turn.to_string(),
+        Item {
+            id: format!("compact:{turn}"),
+            parent: None,
+            body: ItemBody::Compaction {
+                trigger: Some("manual".into()),
+                pre_tokens: before,
+                post_tokens: st.context.filter(|now| Some(*now) != before),
+                duration_ms: None,
+                error: None,
+            },
+        },
+    );
+}
