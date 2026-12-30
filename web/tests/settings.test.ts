@@ -10,7 +10,7 @@ import type { AgentAccount } from '../src/proto/AgentAccount.ts'
 import type { AgentUpdate } from '../src/proto/AgentUpdate.ts'
 import type { Machine } from '../src/proto/Machine.ts'
 import type { Server } from '../src/proto/Server.ts'
-import { answers, refusing, says, sent, unsent } from './hub.ts'
+import { answers, becomes, refusing, says, sent, unsent } from './hub.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -605,11 +605,6 @@ test('GitHub and ChatGPT sign in with a code, which can be called off, and sign 
     }
   }))
 
-const machineIs = async (page: Page, id: string, change: Partial<Machine>) => {
-  const now = await page.evaluate((id) => window.settingsFixture.machine(id), id)
-  await says(page, { t: 'machine', machine: { ...now, ...change } })
-}
-
 test('a project machine wakes, updates its runner and sleeps, and says why it could not', () =>
   onSettings('machines', async (page) => {
     const alpha = await opened(page, 'alpha')
@@ -620,20 +615,20 @@ test('a project machine wakes, updates its runner and sleeps, and says why it co
     await press(alpha, 'Wake')
     assert.deepEqual(await sent(page, 'wake_project'), { op: 'wake_project', project: 'p-alpha' })
     await gone(page.getByRole('alert'))
-    await machineIs(page, 'm-alpha', { status: 'connected' })
+    await becomes(page, 'machine', 'm-alpha', { status: 'connected' })
 
     await press(alpha, 'Update runner')
     assert.deepEqual(await sent(page, 'update_runner'), { op: 'update_runner', machine: 'm-alpha' })
-    await machineIs(page, 'm-alpha', { updating: { state: 'updating' } })
+    await becomes(page, 'machine', 'm-alpha', { updating: { state: 'updating' } })
     await gone(alpha.getByRole('button', { name: 'Update runner' }))
-    await machineIs(page, 'm-alpha', { updating: { state: 'failed', error: 'its disk is full' } })
+    await becomes(page, 'machine', 'm-alpha', { updating: { state: 'failed', error: 'its disk is full' } })
     await alpha.getByText('its disk is full').waitFor()
     await press(alpha, 'Try again')
     assert.deepEqual(await sent(page, 'update_runner'), { op: 'update_runner', machine: 'm-alpha' })
 
     await press(alpha, 'Sleep now')
     assert.deepEqual(await sent(page, 'sleep_project'), { op: 'sleep_project', project: 'p-alpha' })
-    await machineIs(page, 'm-alpha', { status: 'asleep' })
+    await becomes(page, 'machine', 'm-alpha', { status: 'asleep' })
     await alpha.getByRole('button', { name: 'Wake', exact: true }).waitFor()
   }))
 
@@ -648,7 +643,7 @@ test("a computer's settings and name are saved, and it is removed only after a y
     })
     await logins.click()
     assert.deepEqual(await sent(page, 'update_machine'), { op: 'update_machine', machine: 'm-laptop', use_hub_logins: true })
-    await machineIs(page, 'm-laptop', { use_hub_logins: true })
+    await becomes(page, 'machine', 'm-laptop', { use_hub_logins: true })
     await laptop.getByRole('switch', { name: "Use the hub's agent logins", checked: true }).waitFor()
 
     const name = laptop.getByRole('textbox', { name: 'Computer name' })
@@ -661,7 +656,7 @@ test("a computer's settings and name are saved, and it is removed only after a y
     await name.focus()
     await name.press('Enter')
     assert.deepEqual(await sent(page, 'update_machine'), { op: 'update_machine', machine: 'm-laptop', name: 'studio' })
-    await machineIs(page, 'm-laptop', { name: 'studio' })
+    await becomes(page, 'machine', 'm-laptop', { name: 'studio' })
     const studio = page.getByRole('group', { name: 'studio', exact: true })
 
     await press(studio, 'Remove from Corra')
@@ -672,7 +667,7 @@ test("a computer's settings and name are saved, and it is removed only after a y
     })
     await press(studio, 'Remove from Corra')
     assert.deepEqual(await sent(page, 'remove_machine'), { op: 'remove_machine', machine: 'm-laptop' })
-    await machineIs(page, 'm-laptop', { status: 'destroyed' })
+    await becomes(page, 'machine', 'm-laptop', { status: 'destroyed' })
     await gone(studio)
   }))
 
@@ -691,7 +686,7 @@ test('pairing a computer shows the command to run until the computer is there', 
     await press(page, 'Pair a computer')
     assert.deepEqual(await sent(page, 'create_pairing_code'), { op: 'create_pairing_code' })
     await page.getByText('pair --code PAIR42').waitFor()
-    await machineIs(page, 'm-laptop', { id: 'm-desk', name: 'desk' })
+    await becomes(page, 'machine', 'm-laptop', { id: 'm-desk', name: 'desk' })
     await gone(page.getByText('pair --code PAIR42'))
   }))
 
@@ -801,7 +796,7 @@ test('Check now asks for new versions, and an agent behind updates from its own 
     await press(page, 'Check now')
     assert.deepEqual(await sent(page, 'check_agents'), { op: 'check_agents' })
     await page.waitForFunction(() => window.heard.some((c) => c.op === 'hub_version' && c.check))
-    await machineIs(page, 'm-beta', agentOn('2.0.0', { state: 'outdated', latest: '2.1.0' }))
+    await becomes(page, 'machine', 'm-beta', agentOn('2.0.0', { state: 'outdated', latest: '2.1.0' }))
     const claude = await opened(page, 'Claude Code 2.1.0')
     await refusing(page, 'update_agent', async (why) => {
       await press(claude, 'Update')
@@ -809,7 +804,7 @@ test('Check now asks for new versions, and an agent behind updates from its own 
     })
     await press(claude, 'Update')
     assert.deepEqual(await sent(page, 'update_agent'), { op: 'update_agent', machine: 'm-beta', agent: 'claude' })
-    await machineIs(page, 'm-beta', agentOn('2.1.0'))
+    await becomes(page, 'machine', 'm-beta', agentOn('2.1.0'))
     await gone(claude.getByRole('button', { name: 'Update' }))
   }))
 

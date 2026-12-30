@@ -138,7 +138,6 @@ declare global {
       setConn: (open: boolean) => void
       setRules: (rules: string) => void
       connected: (provider: string) => boolean
-      machine: (id: string) => Machine
     }
   }
 }
@@ -181,7 +180,6 @@ window.settingsFixture = {
   setRules(rules) {
     setState('settings', 'agents', 'rules', rules)
   },
-  machine: (id) => state.machines[id]!,
   connected: (provider) => !!state.providers.find((p) => p.name === provider)?.connected,
 }
 

@@ -5,9 +5,7 @@ import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Locator, Page } from 'playwright'
-import type { Machine } from '../src/proto/Machine.ts'
-import type { Project } from '../src/proto/Project.ts'
-import { answers, refusing, says, sent, unsent } from './hub.ts'
+import { answers, becomes, refusing, says, sent, unsent } from './hub.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -171,16 +169,6 @@ async function opened(page: Page, fold: string | RegExp) {
   return page.getByRole('group', { name: fold })
 }
 
-const machineIs = async (page: Page, change: Partial<Machine>) => {
-  const now = await page.evaluate(() => window.machineNow())
-  await says(page, { t: 'machine', machine: { ...now, ...change } })
-}
-
-const projectIs = async (page: Page, change: Partial<Project>) => {
-  const now = await page.evaluate(() => window.projectNow())
-  await says(page, { t: 'project', project: { ...now, ...change } })
-}
-
 test('a repo picked from the list joins the project, and one can be taken out again', () =>
   onProject(async (page) => {
     await answers(page, 'list_repos', [{ full_name: 'acme/shop', private: false, description: 'The shop', pushed_at: null }])
@@ -194,7 +182,7 @@ test('a repo picked from the list joins the project, and one can be taken out ag
     await press(repos, 'Add a repo')
     await repos.getByRole('button', { name: /acme\/shop/ }).click()
     assert.deepEqual(await sent(page, 'add_repo'), { op: 'add_repo', project: 'p3', github: 'acme/shop' })
-    await projectIs(page, { repos: [{ name: 'shop', github: 'acme/shop' }] })
+    await becomes(page, 'project', 'p3', { repos: [{ name: 'shop', github: 'acme/shop' }] })
     const remove = repos.getByRole('button', { name: 'Remove acme/shop' })
     await refusing(page, 'remove_repo', async (why) => {
       await remove.click()
@@ -202,7 +190,7 @@ test('a repo picked from the list joins the project, and one can be taken out ag
     })
     await remove.click()
     assert.deepEqual(await sent(page, 'remove_repo'), { op: 'remove_repo', project: 'p3', name: 'shop' })
-    await projectIs(page, { repos: [] })
+    await becomes(page, 'project', 'p3', { repos: [] })
     await remove.waitFor({ state: 'detached' })
   }))
 
@@ -230,15 +218,15 @@ test("a project's machine wakes, updates its runner, sleeps and is deleted, and 
     })
     await power('Wake').click()
     assert.deepEqual(await sent(page, 'wake_project'), { op: 'wake_project', project: 'p3' })
-    await machineIs(page, { status: 'connected', update_pending: true })
+    await becomes(page, 'machine', 'm-cloud', { status: 'connected', update_pending: true })
 
     await press(machine, 'Update runner')
     assert.deepEqual(await sent(page, 'update_runner'), { op: 'update_runner', machine: 'm-cloud' })
-    await machineIs(page, { status: 'connected', update_pending: false })
+    await becomes(page, 'machine', 'm-cloud', { status: 'connected', update_pending: false })
 
     await power('Sleep now').click()
     assert.deepEqual(await sent(page, 'sleep_project'), { op: 'sleep_project', project: 'p3' })
-    await machineIs(page, { status: 'asleep' })
+    await becomes(page, 'machine', 'm-cloud', { status: 'asleep' })
 
     await answers(page, 'reset_machine', { unsaved: ['t1'] })
     await press(machine, 'Delete machine')
@@ -252,7 +240,7 @@ test("a project's machine wakes, updates its runner, sleeps and is deleted, and 
     await answers(page, 'reset_machine', { unsaved: [] })
     await press(machine, 'Delete anyway')
     assert.deepEqual(await sent(page, 'reset_machine'), { op: 'reset_machine', project: 'p3', anyway: true })
-    await machineIs(page, { status: 'destroyed' })
+    await becomes(page, 'machine', 'm-cloud', { status: 'destroyed' })
     await machine.getByRole('button', { name: 'Delete machine' }).waitFor({ state: 'detached' })
   }, 'projects&project=p3&open'))
 

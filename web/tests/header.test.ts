@@ -5,6 +5,8 @@ import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Page } from 'playwright'
+import type { SetupLog } from '../src/proto/SetupLog.ts'
+import { answers, becomes, known, refusing, says, sent, unsent } from './hub.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -120,4 +122,185 @@ test('Ctrl+Z brings a trashed thread back, but not while there is a draft to und
     await page.keyboard.press('Control+z')
     await rows.waitFor()
     assert.equal(await page.getByRole('button', { name: /^Undo/ }).count(), 0)
+  }))
+
+const wide = { width: 1280, height: 800 }
+
+test('Rewind asks first, and gives the message back to the box once the hub did it', () =>
+  withPage(wide, '#/t/a', async (page) => {
+    const chat = page.locator('main')
+    const rewind = chat.getByRole('button', { name: 'Rewind', exact: true })
+    const draft = page.locator('[data-composer]')
+    await rewind.click()
+    assert.ok(await unsent(page, 'rewind_thread'))
+    await refusing(page, 'rewind_thread', async (why) => {
+      await rewind.click()
+      await page.getByText(why).waitFor()
+      assert.equal(await draft.inputValue(), '')
+    })
+    await rewind.click()
+    assert.deepEqual(await sent(page, 'rewind_thread'), { op: 'rewind_thread', thread: 'a', turn: 't1' })
+    await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-composer]')!.value === 'Ask a')
+    await chat.getByRole('button', { name: 'Cancel', exact: true }).waitFor({ state: 'detached' })
+  }))
+
+test('a thread forks from a message or whole, and opens the fork', () =>
+  withPage(wide, '#/t/a', async (page) => {
+    const fork = page.locator('main').getByRole('button', { name: 'Fork' })
+    await refusing(page, 'fork_thread', async (why) => {
+      await fork.click()
+      await page.getByText(why).waitFor()
+    })
+    const made = await known(page, 'thread', 'a')
+    await answers(page, 'fork_thread', { ...made, id: 'f1' })
+    await fork.click()
+    assert.deepEqual(await sent(page, 'fork_thread'), { op: 'fork_thread', thread: 'a', turn: 't1' })
+    await page.waitForFunction(() => location.hash === '#/t/f1')
+
+    await answers(page, 'fork_thread', { ...made, id: 'f2' })
+    await page.locator('aside a[href="#/t/a"]').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: /^Fork/ }).click()
+    assert.deepEqual(await sent(page, 'fork_thread'), { op: 'fork_thread', thread: 'a' })
+    await page.waitForFunction(() => location.hash === '#/t/f2')
+  }))
+
+test('a thread moves to another project, with the others from its repo when asked', () =>
+  withPage(wide, '#/t/a', async (page) => {
+    await answers(page, 'threads_alike', { repo: 'shop', others: 2 })
+    await page.locator('aside a[href="#/t/b"]').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: /^Move to project/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Move to a project' })
+    assert.deepEqual(await sent(page, 'threads_alike'), { op: 'threads_alike', thread: 'b' })
+    await dialog.getByRole('checkbox').check()
+    const library = dialog.getByRole('button', { name: /^library/ })
+    await refusing(page, 'move_thread', async (why) => {
+      await library.click()
+      await dialog.getByText(why).waitFor()
+      assert.ok(await dialog.getByRole('checkbox').isChecked())
+    })
+    await answers(page, 'move_thread', { moved: 3, stayed: 0 })
+    await library.click()
+    assert.deepEqual(await sent(page, 'move_thread'), { op: 'move_thread', thread: 'b', project: 'q', alike: true })
+    await dialog.waitFor({ state: 'detached' })
+  }))
+
+test('an answer in the open thread is marked seen, one elsewhere is not, and a seen one can be unread again', () =>
+  withPage(wide, '#/t/a', async (page) => {
+    await becomes(page, 'thread', 'b', { last_reply_seq: 7 })
+    await becomes(page, 'thread', 'a', { last_reply_seq: 9 })
+    assert.deepEqual(await sent(page, 'mark_seen'), { op: 'mark_seen', thread: 'a', seq: 9 })
+    assert.ok(await unsent(page, 'mark_seen'), 'an answer nobody looked at was marked seen')
+    const menu = async () => {
+      await page.locator('aside a[href="#/t/b"]').click({ button: 'right' })
+      return page.getByRole('menuitem', { name: 'Mark as unread' })
+    }
+    assert.equal(await (await menu()).isDisabled(), true)
+    await page.keyboard.press('Escape')
+    await becomes(page, 'thread', 'b', { seen_seq: 7 })
+    await (await menu()).click()
+    assert.deepEqual(await sent(page, 'mark_unread'), { op: 'mark_unread', thread: 'b' })
+  }))
+
+test('a failed setup shows over its thread until it is dismissed, and a held script runs from there', () =>
+  withPage(wide, '#/t/c', async (page) => {
+    const failure: SetupLog = { machine: 'awake', ok: false, at: 1, log: 'make: *** no rule', dismissed: false }
+    await says(page, { t: 'project_status', project: 'p', setups: [failure] })
+    const notice = page
+      .locator('main')
+      .getByRole('status')
+      .filter({ has: page.getByRole('button', { name: 'Dismiss' }) })
+    await notice.getByRole('button', { name: 'Show log' }).click()
+    await notice.getByText('make: *** no rule').waitFor()
+    await refusing(page, 'dismiss_setup_failure', async (why) => {
+      await notice.getByRole('button', { name: 'Dismiss' }).click()
+      await page.getByText(why).waitFor()
+    })
+    await becomes(page, 'project', 'p', { script: 'make all', script_by: 'agent' })
+    await notice.getByRole('button', { name: 'Run it' }).click()
+    assert.deepEqual(await sent(page, 'rerun_setup'), { op: 'rerun_setup', project: 'p', machine: 'awake' })
+    await notice.getByRole('button', { name: 'Dismiss' }).click()
+    assert.deepEqual(await sent(page, 'dismiss_setup_failure'), { op: 'dismiss_setup_failure', project: 'p', machine: 'awake' })
+    await says(page, { t: 'project_status', project: 'p', setups: [{ ...failure, dismissed: true }] })
+    await notice.waitFor({ state: 'detached' })
+  }))
+
+test('a command left running stops from under the thread', () =>
+  withPage(wide, '#/t/a', async (page) => {
+    const work = (items: Record<string, string>[]) => says(page, { t: 'status', thread: 'a', status: { agents: [], work: items } })
+    await work([{ id: 'job-1', kind: 'command', label: 'make watch' }])
+    const stop = page.locator('main').getByRole('button', { name: 'Stop', exact: true })
+    await refusing(page, 'stop_agent', async (why) => {
+      await stop.click()
+      await page.getByText(why).waitFor()
+    })
+    await stop.click()
+    assert.deepEqual(await sent(page, 'stop_agent'), { op: 'stop_agent', thread: 'a', tool: 'job-1' })
+    await work([])
+    await stop.waitFor({ state: 'detached' })
+  }))
+
+test('opening the usage limits asks for fresh ones and shows them', () =>
+  withPage(wide, '#/t/a', async (page) => {
+    const open = page.getByRole('button', { name: /^Usage limits/ })
+    await refusing(page, 'refresh_usage', async (why) => {
+      await open.click()
+      await page.getByText(why).waitFor()
+      await page.keyboard.press('Escape')
+    })
+    const week = { key: 'week', label: 'This week', used_pct: 42, resets_at: Date.now() + 86_400_000, blocked: false }
+    await answers(page, 'refresh_usage', [{ agent: 'claude', updated_at: Date.now(), windows: [week], refreshable: true, complete: true }])
+    await open.click()
+    assert.deepEqual(await sent(page, 'refresh_usage'), { op: 'refresh_usage' })
+    await page.getByRole('dialog', { name: 'Usage limits' }).getByText('42%', { exact: true }).waitFor()
+  }))
+
+test('the output of an old step loads when it is opened, and again after it failed', () =>
+  withPage(wide, '#/t/d', async (page) => {
+    const step = page.locator('main [data-ui="tool-call"]')
+    await refusing(page, 'event_detail', async (why) => {
+      await step.getByRole('button').first().click()
+      await step.getByText(why).waitFor()
+    })
+    await answers(page, 'event_detail', {
+      seq: 2,
+      ts: 1_700_000_002_000,
+      kind: 'item_completed',
+      turn: 't1',
+      item: {
+        id: 'd-build',
+        type: 'tool_call',
+        name: 'Bash',
+        input: { command: 'make all' },
+        output: { text: 'linked 14 objects', is_error: false },
+        status: 'completed',
+      },
+    })
+    await step.getByRole('button', { name: 'Retry' }).click()
+    assert.deepEqual(await sent(page, 'event_detail'), { op: 'event_detail', thread: 'd', seq: 2 })
+    await step.getByText('linked 14 objects').waitFor()
+  }))
+
+test('once its machine is back, a thread shows the changes on its branch and the pull request', () =>
+  withPage(wide, '?popout=1#/t/c', async (page) => {
+    const file = { path: 'map.ts', added: 12, removed: 3, binary: false, untracked: false }
+    await answers(page, 'changes', [{ repo: '.', base: 'main', branch: 'warn-early', files: [file] }])
+    await answers(page, 'thread_pr', {
+      repo: 'acme/rivers',
+      number: 31,
+      title: 'Warn early',
+      url: 'https://code.test/31',
+      draft: false,
+      state: 'open',
+      head: 'warn-early',
+      base: 'main',
+      checks: null,
+    })
+    await sent(page, 'changes')
+    for (const status of ['offline', 'connected'] as const) await becomes(page, 'machine', 'awake', { status })
+    assert.deepEqual(await sent(page, 'changes'), { op: 'changes', thread: 'c' })
+    assert.deepEqual(await sent(page, 'thread_pr'), { op: 'thread_pr', thread: 'c', branch: 'warn-early' })
+    await page.locator('main h1 button:visible').click()
+    const card = page.getByRole('dialog', { name: 'Thread details' })
+    assert.equal(await card.getByRole('link', { name: /#31/ }).getAttribute('href'), 'https://code.test/31')
+    await card.getByText('+12').waitFor()
   }))
