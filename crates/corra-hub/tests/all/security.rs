@@ -448,3 +448,73 @@ async fn the_runner_arrives_whole_and_a_gzipped_push_is_still_guarded() {
         "expected guarded push refusal, got: {body_text:?}"
     );
 }
+
+#[tokio::test]
+async fn a_push_service_that_hangs_or_fails_once_keeps_no_other_device_from_its_notification() {
+    use axum::extract::Path;
+    use axum::http::StatusCode;
+
+    let (heard, mut asked) = tokio::sync::mpsc::unbounded_channel();
+    let app = axum::Router::new().route(
+        "/{device}",
+        axum::routing::post(move |Path(device): Path<String>| {
+            let heard = heard.clone();
+            async move {
+                heard.send(device.clone()).unwrap();
+                if device == "hangs" {
+                    std::future::pending::<()>().await;
+                }
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let built = corra_hub::build(corra_hub::Options {
+        data: dir.path().to_path_buf(),
+        public_url: "https://corra.example.com".into(),
+        dev_no_auth: false,
+        storage: None,
+    })
+    .await
+    .unwrap();
+    let hub = built.state.hub.clone();
+    let p256dh = corra_hub::notify::public_key(&hub).await.unwrap();
+    let c = crate::db_file(dir.path());
+    for device in ["hangs", "fails"] {
+        c.execute(
+            "INSERT INTO sessions (id, kind, method, name, created_at, expires_at) VALUES (?1, 'browser', 'key', ?1, 1, 1)",
+            [device],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO push_subscriptions (session, endpoint, p256dh, auth, client, os, form, at)
+             VALUES (?1, ?2, ?3, ?4, 'browser', 'linux', 'desktop', 1)",
+            rusqlite::params![
+                device,
+                format!("{at}/{device}"),
+                p256dh,
+                corra_hub::webpush::b64(&[1; 16])
+            ],
+        )
+        .unwrap();
+    }
+    let notice = corra_hub::notify::Notice {
+        kind: "needs",
+        thread: corra_proto::new_id(),
+        title: "Fix the login".into(),
+        body: "It waits for you".into(),
+        resets_at: None,
+    };
+    corra_hub::notify::deliver(&hub, &notice, None);
+    let mut tried = vec![];
+    for _ in 0..3 {
+        let next = tokio::time::timeout(std::time::Duration::from_secs(5), asked.recv()).await;
+        tried.push(next.expect("nobody else was told").unwrap());
+    }
+    tried.sort();
+    assert_eq!(tried, ["fails", "fails", "hangs"]);
+}

@@ -1393,7 +1393,9 @@ done after 3 hours. Settling the thread ends the wait.
 
 When a thread waits on me, finishes or fails, the hub notifies me unless an app is open and focused: Web Push, signed
 with the hub's VAPID key and encrypted so the push service can't read it, or a notice in an open tab where push isn't
-available. While Desktop is connected, desktop browsers on the same system (macOS, Windows, Linux) get neither, so
+available. Every device is sent its own at once, and one whose push service doesn't answer or is overloaded is tried
+twice more, after 1 and 15 seconds. While Desktop is connected, desktop browsers on the same system (macOS, Windows,
+Linux) get neither, so
 Desktop shows each notice once; phones, tablets and browsers the hub can't place still get theirs. The hub tells them
 apart by User-Agent, and the app adds whether it's Desktop and whether it runs on a touch device, since an iPad's
 Safari says it's a Mac.

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use corra_proto::app::HubToApp;
 use corra_proto::*;
 use p256::SecretKey;
@@ -13,6 +13,7 @@ use corra_core::Readable;
 
 const LOOKING_FOR: Duration = Duration::from_secs(150);
 const BODY_CHARS: usize = 160;
+const SEND_AGAIN_AFTER: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(15)];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notice {
@@ -299,17 +300,27 @@ pub fn deliver(hub: &Hub, n: &Notice, session: Option<&str>) {
     let only = session.map(String::from);
     let desktops = open_desktops(&hub);
     rt.spawn(async move {
-        for sub in subscriptions(&hub).await {
-            if only.as_ref().is_some_and(|o| *o != sub.session) {
-                continue;
+        let mut subs = subscriptions(&hub).await;
+        subs.retain(|sub| match &only {
+            Some(session) => *session == sub.session,
+            None => !covered(&sub.device, &desktops),
+        });
+        if subs.is_empty() {
+            return;
+        }
+        let key = match vapid_key(&hub).await {
+            Ok(key) => key,
+            Err(e) => {
+                tracing::warn!("couldn't send notifications: {e:#}");
+                return;
             }
-            if only.is_none() && covered(&sub.device, &desktops) {
-                continue;
-            }
-            if let Err(e) = send(&hub, &sub, &payload, urgent, &topic).await {
+        };
+        let sends = subs.iter().map(|sub| async {
+            if let Err(e) = send(&hub, &key, sub, &payload, urgent, &topic).await {
                 tracing::warn!("couldn't send a notification: {e:#}");
             }
-        }
+        });
+        futures_util::future::join_all(sends).await;
     });
 }
 
@@ -440,15 +451,47 @@ async fn subscriptions(hub: &Hub) -> Vec<Subscription> {
 
 async fn send(
     hub: &Hub,
+    key: &SecretKey,
     sub: &Subscription,
     payload: &str,
     urgent: bool,
     topic: &str,
 ) -> Result<()> {
+    let mut pauses = SEND_AGAIN_AFTER.into_iter();
+    loop {
+        let failed = match post(hub, key, sub, payload, urgent, topic).await {
+            Ok(()) => return Ok(()),
+            Err(failed) => failed,
+        };
+        match pauses.next().filter(|_| failed.passes) {
+            Some(pause) => tokio::time::sleep(pause).await,
+            None => return Err(failed.why),
+        }
+    }
+}
+
+struct Failed {
+    why: anyhow::Error,
+    passes: bool,
+}
+
+impl From<anyhow::Error> for Failed {
+    fn from(why: anyhow::Error) -> Failed {
+        Failed { why, passes: false }
+    }
+}
+
+async fn post(
+    hub: &Hub,
+    key: &SecretKey,
+    sub: &Subscription,
+    payload: &str,
+    urgent: bool,
+    topic: &str,
+) -> std::result::Result<(), Failed> {
     let endpoint = sub.endpoint.as_str();
     let ua = crate::webpush::unb64(&sub.p256dh)?;
     let auth = crate::webpush::unb64(&sub.auth)?;
-    let key = vapid_key(hub).await?;
     let body = crate::webpush::encrypt(
         &ua,
         &auth,
@@ -457,7 +500,7 @@ async fn send(
         rand::random(),
     )?;
     let subject = hub.providers().hub_url.clone();
-    let auth_header = crate::webpush::vapid(&key, endpoint, &subject, now_ms() / 1000)?;
+    let auth_header = crate::webpush::vapid(key, endpoint, &subject, now_ms() / 1000)?;
     let res = hub
         .http()
         .post(endpoint)
@@ -470,19 +513,26 @@ async fn send(
         .body(body)
         .timeout(Duration::from_secs(20))
         .send()
-        .await?;
+        .await
+        .map_err(|e| Failed {
+            why: e.into(),
+            passes: true,
+        })?;
     let status = res.status();
     if status.as_u16() == 404 || status.as_u16() == 410 {
         tracing::info!("a browser's push subscription has ended; dropping it");
-        let _ = unsubscribe(hub, &sub.session).await;
+        unsubscribe(hub, &sub.session).await?;
         return Ok(());
     }
     if !status.is_success() {
         let text = res.text().await.unwrap_or_default();
-        bail!(
-            "the push service said {status}: {}",
-            text.chars().take(200).collect::<String>()
-        );
+        return Err(Failed {
+            why: anyhow!(
+                "the push service said {status}: {}",
+                text.chars().take(200).collect::<String>()
+            ),
+            passes: status.is_server_error() || status.as_u16() == 429,
+        });
     }
     Ok(())
 }
