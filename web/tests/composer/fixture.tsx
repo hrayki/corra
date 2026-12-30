@@ -2,7 +2,9 @@ import '../../src/index.css'
 import { Match, Switch, createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
 import { Composer } from '../../src/ui/Composer'
+import { blankHarness } from '../../src/lib/harness'
 import { setState, state } from '../../src/lib/state'
+import { ToastHost } from '../../src/ui/Overlays'
 import { receiveDictated } from '../../src/lib/dictating'
 import { draftsSaved, loadDraftImages } from '../../src/lib/drafts'
 import type { Dictated } from '../../src/proto/Dictated'
@@ -27,6 +29,22 @@ const thread = (id: string): Thread => ({
 setState({
   hubLoaded: true,
   speech: { ready: 'nano', sizes: [] },
+  harnesses: [
+    { ...blankHarness('claude'), name: 'Claude Code' },
+    { ...blankHarness('codex'), name: 'Codex' },
+  ],
+  choices: [
+    {
+      agent: 'claude',
+      version: '2.1.0',
+      models: [
+        { id: 'opus', name: 'Opus' },
+        { id: 'haiku', name: 'Haiku' },
+      ],
+      modes: [],
+    },
+    { agent: 'codex', version: '1.0.0', models: [{ id: 'gpt', name: 'GPT' }], modes: [] },
+  ],
   threads: { a: thread('a'), b: thread('b'), c: { ...thread('c'), status: 'running' } },
 })
 
@@ -61,6 +79,7 @@ function Fixture() {
           {(id) => <Composer thread={state.threads[id]!} />}
         </Match>
       </Switch>
+      <ToastHost />
     </main>
   )
 }

@@ -6,6 +6,8 @@ import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Page, Route } from 'playwright'
 import type { Dictated } from '../src/proto/Dictated.ts'
+import type { JsonValue } from '../src/proto/serde_json/JsonValue.ts'
+import { refusing, says, sent, unsent } from './hub.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
 const src = path.join(web, 'src')
@@ -528,3 +530,111 @@ test('pictures picked together are saved with the draft once, not again for each
     await context.close()
   }
 })
+
+async function onThread(id: string, run: (page: Page) => Promise<void>) {
+  const page = await browser.newPage()
+  try {
+    await page.goto(`${base}tests/composer/index.html`)
+    await page.getByRole('button', { name: `Open ${id}` }).click()
+    await page.evaluate(() => window.connect())
+    await run(page)
+  } finally {
+    await page.close()
+  }
+}
+
+test('a queued message is sent now, taken back to edit or removed, and stays when the hub says no', () =>
+  onThread('c', async (page) => {
+    const queue = page.getByRole('region', { name: 'Queued messages' })
+    const queued = (...texts: string[]) =>
+      says(page, { t: 'queue', thread: 'c', items: texts.map((text) => ({ id: `q-${text}`, at: 1, input: [{ type: 'text', text }] })) })
+    const press = (text: string, name: string) =>
+      queue.getByRole('listitem').filter({ hasText: text }).getByRole('button', { name }).click()
+    const draft = page.locator('[data-composer]')
+    await queued('first', 'second', 'third')
+    await refusing(page, 'unqueue', async (why) => {
+      await press('second', 'Edit')
+      await queue.getByText(why).waitFor()
+      assert.equal(await draft.inputValue(), '')
+      assert.equal(await queue.getByRole('listitem').count(), 3)
+    })
+    await press('first', 'Send now')
+    assert.deepEqual(await sent(page, 'unqueue'), { op: 'unqueue', thread: 'c', item: 'q-first', send: true })
+    await queued('second', 'third')
+    await press('second', 'Edit')
+    assert.deepEqual(await sent(page, 'unqueue'), { op: 'unqueue', thread: 'c', item: 'q-second', send: false })
+    await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-composer]')!.value === 'second')
+    await queued('third')
+    await press('third', 'Remove')
+    assert.deepEqual(await sent(page, 'unqueue'), { op: 'unqueue', thread: 'c', item: 'q-third', send: false })
+    await queued()
+    await queue.waitFor({ state: 'detached' })
+    assert.equal(await draft.inputValue(), 'second')
+  }))
+
+test('a reminder is called off, and resuming after a limit turns off and on', () =>
+  onThread('a', async (page) => {
+    const live = (status: Record<string, JsonValue>) => says(page, { t: 'status', thread: 'a', status })
+    await live({ reminders: [{ id: 'r1', at: Date.now() + 3_600_000, message: 'Look at the build' }] })
+    const cancel = page.getByRole('button', { name: 'Cancel reminder' })
+    await refusing(page, 'cancel_reminder', async (why) => {
+      await cancel.click()
+      await page.getByText(why).waitFor()
+    })
+    await cancel.click()
+    assert.deepEqual(await sent(page, 'cancel_reminder'), { op: 'cancel_reminder', thread: 'a', reminder: 'r1' })
+    await live({ reminders: [] })
+    await cancel.waitFor({ state: 'detached' })
+
+    const continue_at = Date.now() + 3_600_000
+    await live({ continue_at, continue_off: false })
+    const resume = (pressed: boolean) => page.getByRole('button', { name: /^Resume at/, pressed })
+    await refusing(page, 'set_resume', async (why) => {
+      await resume(true).click()
+      await page.getByText(why).waitFor()
+    })
+    await resume(true).click()
+    assert.deepEqual(await sent(page, 'set_resume'), { op: 'set_resume', thread: 'a', on: false })
+    await live({ continue_at, continue_off: true })
+    await resume(false).click()
+    assert.deepEqual(await sent(page, 'set_resume'), { op: 'set_resume', thread: 'a', on: true })
+  }))
+
+test('a thread takes another model or another agent, and the hub remembers the pick', () =>
+  onThread('a', async (page) => {
+    const picker = page.getByRole('button', { name: 'Model and effort' })
+    const item = (name: string) => page.getByRole('menu').getByRole('menuitem', { name: new RegExp(`^${name}`) })
+    await picker.click()
+    await item('Haiku').click()
+    assert.deepEqual(await sent(page, 'update_thread'), { op: 'update_thread', thread: 'a', settings: { model: 'haiku' } })
+    assert.deepEqual(await sent(page, 'set_pick'), { op: 'set_pick', agent: 'claude', settings: { model: 'haiku' } })
+
+    const toCodex = async () => {
+      await picker.click()
+      await page.getByRole('menu').getByRole('button', { name: 'Codex' }).click()
+      await item('GPT').click()
+    }
+    await refusing(page, 'switch_agent', async (why) => {
+      await toCodex()
+      await page.getByText(why).waitFor()
+      assert.ok(await unsent(page, 'set_pick'), 'a pick the hub refused was remembered')
+    })
+    await toCodex()
+    const settings = { account: 'main', model: 'gpt' }
+    assert.deepEqual(await sent(page, 'switch_agent'), { op: 'switch_agent', thread: 'a', agent: 'codex', settings })
+    assert.deepEqual(await sent(page, 'set_pick'), { op: 'set_pick', agent: 'codex', settings })
+    await page.getByRole('alert').waitFor({ state: 'detached' })
+  }))
+
+test('a discarded dictation stops at the hub, and Undo brings its words back', () =>
+  onThread('a', async (page) => {
+    const said = await dictate(page, false)
+    assert.deepEqual(await sent(page, 'prepare_dictation'), { op: 'prepare_dictation', thread: 'a' })
+    await push(page, { ...said, settled: 'Water the plants.', settled_to: 1 })
+    await page.getByRole('button', { name: 'Discard the dictation' }).click()
+    assert.deepEqual(await sent(page, 'cancel_dictation'), { op: 'cancel_dictation', dictation: said.dictation })
+    const draft = page.locator('[data-composer]')
+    assert.equal(await draft.inputValue(), '')
+    await page.getByRole('button', { name: 'Undo' }).click()
+    assert.equal(await draft.inputValue(), 'Water the plants.')
+  }))
