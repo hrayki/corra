@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::http::{Api, secret, unless_gone, with_body};
+use super::http::{Api, SLEEPS_WITHIN, secret, unless_gone, with_body, within};
 use super::{
     BASE_DOCKERFILE, CreateRequest, Credential, Description, Kind, Limits, Provider,
     ProviderStatus, ShapeDiskRange, boot_command, dns_name, fetch_runner, hub_tag,
@@ -163,6 +163,7 @@ struct Call<'a> {
     path: &'a str,
     body: Option<Value>,
     headers: Vec<(&'static str, String)>,
+    limit: Option<Duration>,
 }
 
 pub struct Agent37 {
@@ -219,7 +220,7 @@ impl Agent37 {
                 } else {
                     rb.bearer_auth(&key)
                 };
-                rb = with_body(rb, request.body.as_ref());
+                rb = within(with_body(rb, request.body.as_ref()), request.limit);
                 for (name, value) in &request.headers {
                     rb = rb.header(*name, value);
                 }
@@ -244,6 +245,7 @@ impl Agent37 {
                 path,
                 body,
                 headers: vec![],
+                limit: None,
             },
         )
         .await
@@ -266,6 +268,7 @@ impl Agent37 {
                 path,
                 body,
                 headers: headers.to_vec(),
+                limit: None,
             },
         )
         .await
@@ -281,6 +284,7 @@ impl Agent37 {
                 path: &format!("/instances/{id}/exec"),
                 body: Some(body),
                 headers: vec![],
+                limit: None,
             },
         )
         .await
@@ -715,11 +719,17 @@ impl Provider for Agent37 {
     }
 
     async fn sleep(&self, hub: &Hub, provider_ref: &str) -> Result<String> {
-        self.api(
+        self.call(
             hub,
-            Method::POST,
-            &format!("/instances/{provider_ref}/sleep"),
-            None,
+            Call {
+                base: &self.api,
+                sandbox: false,
+                method: Method::POST,
+                path: &format!("/instances/{provider_ref}/sleep"),
+                body: None,
+                headers: vec![],
+                limit: Some(SLEEPS_WITHIN),
+            },
         )
         .await?;
         Ok(provider_ref.to_string())

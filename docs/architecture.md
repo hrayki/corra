@@ -244,7 +244,12 @@ copy in `sleep`; the hub records it and then deletes the machine, so a lost answ
 newest copy, and it deletes a copy of a machine that was removed meanwhile. Before it stops a working agent to put its
 machine to sleep, the hub checks that the provider answers; if the sleep then fails, the thread says why it stopped. The
 hub looks after every machine on its own every 30 seconds, so one that a provider keeps waiting doesn't hold up the
-others. What last kept a machine from starting, waking, sleeping or being deleted (`Machine.trouble`) shows under it on
+others. A request to a provider has 10 seconds to connect and 60 to answer, one that makes or changes a machine 5 minutes
+and one that puts a machine to sleep 10 (12 for Modal's snapshots), and what failed says who didn't answer. A start that
+got no
+answer may still have made a machine, so the hub takes back that machine's token, looks for it at once and otherwise
+finds it with the unknown machines below; none can join later and be taken for the project's. What last kept a machine
+from starting, waking, sleeping or being deleted (`Machine.trouble`) shows under it on
 the project page and in Settings › Machines until it works. When the hub puts a machine to sleep, it drops that machine's runner connection at once, so a wake right
 after doesn't mistake the frozen runner for a live one. A machine that dies comes back with the next message, from
 its last sleep or fresh. A message for a machine that's going to sleep or has lost its connection waits for it; after

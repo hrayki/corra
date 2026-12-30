@@ -203,7 +203,7 @@ impl Daytona {
 fn long_poll_ms(deadline: tokio::time::Instant) -> String {
     deadline
         .saturating_duration_since(tokio::time::Instant::now())
-        .clamp(Duration::from_secs(1), Duration::from_secs(60))
+        .clamp(Duration::from_secs(1), Duration::from_secs(45))
         .as_millis()
         .to_string()
 }

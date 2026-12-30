@@ -340,10 +340,12 @@ impl Hub {
             providers,
             secrets,
             http: reqwest::Client::builder()
+                .connect_timeout(crate::providers::http::CONNECTS_WITHIN)
                 .timeout(Duration::from_secs(600))
                 .build()
                 .expect("http client"),
             provider_http: reqwest::Client::builder()
+                .connect_timeout(crate::providers::http::CONNECTS_WITHIN)
                 .timeout(Duration::from_secs(600))
                 .redirect(reqwest::redirect::Policy::custom(|attempt| {
                     if attempt.previous().len() >= 10 {

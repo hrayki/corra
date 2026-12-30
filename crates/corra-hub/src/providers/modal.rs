@@ -104,6 +104,22 @@ struct ErrorReply {
     error: String,
 }
 
+impl Request {
+    fn within(&self) -> Duration {
+        let minutes = match self {
+            Request::List { .. }
+            | Request::Status { .. }
+            | Request::Terminate { .. }
+            | Request::DeleteImage { .. }
+            | Request::Bill { .. } => 1,
+            Request::Create { .. } => 5,
+            Request::Snapshot { .. } => 12,
+            Request::BuildImage { .. } => 45,
+        };
+        Duration::from_secs(minutes * 60)
+    }
+}
+
 fn reply<T: DeserializeOwned>(v: Value) -> Result<T> {
     if v.get("error").is_some() {
         let failed: ErrorReply =
@@ -150,9 +166,15 @@ impl Modal {
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(serde_json::to_vec(req)?.as_slice()).await?;
         drop(stdin);
-        let out = tokio::time::timeout(Duration::from_secs(45 * 60), child.wait_with_output())
+        let within = req.within();
+        let out = tokio::time::timeout(within, child.wait_with_output())
             .await
-            .map_err(|_| anyhow!("Modal took too long"))??;
+            .map_err(|_| {
+                anyhow!(
+                    "Modal didn't answer within {}. Try again in a few minutes.",
+                    super::http::spelled(within)
+                )
+            })??;
         let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| {
             anyhow!(
                 "Modal helper failed: {}",

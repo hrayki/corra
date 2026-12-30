@@ -83,6 +83,24 @@ pub struct Api {
 }
 
 const TRIES: u32 = 6;
+pub const CONNECTS_WITHIN: Duration = Duration::from_secs(10);
+const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
+const CHANGES_WITHIN: Duration = Duration::from_secs(5 * 60);
+pub const SLEEPS_WITHIN: Duration = Duration::from_secs(10 * 60);
+
+fn answers_within(method: &reqwest::Method) -> Duration {
+    match method {
+        &reqwest::Method::GET | &reqwest::Method::DELETE => ANSWERS_WITHIN,
+        _ => CHANGES_WITHIN,
+    }
+}
+
+pub fn spelled(d: Duration) -> String {
+    match d.as_secs() {
+        s if s >= 120 => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
+    }
+}
 
 impl Api {
     pub fn new(provider: &'static str, retry_every: Duration) -> Api {
@@ -130,21 +148,32 @@ impl Api {
         let mut tries = 1;
         loop {
             let (client, req) = build(self.client(shared)).build_split();
-            let req = req?;
+            let mut req = req?;
+            let method = req.method().clone();
+            let within = *req
+                .timeout_mut()
+                .get_or_insert_with(|| answers_within(&method));
             let again = (self.repeats || req.method().is_idempotent()) && tries < TRIES;
             match self.once(&client, req).await {
                 Err(e) if again && (self.passes(status_of(&e)) || self.missed(&e)) => {
                     tries += 1;
                     tokio::time::sleep(self.retry_every).await;
                 }
-                r => return r.map_err(|e| self.plainly(e)),
+                r => return r.map_err(|e| self.plainly(e, within)),
             }
         }
     }
 
-    fn plainly(&self, e: anyhow::Error) -> anyhow::Error {
-        if !e.is::<reqwest::Error>() {
+    fn plainly(&self, e: anyhow::Error, within: Duration) -> anyhow::Error {
+        let Some(failed) = e.downcast_ref::<reqwest::Error>() else {
             return e;
+        };
+        if failed.is_timeout() && !failed.is_connect() {
+            return anyhow!(
+                "{} didn't answer within {}. Try again in a few minutes.",
+                self.provider,
+                spelled(within)
+            );
         }
         anyhow!(
             "Corra can't reach {} right now ({}). Try again in a few minutes.",
@@ -175,6 +204,13 @@ impl Api {
             serde_json::from_str(&text).unwrap_or(Value::String(text))
         };
         Ok(Reply { body, headers })
+    }
+}
+
+pub fn within(rb: reqwest::RequestBuilder, limit: Option<Duration>) -> reqwest::RequestBuilder {
+    match limit {
+        Some(limit) => rb.timeout(limit),
+        None => rb,
     }
 }
 

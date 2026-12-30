@@ -8,8 +8,8 @@ use reqwest::Method;
 use serde_json::{Value, json};
 
 use super::http::{
-    Api, ApiError, api_error, code_of, env_map, every_page, optional_secret, secret, status_of,
-    unless_gone, with_body,
+    Api, ApiError, SLEEPS_WITHIN, api_error, code_of, env_map, every_page, optional_secret, secret,
+    status_of, unless_gone, with_body, within,
 };
 use super::{
     CreateRequest, Credential, Description, Kind, Provider, ProviderStatus, RUNNER_ONCE_SCRIPT,
@@ -80,6 +80,7 @@ impl E2b {
         path: &str,
         query: &[(&str, String)],
         body: Option<Value>,
+        limit: Option<Duration>,
     ) -> Result<super::http::Reply> {
         let api = match &self.api {
             Some(a) => a.clone(),
@@ -89,12 +90,11 @@ impl E2b {
         let key = secret(hub, "e2b.api_key").await?;
         self.http
             .send(hub.provider_http(), |c| {
-                with_body(
-                    c.request(method.clone(), &url)
-                        .header("X-API-Key", &key)
-                        .query(query),
-                    body.as_ref(),
-                )
+                let rb = c
+                    .request(method.clone(), &url)
+                    .header("X-API-Key", &key)
+                    .query(query);
+                within(with_body(rb, body.as_ref()), limit)
             })
             .await
     }
@@ -106,7 +106,7 @@ impl E2b {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value> {
-        Ok(self.send(hub, method, path, &[], body).await?.body)
+        Ok(self.send(hub, method, path, &[], body, None).await?.body)
     }
 
     async fn post_for_longest(
@@ -208,7 +208,7 @@ impl E2b {
                 let mut q = vec![("metadata", metadata), ("limit", "100".into())];
                 q.extend(next.map(|t| ("nextToken", t)));
                 let r = self
-                    .send(hub, Method::GET, "/v2/sandboxes", &q, None)
+                    .send(hub, Method::GET, "/v2/sandboxes", &q, None, None)
                     .await?;
                 let next = r
                     .headers
@@ -453,11 +453,13 @@ impl Provider for E2b {
 
     async fn sleep(&self, hub: &Hub, provider_ref: &str) -> Result<String> {
         match self
-            .call(
+            .send(
                 hub,
                 Method::POST,
                 &format!("/sandboxes/{provider_ref}/pause"),
+                &[],
                 Some(json!({})),
+                Some(SLEEPS_WITHIN),
             )
             .await
         {

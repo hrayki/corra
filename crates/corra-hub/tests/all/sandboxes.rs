@@ -1264,3 +1264,37 @@ async fn a_cloud_create_that_meets_a_gateway_error_is_not_sent_again() {
     assert!(format!("{err:#}").contains("bad gateway"), "{err:#}");
     assert_eq!(lines(&take(&log)), ["POST /v2/sandboxes"]);
 }
+
+#[tokio::test]
+async fn a_cloud_that_never_answers_is_given_up_on_and_sooner_for_a_question_than_a_change() {
+    use corra_hub::providers::http::Api;
+    use tokio::io::AsyncReadExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/machines", listener.local_addr().unwrap());
+    let (heard, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut held = vec![];
+        while let Ok((mut socket, _)) = listener.accept().await {
+            socket.read_u8().await.unwrap();
+            heard.send(()).unwrap();
+            held.push(socket);
+        }
+    });
+    let ask = |method: reqwest::Method| {
+        let url = url.clone();
+        tokio::spawn(async move {
+            let api = Api::new("Cloud", Duration::from_secs(1));
+            let http = reqwest::Client::new();
+            let asked = api.call(&http, |c| c.request(method.clone(), &url));
+            tokio::time::timeout(Duration::from_secs(3600), asked).await
+        })
+    };
+    let (status, create) = (ask(reqwest::Method::GET), ask(reqwest::Method::POST));
+    requests.recv().await.unwrap();
+    requests.recv().await.unwrap();
+    tokio::time::pause();
+    status.await.unwrap().unwrap().unwrap_err();
+    assert!(!create.is_finished());
+    create.await.unwrap().unwrap().unwrap_err();
+}

@@ -5,7 +5,9 @@ use async_trait::async_trait;
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::http::{Api, env_map, every_page, secret, unless_gone, with_body};
+use super::http::{
+    Api, SLEEPS_WITHIN, env_map, every_page, secret, unless_gone, with_body, within,
+};
 use super::{
     CreateRequest, Credential, Description, Kind, Provider, ProviderStatus, RUNNER_ONCE_SCRIPT,
     dns_name, runner_label, with_sandbox_env,
@@ -51,17 +53,28 @@ impl Sprites {
         query: &[(&str, String)],
         body: Option<Value>,
     ) -> Result<Value> {
+        self.call_within(hub, method, path, query, body, None).await
+    }
+
+    async fn call_within(
+        &self,
+        hub: &Hub,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<Value>,
+        limit: Option<Duration>,
+    ) -> Result<Value> {
         let token = secret(hub, "sprites.token").await?;
         let url = format!("{}{path}", self.api);
         self.http
             .call(hub.provider_http(), |c| {
-                with_body(
-                    c.request(method.clone(), &url)
-                        .bearer_auth(&token)
-                        .header("Sprites-Api-Version", VERSION)
-                        .query(query),
-                    body.as_ref(),
-                )
+                let rb = c
+                    .request(method.clone(), &url)
+                    .bearer_auth(&token)
+                    .header("Sprites-Api-Version", VERSION)
+                    .query(query);
+                within(with_body(rb, body.as_ref()), limit)
             })
             .await
     }
@@ -96,9 +109,18 @@ impl Sprites {
         Ok(())
     }
 
-    async fn change_state(&self, hub: &Hub, name: &str, to: &str, done: &[&str]) -> Result<()> {
+    async fn change_state(
+        &self,
+        hub: &Hub,
+        name: &str,
+        to: &str,
+        done: &[&str],
+        limit: Option<Duration>,
+    ) -> Result<()> {
         let path = format!("/v1/sprites/{name}/{to}");
-        let events = self.call(hub, Method::POST, &path, &[], None).await?;
+        let events = self
+            .call_within(hub, Method::POST, &path, &[], None, limit)
+            .await?;
         ended_with(&events, done).map_err(|why| anyhow!("Sprites didn't {to} the sprite: {why}"))
     }
 }
@@ -275,13 +297,19 @@ impl Provider for Sprites {
     }
 
     async fn sleep(&self, hub: &Hub, provider_ref: &str) -> Result<String> {
-        self.change_state(hub, provider_ref, "suspend", &["sprite_stopped"])
-            .await?;
+        self.change_state(
+            hub,
+            provider_ref,
+            "suspend",
+            &["sprite_stopped"],
+            Some(SLEEPS_WITHIN),
+        )
+        .await?;
         Ok(provider_ref.to_string())
     }
 
     async fn wake(&self, hub: &Hub, sleep_ref: &str, req: CreateRequest) -> Result<String> {
-        self.change_state(hub, sleep_ref, "start", &["sprite_resumed", "vm"])
+        self.change_state(hub, sleep_ref, "start", &["sprite_resumed", "vm"], None)
             .await?;
         self.run_service(hub, sleep_ref, &req.env).await?;
         Ok(sleep_ref.to_string())

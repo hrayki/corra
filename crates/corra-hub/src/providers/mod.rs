@@ -1253,7 +1253,7 @@ impl Providers {
             Ok(r) => Ok(r),
             Err(e) => {
                 hub.machine_failed(m.id, start_step(woke), format!("{e:#}"));
-                if !woke {
+                if !woke || !provider.sleep_keeps_machine() {
                     Self::delete_half_made(hub, provider.as_ref(), m).await;
                 }
                 let parked = match sleep_ref.as_deref().filter(|_| woke) {
@@ -1336,6 +1336,9 @@ impl Providers {
     }
 
     async fn delete_half_made(hub: &Hub, provider: &dyn Provider, m: &Machine) {
+        if let Err(e) = Self::refuse_token(hub, m.id).await {
+            tracing::warn!(machine = %m.name, "couldn't take back the token of a failed start: {e:#}");
+        }
         match provider.find(hub, m).await {
             Ok(Some(made)) => provider.destroy_unstarted(hub, &made).await,
             Ok(None) => {}
@@ -1343,6 +1346,16 @@ impl Providers {
                 tracing::warn!(machine = %m.name, "couldn't check whether a failed start left a machine: {e:#}");
             }
         }
+    }
+
+    async fn refuse_token(hub: &Hub, machine: MachineId) -> Result<()> {
+        hub.db()
+            .set_machine_token(machine, &hash_token(&new_token("removed")))
+            .await?;
+        hub.secrets()
+            .delete(&crate::keys::machine_token(machine))
+            .await
+            .map(drop)
     }
 
     async fn clear_cut_short(

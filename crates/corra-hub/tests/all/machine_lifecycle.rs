@@ -6,13 +6,16 @@ use anyhow::Result;
 use async_trait::async_trait;
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{Hub, HubRef, NewProject};
-use corra_hub::providers::{Description, Provider};
+use corra_hub::providers::{CreateRequest, Description, Provider};
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
 use tokio::sync::{Notify, mpsc};
 
+#[derive(Default)]
 struct OrphanFake {
     destroyed: Mutex<Vec<String>>,
+    unreachable: Mutex<bool>,
+    token: Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -33,10 +36,23 @@ impl Provider for OrphanFake {
     fn creates_machines(&self) -> bool {
         true
     }
+    async fn create(&self, _hub: &Hub, req: CreateRequest) -> Result<String> {
+        *self.token.lock().unwrap() = req
+            .env
+            .into_iter()
+            .find_map(|(k, v)| (k == "CORRA_TOKEN").then_some(v));
+        anyhow::bail!("no answer")
+    }
+    async fn wake(&self, hub: &Hub, _sleep_ref: &str, req: CreateRequest) -> Result<String> {
+        self.create(hub, req).await
+    }
     async fn running(&self, _hub: &Hub) -> Result<Vec<String>> {
         Ok(vec!["ref-live".into()])
     }
     async fn find(&self, _hub: &Hub, m: &Machine) -> Result<Option<String>> {
+        if *self.unreachable.lock().unwrap() {
+            anyhow::bail!("no answer");
+        }
         let there = m.name == "cut-short" && self.destroyed.lock().unwrap().is_empty();
         Ok(there.then(|| "ref-live".into()))
     }
@@ -116,9 +132,7 @@ async fn next_prepare(rx: &mut mpsc::UnboundedReceiver<HubMsg>) -> u64 {
 async fn orphans_do_not_destroy_a_live_machine_when_its_ref_cannot_be_read() {
     let dir = tempfile::tempdir().unwrap();
     let hub = test_hub(dir.path()).await;
-    let fake = Arc::new(OrphanFake {
-        destroyed: Mutex::new(vec![]),
-    });
+    let fake = Arc::new(OrphanFake::default());
     hub.providers().add(fake.clone());
     let m = hub
         .db()
@@ -294,9 +308,7 @@ async fn disconnecting_mid_setup_fails_pending_prepare_and_unblocks_lock() {
 }
 
 async fn cut_short(hub: &HubRef) -> (Arc<OrphanFake>, Machine) {
-    let fake = Arc::new(OrphanFake {
-        destroyed: Mutex::new(vec![]),
-    });
+    let fake = Arc::new(OrphanFake::default());
     hub.providers().add(fake.clone());
     let m = hub
         .db()
@@ -354,4 +366,39 @@ async fn a_start_that_fails_deletes_what_it_or_the_start_before_a_restart_made()
         assert!(hub.providers().start_machine(&hub, &m).await.is_err());
         assert_eq!(*fake.destroyed.lock().unwrap(), ["ref-live"]);
     }
+}
+
+#[tokio::test]
+async fn a_machine_made_by_a_start_that_got_no_answer_never_joins_and_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path()).await;
+    let (fake, m) = cut_short(&hub).await;
+    hub.db().set_machine_starting(m.id, now_ms()).await.unwrap();
+    *fake.unreachable.lock().unwrap() = true;
+    assert!(hub.providers().start_machine(&hub, &m).await.is_err());
+    assert!(fake.destroyed.lock().unwrap().is_empty());
+
+    let token = fake.token.lock().unwrap().take().unwrap();
+    assert!(hub.auth_machine_token(&token).await.unwrap().is_none());
+    corra_hub::lifecycle::orphans(&hub).await;
+    assert_eq!(*fake.destroyed.lock().unwrap(), ["ref-live"]);
+}
+
+#[tokio::test]
+async fn a_copy_started_by_a_wake_that_got_no_answer_is_deleted_and_the_machine_stays_asleep() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = test_hub(dir.path()).await;
+    let (fake, m) = cut_short(&hub).await;
+    hub.db()
+        .set_machine_sleep_ref(m.id, Some("snap"))
+        .await
+        .unwrap();
+    hub.db()
+        .move_machine(m.id, MachineStatus::Asleep)
+        .await
+        .unwrap();
+    hub.db().set_machine_starting(m.id, now_ms()).await.unwrap();
+    assert!(hub.providers().start_machine(&hub, &m).await.is_err());
+    assert_eq!(*fake.destroyed.lock().unwrap(), ["ref-live"]);
+    assert_eq!(status(&hub, m.id).await, MachineStatus::Asleep);
 }
