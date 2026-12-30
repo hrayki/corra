@@ -5,7 +5,8 @@ use serde_json::Value;
 
 use crate::agents::Harness;
 use crate::agents::updates::{
-    PART, Places, Release, client, fetch_checked, musl, parse_version, point, prune, try_binary,
+    PART, Places, RUN_WAIT, Release, client, fetch_checked, installed_version, musl, parse_version,
+    point, prune, try_binary,
 };
 
 const IMAGE_CLAUDE: &str = "/usr/local/bin/claude";
@@ -28,7 +29,7 @@ pub(super) async fn install(places: &Places, say: impl FnOnce(String)) -> Result
     let client = client();
     let version = latest(&client, places).await?.version;
     say(format!("Installing Claude Code {version} on this machine."));
-    update(&client, places, &version).await.map(drop)
+    put(&client, places, &version).await.map(drop)
 }
 
 pub(super) async fn latest(client: &reqwest::Client, places: &Places) -> Result<Release> {
@@ -66,6 +67,25 @@ pub(super) async fn update(
     places: &Places,
     version: &str,
 ) -> Result<String> {
+    let _one = INSTALL.lock().await;
+    if let Some(here) = already_here(places, version).await {
+        return Ok(here);
+    }
+    put(client, places, version).await
+}
+
+async fn already_here(places: &Places, version: &str) -> Option<String> {
+    let dest = places.claude_versions().join(version);
+    let current = places.claude_launcher().canonicalize().ok()?;
+    if dest.canonicalize().ok()? != current {
+        return None;
+    }
+    tokio::task::spawn_blocking(move || installed_version(&dest, RUN_WAIT))
+        .await
+        .ok()?
+}
+
+async fn put(client: &reqwest::Client, places: &Places, version: &str) -> Result<String> {
     let platform = platform()?;
     let base = places.claude_releases.trim_end_matches('/');
     let manifest: Value = client

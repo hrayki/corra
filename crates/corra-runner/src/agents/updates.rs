@@ -1467,6 +1467,39 @@ mod tests {
         assert_eq!(leftovers(home.path()), Vec::<PathBuf>::new());
     }
 
+    #[tokio::test]
+    async fn claude_asked_for_twice_at_once_is_downloaded_once_and_both_get_it() {
+        use axum::extract::Request;
+        let home = tempfile::tempdir().unwrap();
+        let files: Files = Default::default();
+        let good = script("2.1.2 (Claude Code)", true);
+        release_claude(&files, "2.1.2", good.clone(), &good);
+        let downloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = downloads.clone();
+        let app = axum::Router::new().fallback(move |req: Request| {
+            let path = req.uri().path().to_string();
+            if path.ends_with("/claude") {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let body = files.lock().unwrap().get(&path).cloned();
+            async move { body.ok_or(axum::http::StatusCode::NOT_FOUND) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let p = places(home.path(), &base, true);
+        let (one, other) = tokio::join!(
+            updated(AgentKind::Claude, &p),
+            updated(AgentKind::Claude, &p)
+        );
+        assert_eq!(
+            (one.unwrap(), other.unwrap()),
+            ("2.1.2".into(), "2.1.2".into())
+        );
+        assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(leftovers(home.path()), Vec::<PathBuf>::new());
+    }
+
     #[test]
     fn old_claude_builds_go_unless_a_process_still_runs_them() {
         let home = tempfile::tempdir().unwrap();
