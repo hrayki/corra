@@ -21,51 +21,59 @@ struct Applied {
     script: Option<String>,
 }
 
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static SCRIPTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+static SKILLS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub async fn prepare(setup: &MachineSetup, hub: HubAuth<'_>, force: bool) -> Result<Value> {
-    let _turn = ONE_AT_A_TIME.lock().await;
     let root = expand(&setup.cwd);
-    tokio::fs::create_dir_all(&root).await?;
     let state_file = crate::paths::setup_state(setup.project);
+    let this_project = crate::git::alone_in(&state_file);
+    let _alone = this_project.lock().await;
+    tokio::fs::create_dir_all(&root).await?;
     let mut applied: Applied = std::fs::read(&state_file)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    let mut log = String::new();
-    let problems = crate::git::ensure_repos_with_proxy(
-        &root,
-        hub.url,
-        hub.git_token,
-        hub.git_proxy,
-        &setup.repos,
-    )
-    .await;
-    for p in &problems {
-        line(&mut log, p);
-    }
     let env = setup_env(setup, &root, &hub);
-    let mut ok = problems.is_empty();
-    let ready = async {
-        repo_tools(setup, &root, &env, &mut log).await?;
-        script(setup, &root, &env, force, &mut applied, &mut log).await
-    }
-    .await;
-    if let Err(e) = ready {
-        ok = false;
-        line(&mut log, &format!("{e:#}"));
-    }
+    let mut log = String::new();
+    let work = async {
+        let problems = crate::git::ensure_repos_with_proxy(
+            &root,
+            hub.url,
+            hub.git_token,
+            hub.git_proxy,
+            &setup.repos,
+        )
+        .await;
+        for p in &problems {
+            line(&mut log, p);
+        }
+        let ready = async {
+            repo_tools(setup, &root, &env, &mut log).await?;
+            script(setup, &root, &env, force, &mut applied, &mut log).await
+        }
+        .await;
+        if let Err(e) = &ready {
+            line(&mut log, &format!("{e:#}"));
+        }
+        problems.is_empty() && ready.is_ok()
+    };
     let mut skills_log = vec![];
-    let skills = crate::skills::apply(
-        setup.skills.as_deref(),
-        &crate::agents::skill_folders(),
-        crate::skills::Hub {
-            url: hub.url,
-            token: hub.token,
-        },
-        &mut skills_log,
-    )
-    .await;
+    let shared = async {
+        let _alone = SKILLS.lock().await;
+        crate::skills::apply(
+            setup.skills.as_deref(),
+            &crate::agents::skill_folders(),
+            crate::skills::Hub {
+                url: hub.url,
+                token: hub.token,
+            },
+            &mut skills_log,
+        )
+        .await
+    };
+    let (mut ok, skills) = tokio::join!(work, shared);
     for l in skills_log {
         line(&mut log, &l);
     }
@@ -187,6 +195,7 @@ async fn script(
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(&file, &setup.script)?;
+    let _alone = SCRIPTS.lock().await;
     let tools = crate::mise::ProjectTools::begin(setup.project)?;
     let ran = run(
         Path::new("bash"),

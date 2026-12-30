@@ -5,12 +5,18 @@ use std::sync::{Arc, LazyLock};
 use anyhow::{Result, bail};
 use corra_proto::reply::{ChangedFile, RepoChanges};
 use corra_proto::{FileChange, RepoCheckpoint, ThreadId};
+use futures_util::StreamExt;
 use tokio::process::Command;
 
 pub type Checkpoints = Vec<(String, String)>;
 pub type Baseline = std::sync::Arc<tokio::sync::Mutex<Checkpoints>>;
 
 const PULL: &str = "corra pull";
+
+pub const STALLED_FOR_A_MINUTE: [&str; 4] =
+    ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"];
+
+const CLONE_BYTES: u64 = 256 << 20;
 
 pub(crate) async fn git(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
     let mut c = Command::new("git");
@@ -556,7 +562,7 @@ async fn sync_existing_repo(
     None
 }
 
-fn being_filled(root: &Path) -> Arc<tokio::sync::Mutex<()>> {
+pub(crate) fn alone_in(root: &Path) -> Arc<tokio::sync::Mutex<()>> {
     static FOLDERS: LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
         LazyLock::new(Default::default);
     let mut folders = FOLDERS.lock().unwrap();
@@ -571,81 +577,106 @@ pub async fn ensure_repos_with_proxy(
     git_proxy: Option<&str>,
     repos: &[corra_proto::Repo],
 ) -> Vec<String> {
-    let filling = being_filled(root);
-    let _alone = filling.lock().await;
-    let mut problems = vec![];
+    let at_once = crate::HOST.jobs(CLONE_BYTES);
+    fill(root, hub, token, git_proxy, repos, at_once).await
+}
+
+async fn fill(
+    root: &Path,
+    hub: &str,
+    token: &str,
+    git_proxy: Option<&str>,
+    repos: &[corra_proto::Repo],
+    at_once: usize,
+) -> Vec<String> {
+    let folder = alone_in(root);
+    let _alone = folder.lock().await;
     let hub = hub.trim_end_matches('/');
     let header = format!("Authorization: Bearer {token}");
-    for r in repos {
-        let Some(gh) = &r.github else { continue };
-        let dir = if r.name == "." {
-            root.to_path_buf()
-        } else {
-            root.join(&r.name)
-        };
-        let url = format!("{hub}/git/{gh}.git");
-        let key = format!("http.{hub}/.extraHeader");
-        if dir.join(".git").exists() {
-            if let Some(problem) = sync_existing_repo(&dir, gh, hub, &url, &key, &header).await {
-                problems.push(problem);
-            }
-            continue;
+    let whole_folder = repos.iter().any(|r| r.name == ".");
+    let filling = repos
+        .iter()
+        .map(|r| ensure_repo(root, hub, &header, git_proxy, r));
+    let at_once = if whole_folder { 1 } else { at_once };
+    let problems = side_by_side(filling, at_once).await;
+    problems.into_iter().flatten().collect()
+}
+
+pub(crate) async fn side_by_side<T>(
+    jobs: impl IntoIterator<Item = impl Future<Output = T>>,
+    at_once: usize,
+) -> Vec<T> {
+    let jobs: Vec<_> = jobs.into_iter().collect();
+    let running = futures_util::stream::iter(jobs).buffered(at_once.max(1));
+    running.collect().await
+}
+
+async fn ensure_repo(
+    root: &Path,
+    hub: &str,
+    header: &str,
+    git_proxy: Option<&str>,
+    r: &corra_proto::Repo,
+) -> Option<String> {
+    let gh = r.github.as_ref()?;
+    let dir = if r.name == "." {
+        root.to_path_buf()
+    } else {
+        root.join(&r.name)
+    };
+    let url = format!("{hub}/git/{gh}.git");
+    let key = format!("http.{hub}/.extraHeader");
+    if dir.join(".git").exists() {
+        return sync_existing_repo(&dir, gh, hub, &url, &key, header).await;
+    }
+    let existed = match std::fs::read_dir(&dir).map(|mut e| e.next().is_none()) {
+        Ok(false) => {
+            return Some(format!(
+                "{} already holds files and isn't a clone of {gh}, so Corra left it alone; move it away to have {gh} cloned there",
+                dir.display()
+            ));
         }
-        let existed = match std::fs::read_dir(&dir).map(|mut e| e.next().is_none()) {
-            Ok(false) => {
-                problems.push(format!(
-                    "{} already holds files and isn't a clone of {gh}, so Corra left it alone; move it away to have {gh} cloned there",
-                    dir.display()
-                ));
-                continue;
-            }
-            Ok(true) => true,
-            Err(_) if dir.symlink_metadata().is_ok() => {
-                problems.push(format!(
-                    "{} isn't a folder, so Corra didn't clone {gh} there",
-                    dir.display()
-                ));
-                continue;
-            }
-            Err(_) => false,
-        };
-        if let Some(parent) = dir.parent() {
-            let _ = tokio::fs::create_dir_all(parent).await;
+        Ok(true) => true,
+        Err(_) if dir.symlink_metadata().is_ok() => {
+            return Some(format!(
+                "{} isn't a folder, so Corra didn't clone {gh} there",
+                dir.display()
+            ));
         }
-        let mut last = String::new();
-        let mut done = false;
-        for attempt in 0..3 {
-            if attempt > 0 {
-                undo_clone(&dir, existed).await;
-                tokio::time::sleep(std::time::Duration::from_secs(2 * attempt)).await;
-            }
-            let mut cmd = Command::new("git");
-            cmd.arg("-c")
-                .arg(format!("{key}={header}"))
-                .arg("clone")
-                .arg("--quiet")
-                .arg(&url)
-                .arg(&dir);
-            apply_git_env(&mut cmd, hub, git_proxy, None);
-            let out = cmd.output().await;
-            match out {
-                Ok(o) if o.status.success() => {
-                    let _ = git(&dir, &["config", &key, &header], &[]).await;
-                    done = true;
-                    break;
-                }
-                Ok(o) => last = String::from_utf8_lossy(&o.stderr).trim().to_string(),
-                Err(e) => {
-                    last = format!("couldn't run git: {e}");
-                    break;
-                }
-            }
+        Err(_) => false,
+    };
+    if let Some(parent) = dir.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    let mut last = String::new();
+    for attempt in 0..3 {
+        if attempt > 0 {
+            undo_clone(&dir, existed).await;
+            tokio::time::sleep(std::time::Duration::from_secs(2 * attempt)).await;
         }
-        if !done {
-            problems.push(format!("couldn't clone {gh}: {last}"));
+        let mut cmd = Command::new("git");
+        cmd.arg("-c")
+            .arg(format!("{key}={header}"))
+            .args(STALLED_FOR_A_MINUTE)
+            .arg("clone")
+            .arg("--quiet")
+            .arg(&url)
+            .arg(&dir)
+            .kill_on_drop(true);
+        apply_git_env(&mut cmd, hub, git_proxy, None);
+        match cmd.output().await {
+            Ok(o) if o.status.success() => {
+                let _ = git(&dir, &["config", &key, header], &[]).await;
+                return None;
+            }
+            Ok(o) => last = String::from_utf8_lossy(&o.stderr).trim().to_string(),
+            Err(e) => {
+                last = format!("couldn't run git: {e}");
+                break;
+            }
         }
     }
-    problems
+    Some(format!("couldn't clone {gh}: {last}"))
 }
 
 async fn undo_clone(dir: &Path, existed: bool) {
@@ -980,6 +1011,26 @@ mod tests {
             ensure_repos_with_proxy(tmp.path(), "http://127.0.0.1:9", "cg", None, &repos).await;
         assert_eq!(std::fs::read_to_string(&mine).unwrap(), "my own notes");
         assert_eq!(problems.len(), 1, "{problems:?}");
+    }
+
+    #[tokio::test]
+    async fn a_projects_repos_are_cloned_side_by_side() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hub = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", hub.local_addr().unwrap());
+        let repos = ["app", "lib"].map(|name| corra_proto::Repo {
+            name: name.into(),
+            github: Some(format!("acme/{name}")),
+        });
+        let root = tmp.path().to_path_buf();
+        let filling = tokio::spawn(async move { fill(&root, &url, "", None, &repos, 2).await });
+        let (one, _) = hub.accept().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), hub.accept())
+            .await
+            .expect("the second clone waited for the first")
+            .unwrap();
+        drop(one);
+        filling.abort();
     }
 
     #[tokio::test]

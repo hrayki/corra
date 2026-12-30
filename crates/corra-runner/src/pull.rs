@@ -204,7 +204,7 @@ impl Pulls {
             .arg(repo)
             .args(["-c", "core.hooksPath=/dev/null"])
             .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
-            .args(["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"])
+            .args(git::STALLED_FOR_A_MINUTE)
             .args(["fetch", "--quiet", "--no-recurse-submodules"])
             .args(["--no-write-fetch-head", "origin"])
             .env("GIT_TERMINAL_PROMPT", "0")

@@ -37,4 +37,7 @@ pub mod zipstream;
 
 mod runner;
 
+pub(crate) static HOST: std::sync::LazyLock<corra_host::Host> =
+    std::sync::LazyLock::new(corra_host::Host::read);
+
 pub use runner::{FIRST_RETRY, Options, run};

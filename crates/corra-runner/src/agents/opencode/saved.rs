@@ -51,7 +51,7 @@ static PARTS: AtomicU64 = AtomicU64::new(0);
 const PROCESS_BYTES: u64 = 160 << 20;
 
 static RUNNING: LazyLock<Semaphore> =
-    LazyLock::new(|| Semaphore::new(corra_host::Host::read().jobs(PROCESS_BYTES)));
+    LazyLock::new(|| Semaphore::new(crate::HOST.jobs(PROCESS_BYTES)));
 
 static FORMS: LazyLock<Mutex<HashMap<(String, &'static str), usize>>> =
     LazyLock::new(Default::default);

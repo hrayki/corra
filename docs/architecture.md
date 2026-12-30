@@ -324,10 +324,10 @@ are when it begins. A session OpenCode doesn't have, or OpenCode not being insta
 export leaves the hub's copy as it was and keeps the machine, and the thread gets a notice the first time it fails.
 Before reopening a session the runner takes the exports from the hub again and imports them into the thread's folder,
 the session first and each subagent after its parent, which adds what the machine's own copy lacks and removes nothing.
-One this machine exported or imported just like that and still has is left out. When a project changes provider or kind, its open threads follow it: the
-hub deletes the old machine once no thread on it is working, waiting for an answer or busy in the background, and each
-one's session files are saved, and their next messages go to the new machine as for any machine that's gone. Until then
-they stay on the old one. What isn't pushed is lost with it, so the project page first asks the old machine, waking it,
+One this machine exported or imported just like that and still has is left out. When a project changes provider or kind,
+its open threads follow it: the hub deletes the old machine once no thread on it is working, waiting for an answer or
+busy in the background, and each one's session files are saved, and their next messages go to the new machine as for any
+machine that's gone. Until then they stay on the old one. What isn't pushed is lost with it, so the project page first asks the old machine, waking it,
 for what would be lost (`UnpushedWork`) and shows it: commits no remote has on any branch, stashes, changed files in
 every worktree of the project's repos, and files in its folder outside a repo. A check that fails counts as not checked,
 never as clean. Only a change made this way takes open threads along: a machine an older hub left behind, having said
@@ -471,8 +471,11 @@ it connects: its repos and the tools their own mise files name always, and the r
 this computer" is on for it.
 
 The runner clones the repos into folders that are missing or empty, and leaves a folder that already holds other files
-as it is, saying so in the log. It trusts each repo's own mise config files by name and installs their tools, then runs
-the script with `bash -e` in the project folder, with the project's env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR`.
+as it is, saying so in the log. It clones several at once, as many as a quarter of the box's memory allows at 256 MiB
+each, up to one per core, and tries a clone that moved nothing for a minute again. It trusts each repo's own mise config
+files by name and installs their tools, then runs the script with `bash -e` in the project folder, with the project's
+env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR`. The shared skills install meanwhile. Two projects can be set up at
+once, but their scripts run one after the other, since both may use the machine's package manager.
 The script runs again when it changes, on **Run again**, and at the next setup after it failed, so it has to be safe to
 run twice. In the script, `MISE_GLOBAL_CONFIG_FILE` names a new file in `~/.corra/setup/<project id>/`, so what it
 installs with `mise use -g` or sets with `mise set -g` lands there and never in the user's own mise config. When the

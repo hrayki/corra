@@ -141,3 +141,55 @@ async fn a_projects_tools_stay_in_corras_folder_and_reach_only_its_own_sessions(
     assert!(session_env(Some(project)).is_empty());
     assert_eq!(std::fs::read_to_string(&own).unwrap(), "mine\n");
 }
+
+#[tokio::test]
+async fn a_long_setup_script_holds_up_another_projects_script_but_not_its_setup() {
+    let mut env = EnvGuard::lock().await;
+    let home = tempfile::tempdir().unwrap();
+    env.set("HOME", home.path());
+    let at = |name: &str| home.path().join(name);
+    for pipe in ["began", "go"] {
+        let path = std::ffi::CString::new(at(pipe).to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
+    let setup = |name: &str, script: String| MachineSetup {
+        name: name.into(),
+        cwd: format!("~/projects/{name}"),
+        ..app(new_id(), &script)
+    };
+    let (began, go, order) = (at("began"), at("go"), at("order"));
+    let long = setup(
+        "long",
+        format!("echo > {began:?}\nread _ < {go:?}\necho long >> {order:?}\n"),
+    );
+    let long = tokio::spawn(async move { prepare(&long, hub(), false).await });
+    tokio::fs::read(&began).await.unwrap();
+
+    let plain = setup("plain", String::new());
+    let plain = prepare(&plain, hub(), false);
+    let plain = tokio::time::timeout(std::time::Duration::from_secs(5), plain).await;
+    assert_eq!(plain.expect("it waited").unwrap()["ok"], true);
+
+    let short = setup("short", format!("echo short >> {order:?}\n"));
+    let short = tokio::spawn(async move { prepare(&short, hub(), false).await });
+    let tools = corra_runner::paths::project_tools(new_id());
+    let setups = tools.ancestors().nth(2).unwrap();
+    let written = || {
+        let setups = std::fs::read_dir(setups).unwrap();
+        setups
+            .filter(|s| s.as_ref().unwrap().path().join("setup.sh").exists())
+            .count()
+    };
+    while written() < 2 {
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..50 {
+        let ran = tokio::process::Command::new("true").status().await;
+        assert!(ran.unwrap().success());
+    }
+    assert!(!order.exists(), "two setup scripts ran at once");
+    tokio::fs::write(&go, "\n").await.unwrap();
+    assert_eq!(long.await.unwrap().unwrap()["ok"], true);
+    assert_eq!(short.await.unwrap().unwrap()["ok"], true);
+    assert_eq!(std::fs::read_to_string(&order).unwrap(), "long\nshort\n");
+}
