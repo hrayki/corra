@@ -521,3 +521,28 @@ test('leaving a thread before dictation has loaded never opens the microphone', 
     await context.close()
   }
 })
+
+test('pictures picked together are saved with the draft once, not again for each', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.addInitScript(() => {
+      const put = IDBObjectStore.prototype.put
+      window.pictureSaves = []
+      IDBObjectStore.prototype.put = function (value, key) {
+        if (this.name === 'pictures') window.pictureSaves.push(value.length)
+        return put.call(this, value, key)
+      }
+    })
+    await page.goto(`${base}tests/composer/index.html`)
+    const names = ['one', 'two', 'three', 'four']
+    await page
+      .getByLabel('Attach files')
+      .setInputFiles(names.map((n) => ({ name: `${n}.png`, mimeType: 'image/png', buffer: Buffer.from(n) })))
+    await page.getByRole('button', { name: 'Remove four.png' }).waitFor()
+    await page.waitForFunction(() => window.pictureSaves.at(-1) === 4)
+    assert.deepEqual(await page.evaluate(() => window.pictureSaves), [4])
+  } finally {
+    await context.close()
+  }
+})

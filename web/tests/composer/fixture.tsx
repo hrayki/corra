@@ -40,6 +40,7 @@ const draftImages = async (key: string) => (await loadDraftImages(key)).length
 declare global {
   interface Window {
     draftsSaved: typeof draftsSaved
+    pictureSaves: number[]
     draftImages: typeof draftImages
   }
 }

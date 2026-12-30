@@ -224,10 +224,11 @@ export function useInput(key?: () => string) {
     if (key) holdFiles(key(), d())
   }
   const setError = (e: string) => d().error[1](e)
-  const addFile = (f: File) => {
-    const image = picked(f)
-    if (image) setImages((xs) => [...xs, image])
-    else setFiles((xs) => [...xs, f])
+  const addFiles = (added: File[]) => {
+    const pictures = added.flatMap((f) => picked(f) ?? [])
+    const others = added.filter((f) => !imageType(f))
+    if (pictures.length) setImages((xs) => [...xs, ...pictures])
+    if (others.length) setFiles((xs) => [...xs, ...others])
   }
   const dropImage = (at: number) => {
     const gone = images()[at]
@@ -238,13 +239,10 @@ export function useInput(key?: () => string) {
     setImages((xs) => xs.filter((_, j) => j !== at))
   }
   const onPaste = (e: ClipboardEvent) => {
-    for (const item of e.clipboardData?.items ?? []) {
-      if (item.kind !== 'file') continue
-      const f = item.getAsFile()
-      if (!f) continue
-      e.preventDefault()
-      addFile(f)
-    }
+    const pasted = [...(e.clipboardData?.items ?? [])].flatMap((item) => (item.kind === 'file' ? (item.getAsFile() ?? []) : []))
+    if (!pasted.length) return
+    e.preventDefault()
+    addFiles(pasted)
   }
   const setDictated = (on: boolean) => d().dictated[1](on)
   const page = (at?: number): Page => {
@@ -291,7 +289,7 @@ export function useInput(key?: () => string) {
     freeze,
     hasContent,
     clear,
-    addFile,
+    addFiles,
     opened,
     error,
     setError,
@@ -388,7 +386,7 @@ export function InputBox(props: {
     narrows.observe(box)
     takesFiles(
       () => box.closest('main') ?? box,
-      (files) => files.forEach(props.input.addFile),
+      (files) => props.input.addFiles(files),
     )
     onCleanup(() => narrows.disconnect())
   })
@@ -628,7 +626,7 @@ export function InputBox(props: {
                     class="sr-only"
                     aria-label="Attach files"
                     onChange={(e) => {
-                      for (const f of e.currentTarget.files ?? []) props.input.addFile(f)
+                      props.input.addFiles([...(e.currentTarget.files ?? [])])
                       e.currentTarget.value = ''
                     }}
                   />
