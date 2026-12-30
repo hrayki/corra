@@ -323,3 +323,45 @@ async fn a_ref_name_that_reads_like_two_refs_is_refused_without_asking() {
     assert_eq!(rig.pushed(), 0);
     assert!(rig.open(&[t]).await.is_none());
 }
+
+#[tokio::test]
+async fn a_clone_goes_on_for_as_long_as_it_moves_and_ends_once_it_stops() {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+
+    let r = rig().await;
+    r.thread(NewProject::default()).await;
+    let (sends, pack) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+    let pack = Arc::new(Mutex::new(Some(pack)));
+    let github = serve(Router::new().route(
+        "/o/r.git/git-upload-pack",
+        post(move || {
+            let pack = pack.lock().unwrap().take().unwrap();
+            let bytes = futures_util::stream::unfold(pack, |mut pack| async move {
+                Some((pack.recv().await?, pack))
+            });
+            async { axum::body::Body::from_stream(bytes) }
+        }),
+    ))
+    .await;
+    *r.hub.github_auth.web.lock().unwrap() = github;
+    let later = async |secs: u64| {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(secs)).await;
+        tokio::time::resume();
+    };
+    let clone = reqwest::Client::new()
+        .post(format!("{}/git/o/r.git/git-upload-pack", r.url))
+        .bearer_auth(&r.token)
+        .send()
+        .await
+        .unwrap();
+    let mut bytes = clone.bytes_stream();
+    for _ in 0..8 {
+        sends.send(Ok(Bytes::from_static(b"pack"))).unwrap();
+        assert_eq!(bytes.next().await.unwrap().unwrap(), "pack");
+        later(100).await;
+    }
+    later(121).await;
+    assert!(bytes.next().await.unwrap().is_err());
+}

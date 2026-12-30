@@ -140,6 +140,7 @@ pub struct Hub {
     providers: Providers,
     secrets: crate::secrets::Secrets,
     http: reqwest::Client,
+    git_http: reqwest::Client,
     provider_http: reqwest::Client,
     live_status: Mutex<HashMap<ThreadId, serde_json::Map<String, Value>>>,
     status_paces: Mutex<HashMap<ThreadId, StatusPace>>,
@@ -344,6 +345,10 @@ impl Hub {
                 .timeout(Duration::from_secs(600))
                 .build()
                 .expect("http client"),
+            git_http: reqwest::Client::builder()
+                .connect_timeout(crate::providers::http::CONNECTS_WITHIN)
+                .build()
+                .expect("git http client"),
             provider_http: reqwest::Client::builder()
                 .connect_timeout(crate::providers::http::CONNECTS_WITHIN)
                 .timeout(Duration::from_secs(600))
@@ -632,6 +637,10 @@ impl Hub {
 
     pub fn secrets(&self) -> &crate::secrets::Secrets {
         &self.secrets
+    }
+
+    pub(crate) fn git_http(&self) -> &reqwest::Client {
+        &self.git_http
     }
 
     pub fn http(&self) -> &reqwest::Client {

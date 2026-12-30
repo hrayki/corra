@@ -1,17 +1,18 @@
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use axum::body::Body;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt};
 use rusqlite::OptionalExtension;
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
 use crate::auth::AppState;
+use crate::providers::http::spelled;
 
 const PUSH_GRANT_MS: i64 = 3_600_000;
 
@@ -368,7 +369,7 @@ async fn handle(
             crate::github_auth::web(&s.hub),
             query.map(|q| format!("?{q}")).unwrap_or_default()
         );
-        let client = &s.hub.http();
+        let client = s.hub.git_http();
         let build = |token: &str| {
             let mut req = client
                 .request(method.clone(), &url)
@@ -380,19 +381,20 @@ async fn handle(
             }
             req.header("user-agent", "git/2 corra")
         };
+        let moving = Moving::default();
         let resp = if method == Method::GET {
-            let first = build(&gh).send().await?;
+            let first = moving.answer(build(&gh)).await?;
             if first.status() == reqwest::StatusCode::UNAUTHORIZED
                 && let Ok(fresh) = crate::github_auth::token_after_rejected(&s.hub, &gh).await
             {
-                build(&fresh).send().await?
+                moving.answer(build(&fresh)).await?
             } else {
                 first
             }
         } else {
-            build(&gh)
-                .body(reqwest::Body::wrap_stream(body.into_data_stream()))
-                .send()
+            let sent = moving.counts(body.into_data_stream());
+            moving
+                .answer(build(&gh).body(reqwest::Body::wrap_stream(sent)))
                 .await?
         };
         let status = StatusCode::from_u16(resp.status().as_u16())?;
@@ -402,7 +404,7 @@ async fn handle(
                 out = out.header(h, v.as_bytes());
             }
         }
-        return Ok(out.body(Body::from_stream(resp.bytes_stream()))?);
+        return Ok(out.body(until_it_stops(resp))?);
     };
 
     let url = format!(
@@ -411,13 +413,15 @@ async fn handle(
         query.map(|q| format!("?{q}")).unwrap_or_default()
     );
     let gh = crate::github_auth::token(&s.hub).await.unwrap_or(gh);
-    let client = &s.hub.http();
+    let client = s.hub.git_http();
+    let moving = Moving::default();
     let file = tokio::fs::File::from_std(push.file);
+    let sent = moving.counts(ReaderStream::with_capacity(file, READ_BYTES));
     let mut req = client
         .request(method, &url)
         .basic_auth("x-access-token", Some(gh))
         .header("content-length", push.len)
-        .body(reqwest::Body::wrap_stream(ReaderStream::new(file)));
+        .body(reqwest::Body::wrap_stream(sent));
     for h in ["content-type", "accept", "git-protocol"] {
         if let Some(v) = headers.get(h) {
             req = req.header(h, v.clone());
@@ -429,7 +433,7 @@ async fn handle(
     {
         return Ok(over(&full));
     }
-    let resp = req.send().await?;
+    let resp = moving.answer(req).await?;
     let status = StatusCode::from_u16(resp.status().as_u16())?;
     let mut out = Response::builder().status(status);
     for h in ["content-type", "cache-control", "expires", "pragma"] {
@@ -437,7 +441,7 @@ async fn handle(
             out = out.header(h, v.as_bytes());
         }
     }
-    Ok(out.body(Body::from_stream(resp.bytes_stream()))?)
+    Ok(out.body(until_it_stops(resp))?)
 }
 
 fn has_repo(p: &corra_proto::Project, full: &str) -> bool {
@@ -480,6 +484,44 @@ async fn push_answered(
 const MAX_PUSH_BYTES: usize = 256 << 20;
 const MAX_ASKED_BYTES: usize = 16 << 20;
 const LENT_UPLOAD: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+const READ_BYTES: usize = 64 << 10;
+const STILL_FOR: std::time::Duration = std::time::Duration::from_secs(120);
+
+#[derive(Clone, Default)]
+struct Moving(std::sync::Arc<tokio::sync::Notify>);
+
+impl Moving {
+    fn counts<S: Stream>(&self, bytes: S) -> impl Stream<Item = S::Item> + use<S> {
+        let moved = self.0.clone();
+        bytes.inspect(move |_| moved.notify_one())
+    }
+
+    async fn answer(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        let still = async {
+            while tokio::time::timeout(STILL_FOR, self.0.notified())
+                .await
+                .is_ok()
+            {}
+        };
+        tokio::select! {
+            answer = request.send() => Ok(answer?),
+            () = still => bail!("GitHub didn't answer for {}", spelled(STILL_FOR)),
+        }
+    }
+}
+
+fn until_it_stops(answer: reqwest::Response) -> Body {
+    let bytes = futures_util::stream::unfold(answer.bytes_stream(), |mut bytes| async move {
+        let next = tokio::time::timeout(STILL_FOR, bytes.next()).await;
+        let next = match next {
+            Ok(next) => next?.map_err(std::io::Error::other),
+            Err(_) => Err(std::io::Error::other("GitHub stopped sending")),
+        };
+        Some((next, bytes))
+    });
+    Body::from_stream(bytes)
+}
 
 fn over(full: &str) -> Response {
     denied(&format!("this thread's access to {full} has ended"))
