@@ -190,7 +190,9 @@ def wake_spawn():
     item("thread-1","turn-wake","completed",msg_item("msg-w","woke up"))
     ended("thread-1","turn-wake")
 log({"argv": sys.argv[1:]})
-state = {"awaiting": None, "n": 0, "active": None}
+state = {"awaiting": None, "n": 0, "active": None, "began": False, "limits": None}
+def limits():
+    return {"ordinaryUsageAllowed":True,"rateLimits":snapshot(),"rateLimitsByLimitId":{"codex":snapshot()},"rateLimitResetCredits":None,"accountId":"acct-1","rateLimitUpsell":None}
 for line in sys.stdin:
     line = line.strip()
     if not line: continue
@@ -218,6 +220,9 @@ for line in sys.stdin:
     m = msg["method"]; mid = msg.get("id"); p = msg.get("params") or {}
     def result(r, mid=mid):
         send({"jsonrpc":"2.0","id":mid,"result":r})
+    if m == "turn/start" and not state["began"]:
+        state["began"] = True
+        if state["limits"]: result(limits(), state["limits"])
     def error(code, message, mid=mid):
         send({"jsonrpc":"2.0","id":mid,"error":{"code":code,"message":message}})
     if m == "initialize":
@@ -239,7 +244,8 @@ for line in sys.stdin:
     elif m == "model/list":
         result({"data":[{"id":"gpt-test","model":"gpt-test","upgrade":None,"upgradeInfo":None,"availabilityNux":None,"displayName":"GPT Test","description":"Test model","modelSpecialty":None,"hidden":False,"supportedReasoningEfforts":[{"reasoningEffort":"low","description":"Fast"},{"reasoningEffort":"high","description":"Deep"}],"defaultReasoningEffort":"low","inputModalities":["text"],"supportsPersonality":False,"multiAgentVersion":None,"additionalSpeedTiers":[],"serviceTiers":[],"defaultServiceTier":None,"availableAccessPrograms":None,"isDefault":True}],"nextCursor":None})
     elif m == "account/rateLimits/read":
-        result({"ordinaryUsageAllowed":True,"rateLimits":snapshot(),"rateLimitsByLimitId":{"codex":snapshot()},"rateLimitResetCredits":None,"accountId":"acct-1","rateLimitUpsell":None})
+        if state["began"]: result(limits())
+        else: state["limits"] = mid
     elif m == "turn/start" and scenario == "numbered":
         state["n"] += 1
         turn = "turn-%d" % state["n"]

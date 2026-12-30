@@ -453,10 +453,10 @@ async fn an_agent_offering_quota_reports_its_limits_and_a_quota_error_names_the_
     let new = oc.next().await;
     oc.answer(&new, opencode_session()).await;
     let asked = oc.expect("quota/status").await;
+    let p = oc.expect("session/prompt").await;
     oc.answer(&asked, json!({ "pools": [{ "poolId": "go", "label": "Go", "meters": [
         { "meterId": "rolling", "label": "5-hour", "usedPercent": 30, "resetsAt": "2026-12-11T18:00:00Z" } ] }] }))
         .await;
-    let p = oc.expect("session/prompt").await;
     oc.send(json!({ "jsonrpc": "2.0", "method": "quota/status_update", "params": { "pools": [{ "poolId": "go", "label": "Go", "state": "exhausted", "meters": [
         { "meterId": "rolling", "label": "5-hour", "usedPercent": 100, "resetsAt": "2026-12-11T18:00:00Z", "status": "exceeded" } ] }] } }))
         .await;

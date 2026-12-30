@@ -10,13 +10,12 @@ pub(super) fn offered(init: &Value) -> bool {
     init["agentCapabilities"]["quota"].is_object()
 }
 
-pub(super) async fn ask(ctx: &SessionCtx, acp: &mut Acp, st: &State) {
+pub(super) async fn ask(acp: &mut Acp, st: &mut State) {
     if !st.quota {
         return;
     }
-    match acp.call("quota/status", serde_json::json!({})).await {
-        Ok(Ok(snapshot)) => show(ctx, st, &snapshot),
-        Ok(Err((_, m))) => tracing::debug!("{} gave no quota: {m}", acp.program),
+    match acp.request("quota/status", serde_json::json!({})).await {
+        Ok(id) => st.quota_asked = Some(id),
         Err(e) => tracing::debug!("asking {} for its quota failed: {e:#}", acp.program),
     }
 }

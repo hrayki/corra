@@ -659,6 +659,7 @@ struct State {
     turn_usage: Option<Usage>,
     session_cost: Option<f64>,
     quota: bool,
+    quota_asked: Option<u64>,
     limit_resets: Option<i64>,
     agent: &'static dyn AcpAgent,
     harness: HarnessInfo,
@@ -722,6 +723,7 @@ impl State {
             turn_usage: None,
             session_cost: None,
             quota: false,
+            quota_asked: None,
             limit_resets: None,
             agent,
             harness: HarnessInfo::of(agent.kind()),
@@ -851,7 +853,7 @@ async fn talk(
     if let Err(e) = apply_settings(ctx, acp, &mut st, ctx.spec.settings.clone(), true).await {
         return start_failed(ctx, acp, &mut st, e).await;
     }
-    quota::ask(ctx, acp, &st).await;
+    quota::ask(acp, &mut st).await;
     announce(ctx, &st);
     if let Some((turn, input)) = st.reserved.take() {
         start_turn(ctx, &mut st, turn, input);
@@ -1228,6 +1230,9 @@ async fn on_message(
             if let Some(pos) = st.prompts.iter().position(|p| *p == id) {
                 st.prompts.remove(pos);
                 on_prompt_reply(ctx, acp, bin, servers, st, id, &msg).await?;
+            } else if st.quota_asked == Some(id) {
+                st.quota_asked = None;
+                quota::show(ctx, st, &msg["result"]);
             } else if let Some(what) = st.pending.remove(&id) {
                 on_option_reply(ctx, st, &what, &msg);
             } else if let Some(steer) = st.injected.answered(id) {

@@ -26,6 +26,7 @@ enum RpcKind {
     Steer { msg: Msg, stopped: bool },
     Interrupt { thread: String, turn: String },
     Compact,
+    Limits,
 }
 
 #[derive(Clone)]
@@ -307,7 +308,8 @@ async fn start(
             st.model = super::listed::default_model(&models);
         }
     }
-    read_limits(ctx, rpc, st).await?;
+    let limits = rpc.request("account/rateLimits/read", json!({})).await?;
+    driver.pending.insert(limits, RpcKind::Limits);
     driver.kept = ctx.spec.resume_session.is_some() || ctx.spec.fork_of.is_some();
     driver.instructions = driver.kept.then_some(instructions);
     announce(ctx, st, driver);
@@ -1089,6 +1091,7 @@ async fn on_reply(
                     ctx.out.user_message(turn, &msg.id, msg.input);
                 }
             }
+            RpcKind::Limits => show_limits(ctx, st, &msg["result"], true),
             RpcKind::Interrupt { .. } | RpcKind::Compact => {}
         }
         return Ok(());
@@ -1121,6 +1124,7 @@ async fn on_reply(
                 );
             }
         }
+        RpcKind::Limits => tracing::debug!("codex gave no limits: {text}"),
         RpcKind::TurnStart | RpcKind::Compact => {
             st.compacting = false;
             st.failed = Some(text);
