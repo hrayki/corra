@@ -169,6 +169,19 @@ impl Transfers {
         }
     }
 
+    pub fn most(&self) -> usize {
+        self.inner.gate.lock().unwrap().limit.most()
+    }
+
+    pub async fn run<F, Fut, T, E>(&self, priority: Priority, load: Load, job: F) -> Result<T, E>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Tried<T, E>>,
+    {
+        let slot = self.slot(priority, load).await;
+        attempt(self.clone(), slot, job).await
+    }
+
     pub fn flow<R, S, F, Fut, T, E>(
         &self,
         rank: R,

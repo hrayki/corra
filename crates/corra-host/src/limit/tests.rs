@@ -60,7 +60,7 @@ fn simulate(
     link: &Link,
     mut limit: Limit,
     jobs: usize,
-    size: u64,
+    size: impl Fn(usize) -> u64,
     strained: impl Fn(usize) -> bool,
 ) -> Run {
     let mut run = Run::default();
@@ -70,7 +70,8 @@ fn simulate(
     let (mut now, mut pipe_free) = (0.0_f64, 0.0_f64);
     let (mut left, mut in_flight, mut held) = (jobs, 0usize, 0u64);
     while left > 0 || in_flight > 0 {
-        while left > 0 && limit.admits(in_flight, held, limit.charge(size)) {
+        while left > 0 && limit.admits(in_flight, held, limit.charge(size(began.len()))) {
+            let size = size(began.len());
             left -= 1;
             in_flight += 1;
             held += limit.charge(size);
@@ -132,8 +133,8 @@ fn calm(_: usize) -> bool {
 #[test]
 fn it_climbs_to_fill_a_fast_link_far_past_four_at_once() {
     let link = Link::new(200, 200.0);
-    let run = simulate(&link, Limit::new(256, 32 * MIB), 20_000, UNIT, calm);
-    let four = simulate(&link, Limit::new(4, 32 * MIB), 20_000, UNIT, calm);
+    let run = simulate(&link, Limit::new(256, 32 * MIB), 20_000, |_| UNIT, calm);
+    let four = simulate(&link, Limit::new(4, 32 * MIB), 20_000, |_| UNIT, calm);
     assert!(run.settled() >= 128, "settled on {}", run.settled());
     assert!(
         run.mb_per_sec() > 20.0 * four.mb_per_sec(),
@@ -146,7 +147,7 @@ fn it_climbs_to_fill_a_fast_link_far_past_four_at_once() {
 #[test]
 fn it_settles_on_a_slow_link_without_queueing_behind_itself() {
     let link = Link::new(50, 1.0);
-    let run = simulate(&link, Limit::new(256, 32 * MIB), 1_000, UNIT, calm);
+    let run = simulate(&link, Limit::new(256, 32 * MIB), 1_000, |_| UNIT, calm);
     let alone = 0.05 + UNIT as f64 / 1e6;
     assert!(run.settled() <= 4, "settled on {}", run.settled());
     assert!(run.mb_per_sec() > 0.8, "{:.2} MB/s", run.mb_per_sec());
@@ -162,7 +163,7 @@ fn it_backs_off_when_the_bucket_starts_throttling() {
     let mut link = Link::new(100, 500.0);
     link.throttles_above = 16;
     link.throttles_after = 5_000;
-    let run = simulate(&link, Limit::new(256, 32 * MIB), 30_000, UNIT, calm);
+    let run = simulate(&link, Limit::new(256, 32 * MIB), 30_000, |_| UNIT, calm);
     assert!(
         run.allowed[4_000] >= 64,
         "only {} before",
@@ -180,18 +181,57 @@ fn it_backs_off_when_the_bucket_starts_throttling() {
 #[test]
 fn it_backs_off_when_the_host_struggles() {
     let link = Link::new(200, 200.0);
-    let run = simulate(&link, Limit::new(256, 32 * MIB), 20_000, UNIT, |n| n > 8);
+    let run = simulate(
+        &link,
+        Limit::new(256, 32 * MIB),
+        20_000,
+        |_| UNIT,
+        |n| n > 8,
+    );
     assert!(run.settled() <= 12, "settled on {}", run.settled());
 }
 
 #[test]
 fn it_keeps_what_is_in_flight_within_the_memory_budget() {
     let link = Link::new(200, 200.0);
-    let run = simulate(&link, Limit::new(256, 16 * MIB), 500, 4 * MIB, calm);
+    let run = simulate(&link, Limit::new(256, 16 * MIB), 500, |_| 4 * MIB, calm);
     assert!(
         run.peak_held <= 16 * MIB,
         "held {} MiB",
         run.peak_held / MIB
     );
     assert_eq!(run.moved, 500 * 4 * MIB);
+}
+
+fn shuffled(i: usize, seed: u64) -> u64 {
+    let mut z = (i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ seed.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+#[test]
+fn small_transfers_among_large_ones_dont_hold_it_back() {
+    let link = Link::new(150, 100.0);
+    let slowest = (0..40)
+        .map(|seed| {
+            let half = |i| {
+                if shuffled(i, seed).is_multiple_of(2) {
+                    20 << 10
+                } else {
+                    MIB
+                }
+            };
+            simulate(&link, Limit::new(256, 512 * MIB), 1_000, half, calm).secs
+        })
+        .fold(0.0, f64::max);
+    assert!(slowest < 10.0, "{slowest:.1} s at worst");
+}
+
+#[test]
+fn it_climbs_for_requests_that_carry_nothing() {
+    let link = Link::new(100, 100.0);
+    let run = simulate(&link, Limit::new(256, 32 * MIB), 960, |_| 0, calm);
+    assert!(run.secs < 4.0, "{:.1} s", run.secs);
 }

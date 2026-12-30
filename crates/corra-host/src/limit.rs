@@ -6,6 +6,7 @@ const TOLERANCE: f64 = 1.5;
 const MIN_WINDOW: usize = 4;
 const RISE: f64 = 1.02;
 const PROBE_AFTER: usize = 8;
+const SIZES: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -22,12 +23,18 @@ pub struct Sample {
     pub outcome: Outcome,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    done: usize,
+    units: f64,
+    cost: f64,
+}
+
 #[derive(Default)]
 struct Window {
     began: Duration,
     done: usize,
-    bytes: u64,
-    cost: f64,
+    sizes: [Tally; SIZES],
     peak: usize,
 }
 
@@ -35,16 +42,15 @@ pub struct Limit {
     most: usize,
     budget: u64,
     limit: f64,
-    best: Option<f64>,
+    best: [Option<f64>; SIZES],
     window: Window,
     last_rate: Option<f64>,
     flat: usize,
     cut_at: Option<Duration>,
 }
 
-fn cost(s: &Sample) -> f64 {
-    let units = s.bytes.max(UNIT) as f64 / UNIT as f64;
-    s.ended.saturating_sub(s.began).as_secs_f64() / units
+fn size_of(bytes: u64) -> usize {
+    (bytes.div_ceil(UNIT).max(1).ilog2() as usize).min(SIZES - 1)
 }
 
 impl Limit {
@@ -53,12 +59,16 @@ impl Limit {
             most: most.max(1),
             budget,
             limit: FLOOR.min(most.max(1) as f64),
-            best: None,
+            best: [None; SIZES],
             window: Window::default(),
             last_rate: None,
             flat: 0,
             cut_at: None,
         }
+    }
+
+    pub fn most(&self) -> usize {
+        self.most
     }
 
     pub fn allowed(&self) -> usize {
@@ -92,10 +102,13 @@ impl Limit {
         if strained && fresh {
             return self.cut(s.ended, 0.75);
         }
+        let units = s.bytes.max(UNIT) as f64 / UNIT as f64;
         let w = &mut self.window;
         w.done += 1;
-        w.bytes += s.bytes;
-        w.cost += cost(&s);
+        let tally = &mut w.sizes[size_of(s.bytes)];
+        tally.done += 1;
+        tally.units += units;
+        tally.cost += s.ended.saturating_sub(s.began).as_secs_f64() / units;
         if w.done >= self.allowed().max(MIN_WINDOW) {
             self.judge(s.ended);
         }
@@ -119,20 +132,29 @@ impl Limit {
                 ..Window::default()
             },
         );
-        let latency = w.cost / w.done as f64;
-        let best = match self.best {
-            Some(b) if !self.at_floor() => b.min(latency),
-            _ => latency,
-        };
-        self.best = Some(best);
-        let gradient = (TOLERANCE * best / latency).min(1.0);
+        let at_floor = self.at_floor();
+        let (mut slowness, mut work) = (0.0, 0.0);
+        for (tally, best) in w.sizes.iter().zip(&mut self.best) {
+            if tally.done == 0 {
+                continue;
+            }
+            let latency = tally.cost / tally.done as f64;
+            let quickest = match *best {
+                Some(b) if !at_floor => b.min(latency),
+                _ => latency,
+            };
+            *best = Some(quickest);
+            slowness += tally.done as f64 * latency / quickest.max(f64::MIN_POSITIVE);
+            work += tally.units * quickest;
+        }
+        let gradient = (TOLERANCE * w.done as f64 / slowness).min(1.0);
         if gradient < 1.0 {
             self.limit = (self.limit * gradient.max(0.5)).max(FLOOR);
             self.cut_at = Some(now);
             self.last_rate = None;
             return;
         }
-        let rate = w.bytes as f64 / now.saturating_sub(w.began).as_secs_f64().max(1e-6);
+        let rate = work / now.saturating_sub(w.began).as_secs_f64().max(1e-6);
         let binding = w.peak >= self.allowed();
         let rose = self.last_rate.is_none_or(|r| rate > r * RISE);
         if binding && (rose || self.flat >= PROBE_AFTER) {
