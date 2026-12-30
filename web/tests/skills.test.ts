@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { editText, encodeBytes, groupSkills, textFile, viewFile, type PickedFile } from '../src/lib/skills.ts'
+import { editText, encodeBytes, groupSkills, readSkills, textFile, viewFile, type PickedFile } from '../src/lib/skills.ts'
 
 const file = (path: string, text: string): PickedFile => ({ path, bytes: new TextEncoder().encode(text) })
 const decoded = (data: string) => new TextDecoder().decode(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)))
@@ -44,4 +44,14 @@ test('skill files tell text from binary and turn edited text back into bytes', (
   const edited = editText(text, 'Changed.')
   assert.equal(edited.text, 'Changed.')
   assert.equal(decoded(edited.data), 'Changed.')
+})
+
+test('what a skill never takes is not read, however much of it is in the folder', async () => {
+  const picked = (path: string, text: string) => Object.assign(new File([text], path.split('/').at(-1)!), { webkitRelativePath: path })
+  const junk = Object.assign(picked('ui/node_modules/x/index.js', 'junk'), { arrayBuffer: () => Promise.reject(new Error('read')) })
+  const [skill] = await readSkills([picked('ui/SKILL.md', 'Look at it.'), junk])
+  assert.deepEqual(
+    skill!.files.map((f) => f.path),
+    ['SKILL.md'],
+  )
 })

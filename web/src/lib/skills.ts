@@ -102,12 +102,18 @@ function frontmatterName(skill: Uint8Array): string | undefined {
   return head ? /^name:\s*["']?([^"'\r\n]+?)["']?\s*$/m.exec(head)?.[1]?.trim() : undefined
 }
 
+const taken = (path: string) =>
+  path
+    .split('/')
+    .filter(Boolean)
+    .every((p) => !p.startsWith('.') && !SKIPPED.has(p))
+
 export function groupSkills(picked: PickedFile[]): SkillUpload[] {
   const byName = new Map<string, PickedFile[]>()
   const loose: PickedFile[] = []
   for (const f of picked) {
     const parts = f.path.split('/').filter(Boolean)
-    if (parts.some((p) => p.startsWith('.') || SKIPPED.has(p))) continue
+    if (!taken(f.path)) continue
     if (parts.length < 2) {
       loose.push({ path: parts.join('/'), bytes: f.bytes })
       continue
@@ -150,8 +156,9 @@ function splitFolder(files: PickedFile[]): (readonly [string, PickedFile[]])[] {
 }
 
 export async function readSkills(files: File[]): Promise<SkillUpload[]> {
+  const pathOf = (f: File) => f.webkitRelativePath || f.name
   const picked = await Promise.all(
-    files.map(async (f) => ({ path: f.webkitRelativePath || f.name, bytes: new Uint8Array(await f.arrayBuffer()) })),
+    files.filter((f) => taken(pathOf(f))).map(async (f) => ({ path: pathOf(f), bytes: new Uint8Array(await f.arrayBuffer()) })),
   )
   return groupSkills(picked)
 }
