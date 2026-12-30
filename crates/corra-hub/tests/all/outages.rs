@@ -22,6 +22,7 @@ const KEY: &str = "cloud.key";
 struct Cloud {
     copies_disk: bool,
     cant_change: Mutex<bool>,
+    never_deletes: Mutex<bool>,
     hangs_on: Mutex<Option<String>>,
     asked: Notify,
     answers: Notify,
@@ -90,6 +91,10 @@ impl Provider for Cloud {
     }
     async fn destroy(&self, _hub: &Hub, r: &str) -> Result<()> {
         self.changes()?;
+        let hangs = *self.never_deletes.lock().unwrap();
+        if hangs {
+            std::future::pending::<()>().await;
+        }
         self.left.lock().unwrap().remove(r);
         Ok(())
     }
@@ -377,7 +382,30 @@ async fn a_project_goes_though_its_machine_can_only_be_deleted_later() {
     assert!(hub.db().project(p.id).await.unwrap().is_none());
     assert_eq!(status(&hub, &m).await, MachineStatus::Destroying);
     *cloud.cant_change.lock().unwrap() = false;
+    while status(&hub, &m).await != MachineStatus::Destroyed {
+        lifecycle::sweep(&hub).await.unwrap();
+    }
+    assert_eq!(*cloud.left.lock().unwrap(), HashSet::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_project_goes_at_once_and_a_restarted_hub_still_deletes_its_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, cloud) = hub_with(dir.path(), Cloud::default()).await;
+    let p = project(&hub, "a").await;
+    let (m, _runner) = awake(&hub, &cloud, &p).await;
+    *cloud.never_deletes.lock().unwrap() = true;
+    tokio::time::timeout(std::time::Duration::from_secs(60), hub.delete_project(p.id))
+        .await
+        .expect("deleting the project waited for its provider")
+        .unwrap();
+    assert!(hub.db().project(p.id).await.unwrap().is_none());
+    assert_eq!(status(&hub, &m).await, MachineStatus::Destroying);
+    drop(hub);
+
+    let (hub, again) = hub_with(dir.path(), Cloud::default()).await;
+    again.left.lock().unwrap().insert("box of a".into());
     lifecycle::sweep(&hub).await.unwrap();
     assert_eq!(status(&hub, &m).await, MachineStatus::Destroyed);
-    assert_eq!(*cloud.left.lock().unwrap(), HashSet::new());
+    assert!(!again.has("box of a"));
 }

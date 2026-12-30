@@ -743,20 +743,22 @@ impl Hub {
     }
 
     pub async fn delete_project(self: &Arc<Self>, project: ProjectId) -> Result<()> {
-        let _icons = self.project_icons.lock().await;
-        let before = self
-            .db
-            .project(project)
-            .await?
-            .ok_or_else(|| anyhow!("no such project"))?;
+        if self.db.project(project).await?.is_none() {
+            bail!("no such project");
+        }
         self.settle_project(project).await?;
         crate::lifecycle::delete_with_project(self, project).await?;
         self.project_stages.lock().unwrap().remove(&project);
         self.forget_setup_locks_for_project(project);
-        let kept = self.db.delete_project(project).await?;
-        if let (None, Some(icon)) = (&kept, before.icon) {
-            self.release_icon(icon).await;
-        }
+        let kept = {
+            let _icons = self.project_icons.lock().await;
+            let icon = self.db.project(project).await?.and_then(|p| p.icon);
+            let kept = self.db.delete_project(project).await?;
+            if let (None, Some(icon)) = (&kept, icon) {
+                self.release_icon(icon).await;
+            }
+            kept
+        };
         self.publish_gone(HubToApp::ProjectRemoved { project, kept })
             .await;
         self.settle_project(project).await?;
@@ -765,6 +767,7 @@ impl Hub {
     }
 
     async fn settle_project(self: &Arc<Self>, project: ProjectId) -> Result<()> {
+        let mut settled = vec![];
         for t in self.db.threads_in_project(project).await? {
             if self.busy(t.id).await
                 && let Err(e) = self.interrupt(t.id).await
@@ -786,8 +789,14 @@ impl Hub {
             crate::reminders::clear_thread(self, t.id).await;
             self.release_phone(t.id).await;
             self.stop_live(&t);
-            crate::lifecycle::retire_thread_ephemeral(self, t.id).await;
+            settled.push(t.id);
         }
+        let hub = self.clone();
+        tokio::spawn(async move {
+            for thread in settled {
+                crate::lifecycle::retire_thread_ephemeral(&hub, thread).await;
+            }
+        });
         Ok(())
     }
 

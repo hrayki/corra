@@ -1200,12 +1200,19 @@ pub async fn reset_project(
 
 pub async fn delete_with_project(hub: &Arc<Hub>, project: ProjectId) -> Result<()> {
     for m in made_for(hub, project).await? {
-        match delete_machine(hub, m.id).await {
-            Err(e) if hub.removed(m.id).await => {
+        hub.db()
+            .move_machine(m.id, MachineStatus::Destroying)
+            .await?;
+        hub.publish_machine(m.id).await;
+        let working = working_on(hub, m.id).await?;
+        stop_sessions(hub, m.id).await;
+        settle_threads(hub, m.id, &working, Tell::Nobody).await;
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            if let Err(e) = retire(&hub, m.id, Tell::Nobody).await {
                 tracing::warn!(machine = %m.name, "couldn't delete a deleted project's machine yet, will try again: {e:#}");
             }
-            deleted => deleted?,
-        }
+        });
     }
     Ok(())
 }

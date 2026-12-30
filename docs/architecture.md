@@ -262,8 +262,9 @@ hub restarts in the middle of a wake, starts one: the start script holds a lock 
 it. A setup the hub couldn't start on a machine that did start runs before the next message goes there. Delete machine on
 the project page or in Settings deletes the machine and its disk. It first asks the machine to save the session files the
 hub doesn't have the latest of; if some can't be saved, it names those threads and deletes only once told to anyway, and
-`machines.destroy` takes `anyway` for that. Deleting a project doesn't wait for a provider that can't delete its machine:
-the hub keeps trying. The sidebar shows a project only while it has threads; New thread starts one in any of
+`machines.destroy` takes `anyway` for that. Deleting a project doesn't wait for its machine: the hub first records that
+the machine is being deleted, and keeps trying, also after a restart, until its provider has deleted it. The sidebar
+shows a project only while it has threads; New thread starts one in any of
 them, in the project's folder or any other folder on its machine. Every ten minutes the hub deletes any machine on its
 providers that it doesn't know. That's why saving a provider's key, or the address of its API, first asks with the new one
 for each machine made with the old: a key of another account would make them look gone, and is refused
