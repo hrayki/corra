@@ -533,3 +533,35 @@ async fn a_github_that_never_answers_holds_up_no_reminder() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn the_end_of_each_failed_jobs_log_comes_in_the_jobs_order_however_long_it_is() {
+    let jobs = || async {
+        let job = |id: u64, conclusion| json!({ "id": id, "name": id.to_string(), "conclusion": conclusion });
+        Json(json!({ "jobs": [job(1, "failure"), job(2, "success"), job(3, "failure")] }))
+    };
+    let log = |Path(id): Path<u64>| async move {
+        (0..60_000 * id)
+            .map(|n| format!("2026-12-01T00:00:00.0000000Z job {id} said line {n} of its log\n"))
+            .collect::<String>()
+    };
+    let app = Router::new()
+        .route("/repos/o/r/actions/runs/5/jobs", get(jobs))
+        .route("/repos/o/r/actions/jobs/{id}/logs", get(log));
+    let (_dir, hub, t) = with_github(app).await;
+    let logs = call(&hub, &t, "github.run.logs", json!({ "run_id": 5 }))
+        .await
+        .unwrap();
+    let logs = logs.as_array().unwrap();
+    assert_eq!(logs.len(), 2);
+    for (log, job, first, last) in [
+        (&logs[0], "1", 59_700, 59_999),
+        (&logs[1], "3", 179_700, 179_999),
+    ] {
+        assert_eq!(log["job"], job);
+        let tail: Vec<&str> = log["log_tail"].as_str().unwrap().lines().collect();
+        assert_eq!(tail.len(), 300);
+        assert_eq!(tail[0], format!("job {job} said line {first} of its log"));
+        assert_eq!(tail[299], format!("job {job} said line {last} of its log"));
+    }
+}

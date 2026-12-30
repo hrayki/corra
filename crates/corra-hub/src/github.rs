@@ -3,6 +3,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use corra_proto::Project;
 use corra_proto::reply::{BranchPr, ChecksSummary, GithubRepo};
+use futures_util::StreamExt;
 use reqwest::header::{ETAG, IF_NONE_MATCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,6 +17,8 @@ const MOST_PAGES: usize = 30;
 const LISTED: usize = 30;
 const COMMENTS: usize = 50;
 const LOG_LINES: usize = 300;
+const LOG_KEPT: usize = 1 << 20;
+const LOGS_AT_ONCE: usize = 4;
 const READS_WITHIN: Duration = Duration::from_secs(30);
 const CHANGES_WITHIN: Duration = Duration::from_secs(60);
 const LOG_WITHIN: Duration = Duration::from_secs(5 * 60);
@@ -155,13 +158,17 @@ impl<'a> Api<'a> {
         Ok(v)
     }
 
-    pub async fn text(&self, path: &str) -> Result<String> {
+    async fn tail(&self, path: &str) -> Result<String> {
         let get = reqwest::Method::GET;
-        let r = self.request(get, path, None, None, LOG_WITHIN).await?;
+        let mut r = self.request(get, path, None, None, LOG_WITHIN).await?;
         if !r.status().is_success() {
             bail!("GitHub answered {}", r.status());
         }
-        Ok(r.text().await?)
+        let mut tail = Tail::default();
+        while let Some(chunk) = r.chunk().await.map_err(|e| late(e, LOG_WITHIN))? {
+            tail.push(&chunk);
+        }
+        Ok(tail.lines())
     }
 }
 
@@ -170,6 +177,29 @@ fn late(e: reqwest::Error, within: Duration) -> anyhow::Error {
         return anyhow!("GitHub didn't answer within {}", spelled(within));
     }
     e.into()
+}
+
+#[derive(Default)]
+struct Tail {
+    kept: Vec<u8>,
+    cut: bool,
+}
+
+impl Tail {
+    fn push(&mut self, chunk: &[u8]) {
+        self.kept.extend_from_slice(chunk);
+        if self.kept.len() > 2 * LOG_KEPT {
+            self.kept.drain(..self.kept.len() - LOG_KEPT);
+            self.cut = true;
+        }
+    }
+
+    fn lines(&self) -> String {
+        let text = String::from_utf8_lossy(&self.kept);
+        let lines: Vec<&str> = text.lines().skip(usize::from(self.cut)).collect();
+        let last = &lines[lines.len().saturating_sub(LOG_LINES)..];
+        last.iter().map(|l| plain(l)).collect::<Vec<_>>().join("\n")
+    }
 }
 
 pub struct Gh<'a> {
@@ -295,8 +325,8 @@ impl<'a> Gh<'a> {
             .await
     }
 
-    pub async fn text(&self, path: &str) -> Result<String> {
-        self.api.text(&self.path(path)).await
+    async fn tail(&self, path: &str) -> Result<String> {
+        self.api.tail(&self.path(path)).await
     }
 }
 
@@ -609,6 +639,13 @@ fn plain(line: &str) -> String {
     out
 }
 
+async fn tail_of(gh: &Gh<'_>, job: &Value) -> Value {
+    let id = job["id"].as_u64().unwrap_or(0);
+    let tail = gh.tail(&format!("/actions/jobs/{id}/logs")).await;
+    let tail = tail.unwrap_or_else(|e| format!("(no log: {e})"));
+    json!({ "job": job["name"], "conclusion": job["conclusion"], "log_tail": tail })
+}
+
 fn text(input: &Value, key: &str) -> Result<String> {
     input[key]
         .as_str()
@@ -755,27 +792,18 @@ pub async fn run(hub: &HubRef, repos: &Repos<'_>, action: &str, input: &Value) -
             let jobs = gh
                 .all(&format!("/actions/runs/{run}/jobs"), Some("jobs"))
                 .await?;
-            let mut out = vec![];
-            for j in &jobs {
-                let failed = j["conclusion"] == "failure" || j["conclusion"] == "timed_out";
-                if !failed && !input["all"].as_bool().unwrap_or(false) {
-                    continue;
-                }
-                let id = j["id"].as_u64().unwrap_or(0);
-                let log = gh
-                    .text(&format!("/actions/jobs/{id}/logs"))
-                    .await
-                    .unwrap_or_else(|e| format!("(no log: {e})"));
-                let lines: Vec<&str> = log.lines().collect();
-                let tail: Vec<String> = lines[lines.len().saturating_sub(LOG_LINES)..]
-                    .iter()
-                    .map(|l| plain(l))
-                    .collect();
-                let tail = tail.join("\n");
-                out.push(
-                    json!({ "job": j["name"], "conclusion": j["conclusion"], "log_tail": tail }),
-                );
-            }
+            let all = input["all"].as_bool().unwrap_or(false);
+            let failed =
+                |j: &&Value| all || j["conclusion"] == "failure" || j["conclusion"] == "timed_out";
+            let tails: Vec<_> = jobs
+                .iter()
+                .filter(failed)
+                .map(|j| tail_of(&gh, j))
+                .collect();
+            let out: Vec<Value> = futures_util::stream::iter(tails)
+                .buffered(LOGS_AT_ONCE)
+                .collect()
+                .await;
             if out.is_empty() {
                 return Ok(
                     json!({ "message": "no failed jobs in this run", "jobs": jobs.iter().map(|j| json!({"name": j["name"], "status": j["status"], "conclusion": j["conclusion"]})).collect::<Vec<_>>() }),
