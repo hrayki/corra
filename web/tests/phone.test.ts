@@ -52,6 +52,7 @@ async function withPhone(run: (page: Page) => Promise<void>, query = '') {
   const context = await browser.newContext({ viewport: { width: 900, height: 900 } })
   await context.addInitScript(() => Object.defineProperty(window, 'VideoDecoder', { value: undefined, configurable: true }))
   const page = await context.newPage()
+  if (query) await page.clock.install()
   try {
     await page.goto(`${base}tests/phone/index.html${query}`)
     await run(page)
@@ -155,6 +156,7 @@ test('closing the phone panel while it starts never opens the phone', async () =
     Object.defineProperty(window, 'VideoDecoder', { value: FakeVideoDecoder, configurable: true })
   })
   const page = await context.newPage()
+  await page.clock.install()
   try {
     await page.goto(`${base}tests/phone/index.html`)
     await page.waitForFunction(() => typeof window.resolveVideo === 'function')
@@ -165,20 +167,40 @@ test('closing the phone panel while it starts never opens the phone', async () =
       window.resolveVideo({ supported: true })
     })
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)))))
+    await page.clock.runFor(10_000)
     assert.equal(await page.evaluate(() => window.phoneCalls.length), 0)
-    assert.equal(await page.evaluate(() => window.phoneFixture.pollCount()), 0)
   } finally {
     await context.close()
   }
 })
 
+const shots = (page: Page) => page.evaluate(() => window.phoneCalls.filter((c) => c.action?.do === 'shot').length)
+
+const shotLands = async (page: Page) => {
+  await page.evaluate(() => window.phoneFixture.releaseShot())
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)))))
+}
+
 test('closing the phone panel while taking a still stops its polling', () =>
   withPhone(async (page) => {
     await page.waitForFunction(() => window.phoneCalls.some((c) => c.op === 'phone' && c.action?.do === 'shot'))
     await page.evaluate(() => window.phoneFixture.unmount())
-    await page.evaluate(() => {
-      window.phoneFixture.releaseShot()
-    })
-    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)))))
-    assert.equal(await page.evaluate(() => window.phoneFixture.pollCount()), 0)
+    await shotLands(page)
+    await page.clock.runFor(10_000)
+    assert.equal(await shots(page), 1)
+  }, '?hold-shot'))
+
+test('a slow connection is asked for the next still only once the last one has landed', () =>
+  withPhone(async (page) => {
+    const asked = (n: number) => page.waitForFunction((n) => window.phoneCalls.filter((c) => c.action?.do === 'shot').length === n, n)
+    await asked(1)
+    await shotLands(page)
+    await page.evaluate(() => window.phoneFixture.holdShot())
+    await page.clock.runFor(1600)
+    await asked(2)
+    await page.clock.runFor(10_000)
+    assert.equal(await shots(page), 2)
+    await shotLands(page)
+    await page.clock.runFor(1600)
+    assert.ok((await shots(page)) > 2)
   }, '?hold-shot'))

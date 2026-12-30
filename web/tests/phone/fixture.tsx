@@ -12,7 +12,7 @@ declare global {
       setConnection(open: boolean): void
       setPhoneEnabled(on: boolean): void
       unmount(): void
-      pollCount(): number
+      holdShot(): void
       releaseShot(): void
     }
   }
@@ -59,27 +59,6 @@ setState({
   phone: { enabled: true, user: false, machine: machine.id, holder: thread.id, provider: 'agent37', sizes: ['4x8'] },
 })
 
-const polls = new Set<number>()
-const realSetInterval = window.setInterval
-const realClearInterval = window.clearInterval
-Object.defineProperty(window, 'setInterval', {
-  configurable: true,
-  writable: true,
-  value: (handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
-    const id = Reflect.apply(realSetInterval, window, [handler, timeout, ...args]) as number
-    if (timeout === 1500) polls.add(id)
-    return id
-  },
-})
-Object.defineProperty(window, 'clearInterval', {
-  configurable: true,
-  writable: true,
-  value: (id?: number) => {
-    if (id !== undefined) polls.delete(id)
-    Reflect.apply(realClearInterval, window, [id])
-  },
-})
-
 if (new URLSearchParams(location.search).has('hold-shot')) holdShot()
 
 const dispose = render(
@@ -101,8 +80,6 @@ window.phoneFixture = {
   unmount() {
     dispose()
   },
-  pollCount() {
-    return polls.size
-  },
+  holdShot,
   releaseShot,
 }

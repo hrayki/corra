@@ -29,6 +29,8 @@ const KEYS: Record<string, string> = {
   ArrowRight: 'right',
 }
 
+const STILL_EVERY_MS = 1500
+
 const setPhone = (phone: PhoneStatus) =>
   setState(
     produce((s) => {
@@ -91,6 +93,7 @@ export function PhonePanel() {
   let stop: (() => void) | undefined
   let decoder: VideoDecoder | undefined
   let poll: number | undefined
+  let missedStill = false
   let fallback: number | undefined
   let watching = false
   let generation = 0
@@ -98,7 +101,7 @@ export function PhonePanel() {
   const send = (input: PhoneInput) => void call({ op: 'phone_input', input }).catch((e) => setError(errorText(e)))
 
   const clearTimers = () => {
-    clearInterval(poll)
+    clearTimeout(poll)
     poll = undefined
     clearTimeout(fallback)
     fallback = undefined
@@ -149,18 +152,17 @@ export function PhonePanel() {
   const startStill = async (gen: number) => {
     if (gen !== generation) return
     clearTimers()
+    const asked = performance.now()
     try {
       if (!(await fetchStill(gen))) return
+      if (missedStill) setError('')
+      missedStill = false
     } catch (e) {
-      if (gen === generation) setError(errorText(e))
-      return
+      if (gen !== generation) return
+      missedStill = true
+      setError(errorText(e))
     }
-    if (gen !== generation) return
-    poll = window.setInterval(() => {
-      void fetchStill(gen).catch((e) => {
-        if (gen === generation) setError(errorText(e))
-      })
-    }, 1500)
+    poll = window.setTimeout(() => void startStill(gen), Math.max(0, STILL_EVERY_MS - (performance.now() - asked)))
   }
 
   const open = async () => {
