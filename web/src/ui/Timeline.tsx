@@ -78,6 +78,7 @@ export function TurnBlock(props: {
   sending?: Pending[]
   unbuilt?: number
   veiled?: number
+  justDrawn?: boolean
 }) {
   const top = createMemo(() => props.turn.entries.filter((e) => !(e.type === 'item' && e.item.parent && e.item.parent !== props.root)))
   const lastReply = () =>
@@ -132,7 +133,10 @@ export function TurnBlock(props: {
       tabIndex={-1}
       class="group/turn outline-none"
       classList={{ 'pb-7': !compactOnly(), 'pb-5': compactOnly(), hidden: props.veiled === WHOLE }}
-      style={{ 'content-visibility': props.last || sought() ? 'visible' : 'auto', 'contain-intrinsic-size': 'auto 220px' }}
+      style={{
+        'content-visibility': props.last || sought() || props.justDrawn ? 'visible' : 'auto',
+        'contain-intrinsic-size': 'auto 220px',
+      }}
     >
       <Show when={!compactOnly()}>
         <Show

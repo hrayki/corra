@@ -588,3 +588,49 @@ test('a message taken back while its answer was lost with the connection returns
   assert.deepEqual(parts, [[{ type: 'text', text: 'go on' }]])
   await page.close()
 })
+
+test('an earlier page joins above what is there, with what its turns said later and the words being written', async () => {
+  const page = await browser.newPage()
+  const thread = 'th-earlier'
+  const done = (seq: number, turn: string): StoredEvent => ({ seq, ts: 1000 + seq, kind: 'turn_completed', turn, outcome: 'completed' })
+  const older = [turnStart(1, 'one'), msgEv(2, 'one', 'a1', 'First'), done(3, 'one')]
+  const newer = [
+    turnStart(4, 'two'),
+    msgEv(5, 'two', 'a2', 'Second'),
+    msgEv(6, 'one', 'late', 'Said later'),
+    done(7, 'two'),
+    turnStart(8, 'three'),
+  ]
+  await page.routeWebSocket('**/app*', (ws) => {
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw)) as { id: number; op: string }
+      if (msg.op === 'subscribe') {
+        ws.send(JSON.stringify({ t: 'window', thread, events: newer, from_seq: 4, earlier: true }))
+        ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: { last_seq: 8 } }))
+      } else if (msg.op === 'earlier')
+        ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: { events: older, from_seq: 1, earlier: false } }))
+    })
+  })
+  try {
+    await page.goto(`${base}tests/feed/index.html`)
+    const turns = await page.evaluate(
+      async ({ url, thread }) => {
+        const api = window.feedApi
+        await api.connect(url)
+        api.openThread(thread)
+        while (!api.turnsOf(thread).length) await new Promise((r) => requestAnimationFrame(r))
+        api.writes(thread, 'three', 'a3', 'Writing')
+        await api.loadEarlier(thread)
+        return api.turnsOf(thread)
+      },
+      { url: base.replace(/^http/, 'ws') + 'app', thread },
+    )
+    assert.deepEqual(turns, [
+      ['one', ['First', 'Said later']],
+      ['two', ['Second']],
+      ['three', ['Writing']],
+    ])
+  } finally {
+    await page.close()
+  }
+})

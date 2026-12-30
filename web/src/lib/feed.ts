@@ -1,5 +1,5 @@
 import { batch } from 'solid-js'
-import { produce, reconcile } from 'solid-js/store'
+import { produce, reconcile, unwrap } from 'solid-js/store'
 import type { HubToApp } from '../proto/HubToApp'
 import type { InputPart } from '../proto/InputPart'
 import type { Queued } from '../proto/Queued'
@@ -221,6 +221,24 @@ function showHistory(thread: string, events: StoredEvent[], from: number | null,
   })
   trim(thread)
   if (persist) scheduleSave(thread, true)
+}
+
+function showEarlier(thread: string, events: StoredEvent[], from: number | null, blocks: FoldBlock[]) {
+  const drawn = state.views[thread] ? unwrap(state.views[thread]).turns : []
+  const next = buildView(events, from !== null, blocks)
+  const older = next.turns.slice(0, next.turns.length - drawn.length)
+  const same = next.turns.slice(older.length).every((t, i) => {
+    const had = drawn[i]
+    return t.id === had.id && (i === drawn.length - 1 || t.entries.length === had.entries.length)
+  })
+  if (!drawn.length || !older.length || !same) return showHistory(thread, events, from, true, blocks)
+  raw.set(thread, events)
+  foldBlocks.set(thread, blocks)
+  batch(() => {
+    setState('views', thread, { partial: next.partial, preface: next.preface, turns: [...older, ...drawn] })
+    setState('earlier', thread, from)
+  })
+  scheduleSave(thread, true)
 }
 
 async function subscribe(id: string) {
@@ -452,7 +470,7 @@ export function loadEarlier(id: string, toSeq?: number): Promise<void> {
     const kept = foldBlocks.get(id) ?? []
     const keys = new Set(kept.map(foldKey))
     const blocks = [...(r.folds ?? []).filter((f) => !keys.has(foldKey(f))), ...kept]
-    showHistory(id, merged, r.earlier ? r.from_seq : null, true, blocks)
+    showEarlier(id, merged, r.earlier ? r.from_seq : null, blocks)
   })().finally(() => fetching.delete(id))
   fetching.set(id, load)
   return load

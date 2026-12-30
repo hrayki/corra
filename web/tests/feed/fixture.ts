@@ -4,6 +4,7 @@ import {
   closeThread,
   dropPending,
   eventsOf,
+  loadEarlier,
   loadFold,
   openThread,
   receiveFeed,
@@ -12,6 +13,8 @@ import {
   stopThread,
   takeRestored,
 } from '../../src/lib/feed'
+import { produce } from 'solid-js/store'
+import { reduce } from '../../src/lib/model'
 import { setState, state } from '../../src/lib/state'
 import { call, useConn } from '../../src/lib/transport'
 import { Conn } from '../../src/lib/conn'
@@ -30,7 +33,10 @@ declare global {
       openThread: typeof openThread
       closeThread: typeof closeThread
       eventsOf: typeof eventsOf
+      loadEarlier: typeof loadEarlier
       loadFold: typeof loadFold
+      writes: (thread: string, turn: string, item: string, text: string) => void
+      turnsOf: (thread: string) => Array<[string, string[]]>
       entriesOf: (id: string) => Array<[string, number | string]>
       hasView: (id: string) => boolean
       receiveFeed: typeof receiveFeed
@@ -60,7 +66,15 @@ window.feedApi = {
   openThread,
   closeThread,
   eventsOf,
+  loadEarlier,
   loadFold,
+  writes: (thread, turn, item, text) =>
+    setState(produce((s) => reduce(s, { t: 'delta', delta: { thread, turn, item, delta: { type: 'text', text } } }))),
+  turnsOf: (thread) =>
+    (state.views[thread]?.turns ?? []).map((t) => [
+      t.id,
+      t.entries.flatMap((e) => (e.type === 'item' && e.item.body.type === 'agent_message' ? [e.item.live ?? e.item.body.text] : [])),
+    ]),
   entriesOf: (id: string) =>
     (state.views[id]?.turns[0]?.entries ?? []).map<[string, number | string]>((e) =>
       e.type === 'fold' ? ['fold', e.fold.steps] : e.type === 'item' ? ['item', e.item.id] : [e.type, ''],

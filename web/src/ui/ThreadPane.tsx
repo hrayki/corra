@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount, untrack } from 'solid-js'
+import { For, Show, createComputed, createEffect, createMemo, createSignal, lazy, on, onCleanup, onMount, untrack } from 'solid-js'
 import ArrowDown from 'lucide-solid/icons/arrow-down'
 import { closeThread, loadEarlier, openAgain, openThread } from '../lib/feed'
 import { liveStatus, state, synced } from '../lib/state'
@@ -14,6 +14,7 @@ import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
 import type { Pending } from '../lib/model'
 import { accessAsk, openRequest, unanswered, type TurnView } from '../lib/timeline'
+import { holds } from '../lib/find'
 import { RequestsOutOfView, askedFor } from './Requests'
 import { cardsOutOfView } from '../lib/access'
 import { canMove } from './actions'
@@ -22,13 +23,17 @@ import { Gutter } from './Gutter'
 import { PhoneHeader, ThreadCorners, clearsCorners } from './ThreadHeader'
 import { RunningTasks } from './Agents'
 import { recallChanges, refreshChanges } from '../lib/changes'
-import { FindBar, createFind } from './Find'
+import { FindBar, createFind, findTarget } from './Find'
+import { createResting, drawnAtFirst, heldPlace } from './resting'
 import { passage } from '../lib/search'
 import { poppedOut } from '../lib/layout'
 import { atBottom } from '../lib/bottom'
 import { href } from '../lib/route'
 import { NONE, WHOLE, heldBack, oneMore, type Held } from '../lib/fill'
 import { prefs, type ThreadPlace } from '../lib/prefs'
+
+const SCROLLS_ON_MS = 5000
+const MOST_EVENTS = 2400
 
 const SidePanel = lazy(lazyPart(() => import('./Panel').then((m) => ({ default: m.SidePanel }))))
 const InTrash = lazy(lazyPart(() => import('./InTrash').then((m) => ({ default: m.InTrash }))))
@@ -80,16 +85,20 @@ export function ThreadPane(props: { id: string }) {
   const machine = facts.machine
   const cwd = () => threadCwd(props.id)
 
-  const leftAtEnd = () => {
+  const leftAt = () => {
     const saved = prefs.threadPlaces.get()[props.id]
-    return !saved || 'bottom' in saved
+    return saved && 'anchor' in saved ? saved.anchor : undefined
   }
   const atFirst = createMemo<Held | undefined>((was) => {
     const v = view()
     return (
       was ??
       (v?.turns.length
-        ? untrack(() => (leftAtEnd() && !openRequest(v) && passage()?.thread !== props.id ? heldBack(v.turns, innerHeight * 1.5) : NONE))
+        ? untrack(() =>
+            leftAt() === undefined && !openRequest(v) && passage()?.thread !== props.id
+              ? heldBack(drawnAtFirst(v.turns), innerHeight * 1.5)
+              : NONE,
+          )
         : undefined)
     )
   })
@@ -196,6 +205,36 @@ export function ThreadPane(props: { id: string }) {
     follow()
     requestAnimationFrame(follow)
   }
+  const keepPlace = (change: () => void) => {
+    const back = stick() || pending ? undefined : heldPlace(scroller)
+    change()
+    if (back?.()) lastTop = scroller.scrollTop
+    holdCard()
+  }
+  const resting = createResting(() => scroller, keepPlace)
+  let oldest: number | undefined
+  let drawnFirst: ReadonlySet<string> | undefined
+  const restsAtFirst = (t: TurnView) => {
+    if (oldest !== undefined) return !!t.seq && t.seq < oldest
+    if (!drawnFirst?.size)
+      drawnFirst = new Set(
+        drawnAtFirst(
+          untrack(() => view()?.turns ?? []),
+          leftAt(),
+        ).map((x) => x.id),
+      )
+    return !drawnFirst.has(t.id)
+  }
+  const firstTurn = () => view()?.turns[0]?.id
+  let back: (() => boolean) | undefined
+  createComputed(on(firstTurn, () => (back = scroller && oldest !== undefined && !stick() && !pending ? heldPlace(scroller) : undefined)))
+  createEffect(
+    on(firstTurn, () => {
+      oldest = view()?.turns.find((t) => t.seq)?.seq ?? oldest
+      if (back?.()) lastTop = scroller.scrollTop
+      back = undefined
+    }),
+  )
   const outOfView = createMemo(() => cardsOutOfView(view(), state.live[props.id]?.access))
   const asking = createMemo(() => {
     const shown = openRequest(view())
@@ -274,22 +313,23 @@ export function ThreadPane(props: { id: string }) {
   const [fetching, setFetching] = createSignal(false)
   const [notFetched, setNotFetched] = createSignal(false)
   const earlier = () => (state.earlier[props.id] ?? null) !== null
-  const nearTop = () => !!scroller && !notFetched() && !pending && !stick() && scroller.scrollTop < 800
+  const nearTop = () => !!scroller && !notFetched() && !pending && !stick() && scroller.scrollTop < Math.max(800, scroller.clientHeight * 2)
+  let page = { events: 0, at: 0 }
   const more = async () => {
-    if (!earlier() || fetching()) return
+    const from = state.earlier[props.id]
+    if (from == null || fetching()) return
     setFetching(true)
     setNotFetched(false)
-    const below = scroller.scrollHeight - scroller.scrollTop
-    const got = await loadEarlier(props.id).then(
+    const reach = Date.now() - page.at < SCROLLS_ON_MS ? Math.min(page.events * 2, MOST_EVENTS) : 0
+    const got = await loadEarlier(props.id, reach ? Math.max(1, from - reach) : undefined).then(
       () => true,
       (e) => (console.warn("couldn't load earlier turns", e), false),
     )
+    page = { events: from - (state.earlier[props.id] ?? 0), at: Date.now() }
     requestAnimationFrame(() => {
       setFetching(false)
       setNotFetched(!got)
-      if (!scroller || !got) return
-      if (!stick() && !held) scroller.scrollTop = scroller.scrollHeight - below
-      if (nearTop()) void more()
+      if (got && nearTop()) void more()
     })
   }
   const flush = () => {
@@ -566,34 +606,52 @@ export function ThreadPane(props: { id: string }) {
                       const prev = turnsById().get(rows()[i() - 1])
                       return !prev?.started || dayKey(prev.started) !== dayKey(t().started)
                     }
+                    const rests = untrack(() => (restsAtFirst(t()) ? resting.rest(t()) : () => false))
+                    const sought = () => {
+                      const target = findTarget()
+                      return target?.thread === props.id && (target.item === `${id}:input` || holds(t().entries, target.item))
+                    }
+                    createComputed(() => rests() && sought() && resting.draw(id))
+                    const [justDrawn, setJustDrawn] = createSignal(untrack(rests))
+                    createEffect(() => {
+                      if (rests() || !untrack(justDrawn)) return
+                      let frame = requestAnimationFrame(() => (frame = requestAnimationFrame(() => setJustDrawn(false))))
+                      onCleanup(() => cancelAnimationFrame(frame))
+                    })
                     return (
-                      <Show when={unbuilt().get(id) !== WHOLE}>
-                        <Show when={showDay() && veiled().get(id) !== WHOLE}>
-                          <div class="mb-5 flex items-center gap-3 text-[11.5px] font-medium text-faint">
-                            <span class="h-px flex-1 bg-line/70" />
-                            <span>{dayLabel(t().started)}</span>
-                            <span class="h-px flex-1 bg-line/70" />
-                          </div>
-                        </Show>
-                        <Show when={!repeatsError(view()?.turns ?? [], i())}>
-                          <TurnBlock
-                            thread={props.id}
-                            turn={t()}
-                            last={last()}
-                            cwd={cwd()}
-                            doing={doing()}
-                            sending={last() ? sending().filter((p) => p !== starts()) : undefined}
-                            unbuilt={unbuilt().get(id)}
-                            veiled={veiled().get(id)}
-                          />
-                        </Show>
-                        <For each={veiled().get(id) === WHOLE ? [] : t().after}>
-                          {(e) => (
-                            <div class="pb-4">
-                              <EntryView thread={props.id} entry={e} />
+                      <Show
+                        when={!rests()}
+                        fallback={<section ref={(el) => resting.box(id, el)} data-turn={id} data-resting class="h-[248px]" />}
+                      >
+                        <Show when={unbuilt().get(id) !== WHOLE}>
+                          <Show when={showDay() && veiled().get(id) !== WHOLE}>
+                            <div class="mb-5 flex items-center gap-3 text-[11.5px] font-medium text-faint">
+                              <span class="h-px flex-1 bg-line/70" />
+                              <span>{dayLabel(t().started)}</span>
+                              <span class="h-px flex-1 bg-line/70" />
                             </div>
-                          )}
-                        </For>
+                          </Show>
+                          <Show when={!repeatsError(view()?.turns ?? [], i())}>
+                            <TurnBlock
+                              thread={props.id}
+                              turn={t()}
+                              last={last()}
+                              cwd={cwd()}
+                              doing={doing()}
+                              sending={last() ? sending().filter((p) => p !== starts()) : undefined}
+                              unbuilt={unbuilt().get(id)}
+                              veiled={veiled().get(id)}
+                              justDrawn={justDrawn()}
+                            />
+                          </Show>
+                          <For each={veiled().get(id) === WHOLE ? [] : t().after}>
+                            {(e) => (
+                              <div class="pb-4">
+                                <EntryView thread={props.id} entry={e} />
+                              </div>
+                            )}
+                          </For>
+                        </Show>
                       </Show>
                     )
                   }}
