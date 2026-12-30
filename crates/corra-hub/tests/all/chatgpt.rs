@@ -616,6 +616,29 @@ async fn a_dead_refresh_token_ends_the_sign_in_and_codex_falls_back_to_later_log
 }
 
 #[tokio::test]
+async fn a_refresh_that_fails_isnt_tried_again_by_each_who_waited_for_it() {
+    let (_dir, hub, fake) = rig().await;
+    signed_in(&hub, &fake).await;
+    age(&hub, 60 * 1000).await;
+    fake.lock().unwrap().refusal = Some((503, "upstream connect error".into()));
+    let (arrived, gate) = held(&fake);
+    let calls: Vec<_> = (0..4)
+        .map(|_| {
+            let c = hub.chatgpt();
+            tokio::spawn(async move { c.credentials(false).await })
+        })
+        .collect();
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("a refresh reaches OpenAI");
+    gate.notify_one();
+    for c in calls {
+        c.await.unwrap().unwrap();
+    }
+    assert_eq!(fake.lock().unwrap().refreshes.len(), 1);
+}
+
+#[tokio::test]
 async fn a_transient_refresh_failure_keeps_the_sign_in() {
     let (_dir, hub, fake) = rig().await;
     signed_in(&hub, &fake).await;
@@ -637,6 +660,7 @@ async fn a_transient_refresh_failure_keeps_the_sign_in() {
             ChatgptSignIn::SignedIn { .. }
         ));
         fake.lock().unwrap().refusal = None;
+        tokio::time::advance(Duration::from_secs(5)).await;
         assert!(hub.chatgpt().credentials(false).await.is_ok());
     }
 }

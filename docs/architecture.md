@@ -608,7 +608,8 @@ Accounts shows a short code and link to `auth.openai.com/codex/device` while the
 exchanges the approved code with its PKCE verifier, extracts account and plan metadata from the token claims, and stores
 the tokens. The hub hands out access tokens with at least ten minutes left; below that (or on a forced refresh after a
 401, deduplicated per token/recent refresh) it refreshes one at a time under a 15-second timeout and saves each rotated
-pair in one write. A background check also refreshes a sign-in whose tokens are more than seven days old or have
+pair in one write. Whoever waited while a refresh failed gets that failure for the next five seconds instead of trying
+in turn. A background check also refreshes a sign-in whose tokens are more than seven days old or have
 expired, so an unused one stays alive. A refresh answered with 401 or a permanent token error ends the sign-in, and
 Settings asks to continue with ChatGPT again. The refresh token never leaves the hub: a machine that uses the hub's
 logins gets `CORRA_CHATGPT_AUTH=1`, and its Codex driver asks the runner in-process for fresh credentials

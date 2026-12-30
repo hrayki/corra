@@ -17,6 +17,7 @@ pub const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const FRESH_FOR_MS: i64 = 5 * 60 * 1000;
 const KEEP_ALIVE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const TIMEOUT: Duration = Duration::from_secs(15);
+const FAILS_FOR: Duration = Duration::from_secs(5);
 const UNUSABLE: [&str; 6] = [
     "invalid_grant",
     "invalid_refresh_token",
@@ -79,6 +80,12 @@ struct Attempt {
 type Publish = Box<dyn Fn(ChatgptSignIn) + Send + Sync>;
 type LoginHook = Arc<dyn Fn() + Send + Sync>;
 
+struct Failure {
+    at: tokio::time::Instant,
+    refresh_token: String,
+    why: String,
+}
+
 pub struct ChatgptAuth {
     issuer: Mutex<String>,
     backend: Mutex<String>,
@@ -86,6 +93,7 @@ pub struct ChatgptAuth {
     error: Mutex<Option<String>>,
     writing: tokio::sync::Mutex<()>,
     last_refresh: Mutex<Option<tokio::time::Instant>>,
+    last_failure: Mutex<Option<Failure>>,
     publish: Publish,
     on_login: Mutex<Option<LoginHook>>,
 }
@@ -114,6 +122,7 @@ impl ChatgptAuth {
             error: Mutex::new(None),
             writing: tokio::sync::Mutex::new(()),
             last_refresh: Mutex::new(None),
+            last_failure: Mutex::new(None),
             publish: Box::new(publish),
             on_login: Mutex::new(None),
         }
@@ -132,6 +141,23 @@ impl ChatgptAuth {
         let auth = ChatgptAuth::new(publish);
         auth.point_at(&self.issuer(), &self.backend());
         auth
+    }
+
+    fn failed_just_now(&self, t: &Tokens) -> Option<anyhow::Error> {
+        let failure = self.last_failure.lock().unwrap();
+        failure
+            .as_ref()
+            .filter(|f| f.refresh_token == t.refresh_token && f.at.elapsed() < FAILS_FOR)
+            .map(|f| anyhow!(f.why.clone()))
+    }
+
+    fn fails(&self, t: &Tokens, error: anyhow::Error) -> anyhow::Error {
+        *self.last_failure.lock().unwrap() = Some(Failure {
+            at: tokio::time::Instant::now(),
+            refresh_token: t.refresh_token.clone(),
+            why: format!("{error:#}"),
+        });
+        error
     }
 
     fn issuer(&self) -> String {
@@ -544,6 +570,10 @@ impl Chatgpt {
             drop(one);
             return Ok(credentials_of(&record, &t));
         }
+        if let Some(error) = self.auth.failed_just_now(&t) {
+            drop(one);
+            return stale_or_err(&record, &t, now, error);
+        }
         let refreshed = self.refresh(&mut record, &t, now).await;
         drop(one);
         refreshed
@@ -572,12 +602,10 @@ impl Chatgpt {
                 self.refreshed(record, t, now, &answer).await
             }
             Ok(pair) => self.refresh_refused(record, t, now, pair).await,
-            Err(e) => stale_or_err(
-                record,
-                t,
-                now,
-                e.context("couldn't reach ChatGPT to refresh its sign-in"),
-            ),
+            Err(e) => {
+                let error = e.context("couldn't reach ChatGPT to refresh its sign-in");
+                stale_or_err(record, t, now, self.auth.fails(t, error))
+            }
         }
     }
 
@@ -623,15 +651,11 @@ impl Chatgpt {
             self.publish().await;
             bail!(EXPIRED);
         }
-        stale_or_err(
-            record,
-            t,
-            now,
-            anyhow!(
-                "ChatGPT didn't refresh its sign-in: {}",
-                reason(&answer, status)
-            ),
-        )
+        let error = anyhow!(
+            "ChatGPT didn't refresh its sign-in: {}",
+            reason(&answer, status)
+        );
+        stale_or_err(record, t, now, self.auth.fails(t, error))
     }
 
     pub async fn keep_fresh(&self) {
