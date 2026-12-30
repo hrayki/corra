@@ -218,7 +218,6 @@ async fn a_sprite_is_made_runs_the_runner_as_a_service_sleeps_and_wakes() {
     );
     assert_eq!(service["env"]["CORRA_TOKEN"], "cm_secret");
     assert_eq!(service["env"]["CORRA_HUB"], "https://hub.example");
-    assert_eq!(service["env"]["IS_SANDBOX"], "1");
     assert_eq!(
         p.status(&hub, &name).await.unwrap(),
         ProviderStatus::Running
@@ -444,7 +443,6 @@ async fn sprites_retries_while_a_sprite_is_waking_and_lists_only_this_hubs() {
 fn quick_waits() -> Waits {
     Waits {
         poll: Duration::from_millis(5),
-        image: Duration::from_secs(10),
         sandbox: Duration::from_secs(10),
     }
 }
@@ -481,27 +479,14 @@ const DAYTONA_CREATE_FIELDS: &[&str] = &[
 ];
 
 fn daytona_cloud(
-    builds: Arc<Mutex<u32>>,
     base: Arc<Mutex<String>>,
     tag: String,
 ) -> impl Fn(&Req) -> Response + Send + Sync + 'static {
     let sandboxes: Arc<Mutex<HashMap<String, &'static str>>> = Arc::default();
-    let images: Arc<Mutex<u32>> = Arc::default();
     move |r: &Req| {
         let mut s = sandboxes.lock().unwrap();
         let parts: Vec<&str> = r.path.trim_start_matches('/').split('/').collect();
         match (r.method.as_str(), parts.as_slice()) {
-            ("POST", ["images"]) => {
-                *builds.lock().unwrap() += 1;
-                status(202, json!({ "id": "img_1", "status": "pending" }))
-            }
-            ("GET", ["images", "img_1"]) => {
-                let mut polls = images.lock().unwrap();
-                *polls += 1;
-                ok(
-                    json!({ "id": "img_1", "status": if *polls < 2 { "building" } else { "ready" } }),
-                )
-            }
             ("POST", ["sandboxes"]) => {
                 let sent = r.json();
                 let unknown: Vec<&String> = sent
@@ -578,17 +563,11 @@ fn daytona_cloud(
 }
 
 #[tokio::test]
-async fn a_daytona_sandbox_is_built_from_the_base_image_stopped_and_started() {
+async fn a_daytona_sandbox_is_made_from_its_default_image_stopped_and_started() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path(), &[("daytona.api_key", "dtn_key")]).await;
-    let builds = Arc::new(Mutex::new(0));
     let base = Arc::new(Mutex::new(String::new()));
-    let (url, log) = fake(daytona_cloud(
-        builds.clone(),
-        base.clone(),
-        hub_tag(&hub).await.unwrap(),
-    ))
-    .await;
+    let (url, log) = fake(daytona_cloud(base.clone(), hub_tag(&hub).await.unwrap())).await;
     *base.lock().unwrap() = url.clone();
     hub.secrets().set("daytona.api_url", &url).await.unwrap();
     let p = Daytona::with_api("http://127.0.0.1:1", quick_waits());
@@ -601,9 +580,6 @@ async fn a_daytona_sandbox_is_built_from_the_base_image_stopped_and_started() {
     assert_eq!(
         lines(&reqs),
         [
-            "POST /images",
-            "GET /images/img_1",
-            "GET /images/img_1",
             "POST /sandboxes",
             "GET /sandboxes/sb-1",
             "POST /toolbox/sb-1/processes",
@@ -613,12 +589,8 @@ async fn a_daytona_sandbox_is_built_from_the_base_image_stopped_and_started() {
         reqs.iter()
             .all(|r| r.header("authorization") == "Bearer dtn_key")
     );
-    let image = reqs[0].json();
-    assert_eq!(image["dockerfile"], corra_hub::providers::BASE_DOCKERFILE);
-    assert!(image["name"].as_str().unwrap().starts_with("corra-base-"));
-    assert_eq!(reqs[1].query["wait"], "ready");
-    let made = reqs[3].json();
-    assert_eq!(made["image"], "img_1");
+    let made = reqs[0].json();
+    assert_eq!(made.get("image"), None);
     assert_eq!(made["persistent"], true);
     assert_eq!(made["cores_max"], 2.0);
     assert_eq!(made["memory_max_mib"], 8192);
@@ -631,8 +603,8 @@ async fn a_daytona_sandbox_is_built_from_the_base_image_stopped_and_started() {
         json!({ "timeout_seconds": 86400, "on_timeout": "stop", "idle_expiry_seconds": -1 })
     );
     assert!(made.get("env").is_none());
-    assert_eq!(reqs[4].query["wait"], "running");
-    let process = reqs[5].json();
+    assert_eq!(reqs[1].query["wait"], "running");
+    let process = reqs[2].json();
     assert_eq!(process["kind"], "exec");
     assert_eq!(process["argv"][0], "bash");
     assert_eq!(process["env"]["CORRA_TOKEN"], "cm_secret");
@@ -642,10 +614,10 @@ async fn a_daytona_sandbox_is_built_from_the_base_image_stopped_and_started() {
         .await
         .unwrap();
     let reqs = take(&log);
-    assert_eq!(*builds.lock().unwrap(), 1, "{:?}", lines(&reqs));
-    assert_eq!(reqs[1].line(), "POST /sandboxes");
-    assert_eq!(reqs[1].json()["cores_max"], 0.5);
-    assert_eq!(reqs[1].json()["memory_max_mib"], 2048);
+    let smaller = reqs.iter().find(|r| r.line() == "POST /sandboxes");
+    let smaller = smaller.unwrap().json();
+    assert_eq!(smaller["cores_max"], 0.5);
+    assert_eq!(smaller["memory_max_mib"], 2048);
 
     let slept = p.sleep(&hub, &id).await.unwrap();
     assert_eq!(slept, id);
@@ -682,8 +654,6 @@ async fn a_daytona_sandbox_that_fails_to_boot_is_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path(), &[("daytona.api_key", "dtn_key")]).await;
     let (url, log) = fake(|r| match (r.method.as_str(), r.path.as_str()) {
-        ("POST", "/images") => status(202, json!({ "id": "img_1", "status": "ready" })),
-        ("GET", "/images/img_1") => ok(json!({ "id": "img_1", "status": "ready" })),
         ("POST", "/sandboxes") => status(202, json!({ "id": "sb-9", "status": "pending" })),
         ("GET", "/sandboxes/sb-9") => {
             ok(json!({ "id": "sb-9", "status": "failed", "error": "no capacity in us-east" }))
@@ -858,7 +828,6 @@ async fn an_e2b_sandbox_starts_the_runner_through_envd_pauses_and_resumes() {
         json!({ "corra-hub": hub_tag(&hub).await.unwrap(), "corra-machine": machine.to_string() })
     );
     assert_eq!(made["envVars"]["CORRA_TOKEN"], "cm_secret");
-    assert_eq!(made["envVars"]["IS_SANDBOX"], "1");
     assert!(made.get("cpuCount").is_none());
 
     let start = &reqs[1];
@@ -1176,7 +1145,7 @@ async fn two_boot_scripts_at_once_leave_one_runner() {
     for (name, script) in [
         (
             "curl",
-            "#!/bin/sh\necho curl >\"$HOME/events\"\nread go <\"$HOME/gate\"\nwhile [ \"$1\" != -o ]; do shift; done\ncp \"$(command -v bash)\" \"$2\"\n",
+            "#!/bin/sh\necho curl >\"$HOME/events\"\nread go <\"$HOME/gate\"\nwhile [ \"$1\" != -o ]; do shift; done\nprintf '#!/bin/bash\\nexec -a \"$0\" bash -c \"read wait\"\\n' >\"$2\"\n",
         ),
         (
             "flock",

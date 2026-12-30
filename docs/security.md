@@ -27,7 +27,8 @@ These happen only when you use the feature:
 - The hub and runners reach your storage bucket.
 - Notifications go through your browser's push service, which sees the hub's address but not the text.
 - A server you add downloads Ubuntu's base system from `cdimage.ubuntu.com` and packages from its own mirrors.
-- Machines download a project's tools and packages. The Android phone gets scrcpy from GitHub.
+- Machines download a project's tools and packages, a cloud machine that needs mise gets it from `registry.npmjs.org`, and
+  one without git or curl gets them from its Linux distribution. The Android phone gets scrcpy from GitHub.
 
 Agents connect to their model providers and anywhere else they choose.
 

@@ -19,10 +19,9 @@ type header struct {
 	Op string `json:"op"`
 }
 
-type buildImageRequest struct {
+type pullImageRequest struct {
 	header
-	Registry string   `json:"registry"`
-	Commands []string `json:"commands"`
+	Registry string `json:"registry"`
 }
 
 type createRequest struct {
@@ -112,7 +111,7 @@ func handle[Req, Reply any](f func(context.Context, *modal.Client, *Req) (*Reply
 }
 
 var ops = map[string]op{
-	"build_image":  handle(buildImage),
+	"pull_image":   handle(pullImage),
 	"create":       handle(create),
 	"list":         handle(list),
 	"delete_image": handle(deleteImage),
@@ -193,16 +192,12 @@ func app(ctx context.Context, c *modal.Client) (*modal.App, error) {
 	return c.Apps.FromName(ctx, appName, &modal.AppFromNameParams{CreateIfMissing: true})
 }
 
-func buildImage(ctx context.Context, c *modal.Client, req *buildImageRequest) (*imageReply, error) {
+func pullImage(ctx context.Context, c *modal.Client, req *pullImageRequest) (*imageReply, error) {
 	a, err := app(ctx, c)
 	if err != nil {
 		return nil, err
 	}
-	img := c.Images.FromRegistry(req.Registry, nil)
-	if len(req.Commands) > 0 {
-		img = img.DockerfileCommands(req.Commands, nil)
-	}
-	built, err := img.Build(ctx, a, nil)
+	built, err := c.Images.FromRegistry(req.Registry, nil).Build(ctx, a, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -9,23 +9,20 @@ use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
 use super::{
-    BASE_DOCKERFILE, CreateRequest, Credential, Description, Kind, Limits, Provider,
-    ProviderStatus, boot_command,
+    CreateRequest, Credential, Description, Kind, Limits, Provider, ProviderStatus, boot_command,
 };
 use crate::hub::Hub;
 use corra_proto::Machine;
 
 pub struct Modal {
     helper: std::path::PathBuf,
-    base_image_lock: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    BuildImage {
+    PullImage {
         registry: String,
-        commands: Vec<String>,
     },
     Create {
         image_id: String,
@@ -114,7 +111,7 @@ impl Request {
             | Request::Bill { .. } => 1,
             Request::Create { .. } => 5,
             Request::Snapshot { .. } => 12,
-            Request::BuildImage { .. } => 45,
+            Request::PullImage { .. } => 10,
         };
         Duration::from_secs(minutes * 60)
     }
@@ -139,10 +136,7 @@ impl Modal {
                     .and_then(|e| e.parent().map(|d| d.join("corra-modal")))
             })
             .unwrap_or_else(|| "corra-modal".into());
-        Modal {
-            helper,
-            base_image_lock: tokio::sync::Mutex::new(()),
-        }
+        Modal { helper }
     }
 
     async fn call<T: DeserializeOwned>(&self, hub: &Hub, req: &Request) -> Result<T> {
@@ -188,33 +182,7 @@ impl Modal {
     }
 }
 
-fn dockerfile_commands() -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    for line in BASE_DOCKERFILE.lines() {
-        let l = line.trim_end();
-        if l.is_empty() || l.starts_with("FROM ") || l.starts_with('#') {
-            continue;
-        }
-        match out.last_mut() {
-            Some(prev) if prev.ends_with('\\') => {
-                prev.push('\n');
-                prev.push_str(l);
-            }
-            _ => out.push(l.to_string()),
-        }
-    }
-    out
-}
-
-fn base_registry() -> String {
-    BASE_DOCKERFILE
-        .lines()
-        .find_map(|l| l.strip_prefix("FROM "))
-        .unwrap_or("ubuntu:24.04")
-        .trim()
-        .to_string()
-}
-
+const IMAGE: &str = "buildpack-deps:noble";
 const CPUS: &[u32] = &[1, 2, 4, 8, 16, 32];
 const MEMORY_GB: &[u32] = &[2, 4, 8, 16, 32, 64];
 
@@ -335,29 +303,6 @@ impl Provider for Modal {
         Some(Duration::from_secs(24 * 3600))
     }
 
-    async fn base_image(&self, hub: &Hub) -> Result<String> {
-        let recipe = crate::hub::hash_token(BASE_DOCKERFILE);
-        if let Some(id) = super::saved_base_image(hub.db(), "modal", &recipe).await? {
-            return Ok(id);
-        }
-        let _guard = self.base_image_lock.lock().await;
-        if let Some(id) = super::saved_base_image(hub.db(), "modal", &recipe).await? {
-            return Ok(id);
-        }
-        let v: ImageReply = self
-            .call(
-                hub,
-                &Request::BuildImage {
-                    registry: base_registry(),
-                    commands: dockerfile_commands(),
-                },
-            )
-            .await?;
-        let id = v.image_id;
-        super::save_base_image(hub.db(), "modal", &recipe, &id).await?;
-        Ok(id)
-    }
-
     fn tells_its_bill(&self) -> bool {
         true
     }
@@ -368,8 +313,11 @@ impl Provider for Modal {
     }
 
     async fn create(&self, hub: &Hub, req: CreateRequest) -> Result<String> {
-        let image = self.base_image(hub).await?;
-        self.start(hub, &image, req).await
+        let pull = Request::PullImage {
+            registry: IMAGE.into(),
+        };
+        let image: ImageReply = self.call(hub, &pull).await?;
+        self.start(hub, &image.image_id, req).await
     }
 
     fn sleeps(&self) -> bool {
@@ -511,7 +459,7 @@ mod tests {
                 case.name
             );
             match req {
-                Request::BuildImage { .. } | Request::Snapshot { .. } => {
+                Request::PullImage { .. } | Request::Snapshot { .. } => {
                     check_reply::<ImageReply>(case)
                 }
                 Request::Create { .. } => check_reply::<SandboxReply>(case),

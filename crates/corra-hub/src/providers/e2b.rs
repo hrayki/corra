@@ -13,7 +13,7 @@ use super::http::{
 };
 use super::{
     CreateRequest, Credential, Description, Kind, Provider, ProviderStatus, RUNNER_ONCE_SCRIPT,
-    hub_tag, with_sandbox_env,
+    hub_tag,
 };
 use crate::hub::Hub;
 use corra_proto::Machine;
@@ -281,7 +281,7 @@ pub fn create_request(template: &str, req: &CreateRequest, hub_tag: &str, timeou
         "timeout": timeout,
         "autoPause": true,
         "metadata": { "corra-hub": hub_tag, "corra-machine": req.machine.to_string() },
-        "envVars": env_map(&with_sandbox_env(&req.env)),
+        "envVars": env_map(&req.env),
     })
 }
 

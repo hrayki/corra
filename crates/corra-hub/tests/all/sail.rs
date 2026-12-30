@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, NewProject, ProjectChange};
-use corra_hub::providers::sail::{Sail, Waits, dockerfile};
+use corra_hub::providers::sail::{Sail, Waits};
 use corra_hub::providers::{CreateRequest, Provider, ProviderStatus, Size, hub_tag};
 use corra_proto::*;
 use serde_json::{Value, json};
@@ -42,30 +42,17 @@ fn answer_for(name: &str, sailbox: &Value) -> Response {
     ok(body)
 }
 
+#[derive(Default)]
 struct Cloud {
-    built: bool,
     has_app: bool,
     boxes: BTreeMap<String, Value>,
     script_fails: Option<&'static str>,
     first: VecDeque<(&'static str, Response)>,
 }
 
-impl Default for Cloud {
-    fn default() -> Self {
-        Cloud {
-            built: true,
-            has_app: false,
-            boxes: BTreeMap::new(),
-            script_fails: None,
-            first: VecDeque::new(),
-        }
-    }
-}
-
 impl Cloud {
     fn create(&mut self, asked: &Value) -> Response {
-        let ready = asked["image"]["base"].is_string() || self.built;
-        if !ready {
+        if asked["image"] != json!({ "base": "BASE_IMAGE_DEVBOX" }) {
             return answer("not_built");
         }
         let id = format!("sb_{}", self.boxes.len() + 1);
@@ -82,7 +69,7 @@ impl Cloud {
         reply
     }
 
-    fn exec(&mut self, asked: &Value) -> Response {
+    fn exec(&self) -> Response {
         let line = |text: &str| {
             let data = base64::engine::general_purpose::STANDARD.encode(text);
             json!({ "type": "stderr", "data": data, "seq": 1 }).to_string()
@@ -96,7 +83,6 @@ impl Cloud {
                 );
             }
             None => {
-                self.built |= asked["env"]["DOCKERFILE"].is_string();
                 events.push(
                     json!({ "type": "exit", "status": "succeeded", "return_code": 0 }).to_string(),
                 );
@@ -123,7 +109,7 @@ impl Cloud {
                 Some(b) => ok(b.clone()),
                 None => answer("missing"),
             },
-            (&Method::POST, ["sailboxes", _, "exec"]) => self.exec(&r.json()),
+            (&Method::POST, ["sailboxes", _, "exec"]) => self.exec(),
             (&Method::POST, ["sailboxes", id, action]) => {
                 let Some(b) = self.boxes.get_mut(*id) else {
                     return answer("missing");
@@ -250,6 +236,16 @@ async fn a_machine_is_made_paused_woken_at_its_new_size_and_deleted() {
     );
     let start = reqs[2].json();
     assert_eq!(start["env"]["CORRA_TOKEN"], "cm_secret");
+    let unit = start["env"]["CORRA_UNIT"].as_str().unwrap();
+    let boot = unit
+        .lines()
+        .find_map(|l| l.strip_prefix("ExecStart=:/bin/bash -c '"))
+        .and_then(|l| l.strip_suffix("'"))
+        .expect("systemd reads the boot script as one quoted argument");
+    assert!(
+        !boot.contains(['\'', '%', '\\']),
+        "systemd would change {boot}"
+    );
     assert!(
         !start["command"].to_string().contains("cm_secret"),
         "Sail lists the commands a machine ran"
@@ -298,55 +294,6 @@ async fn a_machine_is_made_paused_woken_at_its_new_size_and_deleted() {
         ProviderStatus::Gone
     );
     t.sail.destroy(&t.hub, "sb_unknown").await.unwrap();
-}
-
-#[tokio::test]
-async fn an_image_sail_doesnt_have_is_built_once_and_its_builder_deleted() {
-    let t = try_with(Cloud {
-        built: false,
-        ..Cloud::default()
-    })
-    .await;
-    let (one, two) = tokio::join!(
-        t.sail.create(&t.hub, req("8x16", None)),
-        t.sail.create(&t.hub, req("8x16", None))
-    );
-    assert_ne!(one.unwrap(), two.unwrap());
-    let reqs = take(&t.log);
-    let builds: Vec<&Req> = reqs
-        .iter()
-        .filter(|r| r.path.ends_with("/exec") && r.json()["env"]["DOCKERFILE"].is_string())
-        .collect();
-    assert_eq!(builds.len(), 1, "{:?}", lines(&reqs));
-    let build = builds[0].json();
-    assert_eq!(build["env"]["DOCKERFILE"], dockerfile());
-    assert!(!build["command"].to_string().contains("sk_test"));
-    let cloud = t.cloud.lock().unwrap();
-    let builder = cloud
-        .boxes
-        .values()
-        .find(|b| b["external_id"] == "image-builder")
-        .unwrap();
-    assert_eq!(builder["status"], "terminated");
-}
-
-#[tokio::test]
-async fn a_build_that_fails_passes_on_sails_reason_and_leaves_no_builder() {
-    let t = try_with(Cloud {
-        built: false,
-        script_fails: Some("sail.errors.ImageBuildError: apt-get failed"),
-        ..Cloud::default()
-    })
-    .await;
-    let e = t
-        .sail
-        .create(&t.hub, req("8x16", None))
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("apt-get failed"), "{e}");
-    let cloud = t.cloud.lock().unwrap();
-    assert!(cloud.boxes.values().all(|b| b["status"] == "terminated"));
 }
 
 #[tokio::test]

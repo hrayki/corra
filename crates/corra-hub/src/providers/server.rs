@@ -5,9 +5,7 @@ use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use corra_proto::*;
 
-use super::{
-    BASE_DOCKERFILE, CreateRequest, Credential, Description, Provider, ProviderStatus, tell_stage,
-};
+use super::{CreateRequest, Credential, Description, Provider, ProviderStatus, tell_stage};
 use crate::hub::{Hub, hash_token};
 use crate::rent;
 
@@ -86,24 +84,12 @@ const MASKED: &[&str] = &[
 ];
 
 pub fn base_system() -> BaseSystem {
-    let lines = |word: &str| -> Vec<&str> {
-        BASE_DOCKERFILE
-            .lines()
-            .filter_map(|l| l.strip_prefix(word))
-            .collect()
-    };
-    let mut script = format!(
-        "set -euo pipefail\nexport {}\ncd /root\napt-get update -q\napt-get install -yq --no-install-recommends systemd systemd-sysv dbus iproute2 iputils-ping\n",
-        lines("ENV ").join(" ")
-    );
-    for run in lines("RUN ") {
-        script.push_str(&format!("(\n{run}\n)\n"));
-    }
-    script.push_str(&format!(
-        "cat >/etc/systemd/system/corra-runner.service <<'CORRA_UNIT'\n{}CORRA_UNIT\nmkdir -p /etc/systemd/system/multi-user.target.wants\nln -sf ../corra-runner.service /etc/systemd/system/multi-user.target.wants/\nfor unit in {}; do ln -sf /dev/null \"/etc/systemd/system/$unit\"; done\n",
+    let script = format!(
+        "set -euo pipefail\nexport DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8\ncd /root\napt-get update -q\napt-get install -yq --no-install-recommends systemd systemd-sysv dbus iproute2 iputils-ping ca-certificates curl git\n\
+         cat >/etc/systemd/system/corra-runner.service <<'CORRA_UNIT'\n{}CORRA_UNIT\nmkdir -p /etc/systemd/system/multi-user.target.wants\nln -sf ../corra-runner.service /etc/systemd/system/multi-user.target.wants/\nfor unit in {}; do ln -sf /dev/null \"/etc/systemd/system/$unit\"; done\n",
         super::runner_unit(),
         MASKED.join(" ")
-    ));
+    );
     BaseSystem {
         key: hash_token(&script)[..32].to_string(),
         script,

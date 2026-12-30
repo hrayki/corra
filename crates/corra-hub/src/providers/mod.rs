@@ -19,12 +19,8 @@ use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use corra_proto::*;
 
-use rusqlite::OptionalExtension;
-
-use crate::db::{Db, NewMachine};
+use crate::db::NewMachine;
 use crate::hub::{EphemeralMachine, Fresh, Hub, hash_token, new_token};
-
-pub const BASE_DOCKERFILE: &str = include_str!("../../../../machines/base.Dockerfile");
 
 pub struct CreateRequest {
     pub name: String,
@@ -252,30 +248,6 @@ pub async fn hub_id(hub: &Hub) -> Result<String> {
         .await
 }
 
-async fn saved_base_image(db: &Db, provider: &str, recipe: &str) -> Result<Option<String>> {
-    let (provider, recipe) = (provider.to_string(), recipe.to_string());
-    db.read(move |c| {
-        c.query_row(
-            "SELECT image FROM base_images WHERE provider = ?1 AND recipe = ?2",
-            [provider, recipe],
-            |r| r.get(0),
-        )
-        .optional()
-    })
-    .await
-}
-
-async fn save_base_image(db: &Db, provider: &str, recipe: &str, image: &str) -> Result<()> {
-    let (provider, recipe, image) = (provider.to_string(), recipe.to_string(), image.to_string());
-    db.write(move |c| {
-        c.execute(
-            "INSERT INTO base_images (provider, recipe, image) VALUES (?1, ?2, ?3) ON CONFLICT(provider) DO UPDATE SET recipe = excluded.recipe, image = excluded.image",
-            [provider, recipe, image],
-        )
-        .map(|_| ())
-    }).await
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Size {
     pub cpu: u32,
@@ -351,9 +323,6 @@ pub trait Provider: Send + Sync {
     }
     fn max_lifetime(&self) -> Option<Duration> {
         None
-    }
-    async fn base_image(&self, _hub: &Hub) -> Result<String> {
-        bail!("{} has no images", self.name())
     }
     async fn create(&self, _hub: &Hub, _req: CreateRequest) -> Result<String> {
         bail!("{} can't create machines", self.name())
@@ -597,6 +566,16 @@ pub async fn await_runner(
     }
 }
 
+macro_rules! make_ready {
+    () => {
+        concat!(
+            "export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 IS_SANDBOX=1 DISABLE_AUTOUPDATER=1 PATH=\"$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH\"; ",
+            "m=; command -v curl >/dev/null || m=curl; command -v git >/dev/null || m=\"$m git\"; [ -s /etc/ssl/certs/ca-certificates.crt ] || m=\"$m ca-certificates\"; ",
+            "if [ -n \"$m\" ] && command -v apt-get >/dev/null; then a=\"env DEBIAN_FRONTEND=noninteractive apt-get -qq -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120\"; [ \"$(id -u)\" = 0 ] || a=\"sudo -n $a\"; $a update && $a install -y --no-install-recommends $m >/dev/null || echo \"could not install $m\" >&2; fi; "
+        )
+    };
+}
+
 macro_rules! fetch_runner {
     ($bin:literal) => {
         concat!(
@@ -606,47 +585,54 @@ macro_rules! fetch_runner {
         )
     };
 }
-pub(crate) use fetch_runner;
+
+macro_rules! runner_once {
+    ([$($ready:tt)*], $start:literal) => {
+        concat!(
+            "set -e; b=\"$HOME/.local/bin\"; mkdir -p \"$b\"; exec 9>\"$b/.corra-runner.lock\"; if command -v flock >/dev/null 2>&1; then flock -n 9 || { flock -w 60 9 || :; sleep 1; }; fi; ",
+            "if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; ",
+            $($ready)*,
+            fetch_runner!("$b/corra-runner"),
+            $start
+        )
+    };
+}
 
 pub fn boot_command() -> Vec<String> {
     let script = concat!(
         "set -e; ",
+        make_ready!(),
         fetch_runner!("/usr/local/bin/corra-runner"),
-        "exec /usr/local/bin/corra-runner"
+        "exec /usr/local/bin/corra-runner --managed"
     );
     vec!["bash".into(), "-c".into(), script.into()]
 }
 
 pub fn runner_unit() -> String {
-    let env: Vec<&str> = BASE_DOCKERFILE
-        .lines()
-        .filter_map(|l| l.strip_prefix("ENV "))
-        .collect();
     let boot = boot_command().pop().unwrap_or_default();
     format!(
         "[Unit]\nDescription=Corra runner\nAfter=network-online.target\nConditionPathExists=/etc/corra/runner.env\nStartLimitIntervalSec=0\n\n\
-         [Service]\nUser=root\nWorkingDirectory=/root\nEnvironment={}\nEnvironmentFile=/etc/corra/runner.env\nExecStart=:/bin/bash -c '{boot}'\n\
+         [Service]\nUser=root\nWorkingDirectory=/root\nEnvironmentFile=/etc/corra/runner.env\nExecStart=:/bin/bash -c '{boot}'\n\
          Restart=always\nRestartSec=2\nKillMode=process\nOOMPolicy=continue\nTasksMax=infinity\nLimitNOFILE=1048576\n\n\
-         [Install]\nWantedBy=multi-user.target\n",
-        env.join(" ")
+         [Install]\nWantedBy=multi-user.target\n"
     )
 }
 
-pub const RUNNER_ONCE_SCRIPT: &str = concat!(
-    "set -e; b=\"$HOME/.local/bin\"; mkdir -p \"$b\"; exec 9>\"$b/.corra-runner.lock\"; if command -v flock >/dev/null 2>&1; then flock -n 9 || { flock -w 60 9 || :; sleep 1; }; fi; if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; ",
-    fetch_runner!("$b/corra-runner"),
-    "export PATH=\"$b:$PATH\"; exec \"$b/corra-runner\" 9>&-"
+pub const RUNNER_ONCE_SCRIPT: &str =
+    runner_once!([make_ready!()], "exec \"$b/corra-runner\" --managed 9>&-");
+
+pub const RUNNER_IN_BACKGROUND_SCRIPT: &str = runner_once!(
+    [
+        "if pgrep -f \"[/]usr/local/bin/corra-runner\" >/dev/null 2>&1; then exit 0; fi; ",
+        make_ready!()
+    ],
+    "nohup \"$b/corra-runner\" --managed >/dev/null 2>&1 </dev/null 9>&- &"
 );
 
-pub const SANDBOX_ENV: &[(&str, &str)] = &[("IS_SANDBOX", "1"), ("DISABLE_AUTOUPDATER", "1")];
-
-pub fn with_sandbox_env(env: &[(String, String)]) -> Vec<(String, String)> {
-    SANDBOX_ENV
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .chain(env.iter().cloned())
-        .collect()
-}
+pub const PHONE_RUNNER_SCRIPT: &str = runner_once!(
+    ["export PATH=\"$b:$PATH\"; "],
+    "nohup \"$b/corra-runner\" --managed >/dev/null 2>&1 </dev/null 9>&- &"
+);
 
 pub async fn tell_stage(hub: &Hub, machine: MachineId, stage: &str) {
     match hub.db().machine(machine).await {

@@ -216,15 +216,18 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         before.remove("secrets");
         before.remove("swarms");
         before.remove("limit_readings");
+        before.remove("base_images");
         let workers = before.remove("swarm_workers");
+        let seeds = match before.contains_key("model_prices") {
+            true => seeded_prices(&path),
+            false => 0,
+        };
         let hub = migrate(dir.path()).await;
         assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION), "{name}");
         let after = row_counts(&path);
         *before.get_mut("projects").unwrap() += computers_alone;
-        if version < 42
-            && let Some(prices) = before.get_mut("model_prices")
-        {
-            *prices += seeded_prices(&path);
+        if let Some(prices) = before.get_mut("model_prices") {
+            *prices += seeded_prices(&path) - seeds;
         }
         if let Some(moving) = before.get_mut("moving").filter(|_| version < 44) {
             *moving = after["threads"];
@@ -1259,10 +1262,6 @@ async fn the_last_kv_records_move_into_tables_and_the_rest_is_dropped() {
     assert_eq!(
         strings("SELECT branch FROM default_branches WHERE repo = 'o/r'"),
         ["trunk"]
-    );
-    assert_eq!(
-        strings("SELECT provider || ' ' || recipe || ' ' || image FROM base_images"),
-        ["modal new im-new"]
     );
 }
 

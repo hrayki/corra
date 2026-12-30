@@ -7,7 +7,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use corra_hub::hub::HubRef;
 use corra_hub::providers::agent37::{Agent37, Waits};
 use corra_hub::providers::{CreateRequest, Provider, ProviderStatus, Size, hub_tag};
@@ -16,9 +16,7 @@ use serde_json::{Value, json};
 
 #[derive(Default)]
 struct Cloud {
-    note: String,
     next: u64,
-    builds: HashMap<String, Value>,
     instances: HashMap<String, Value>,
     idempotency: HashMap<String, String>,
     wake_reason: Value,
@@ -47,73 +45,6 @@ fn auth_sandbox(headers: &HeaderMap) -> bool {
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v == "sk_live_test")
         && headers.get("authorization").is_none()
-}
-
-async fn real_build(
-    State(c): S,
-    headers: HeaderMap,
-    axum::Json(b): axum::Json<Value>,
-) -> (StatusCode, axum::Json<Value>) {
-    assert!(auth_api(&headers));
-    let mut c = c.lock().unwrap();
-    let id = format!("tb_{}", c.next);
-    c.next += 1;
-    c.log.push(format!(
-        "build {} {}",
-        b["name"].as_str().unwrap(),
-        b["size_bytes"]
-    ));
-    let upload = format!("{}/upload/{id}", c.note);
-    c.builds.insert(
-        id.clone(),
-        json!({ "id": id, "name": b["name"], "status": "created" }),
-    );
-    (
-        StatusCode::CREATED,
-        axum::Json(
-            json!({ "id": id, "name": b["name"], "status": "created", "upload_url": upload }),
-        ),
-    )
-}
-
-async fn upload(State(c): S, Path(id): Path<String>, body: Bytes) -> StatusCode {
-    let mut c = c.lock().unwrap();
-    c.log.push(format!(
-        "upload {id} {} {}",
-        body.len(),
-        body.starts_with(&[0x1f, 0x8b])
-    ));
-    StatusCode::OK
-}
-
-async fn start_build(
-    State(c): S,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    axum::Json(_): axum::Json<Value>,
-) -> StatusCode {
-    assert!(auth_api(&headers));
-    let mut c = c.lock().unwrap();
-    c.log.push(format!("start build {id}"));
-    if let Some(b) = c.builds.get_mut(&id) {
-        b["status"] = json!("succeeded");
-        b["template"] = json!({ "name": "corra-base-test" });
-    }
-    StatusCode::OK
-}
-
-async fn build_status(
-    State(c): S,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Result<axum::Json<Value>, StatusCode> {
-    assert!(auth_api(&headers));
-    let c = c.lock().unwrap();
-    c.builds
-        .get(&id)
-        .cloned()
-        .map(axum::Json)
-        .ok_or(StatusCode::NOT_FOUND)
 }
 
 async fn create_instance(
@@ -321,6 +252,7 @@ async fn exec_instance(
     if let Some(url) = c.leak.clone() {
         return (StatusCode::FOUND, [(header::LOCATION, url)]).into_response();
     }
+    assert_eq!(b["user"], "root", "setup scripts install packages");
     let background = b["background"].as_bool().unwrap_or(false);
     c.log.push(format!(
         "exec {id} background={background} command={}",
@@ -338,16 +270,7 @@ async fn exec_instance(
 
 async fn fake() -> (String, Arc<Mutex<Cloud>>) {
     let cloud = Arc::new(Mutex::new(Cloud::default()));
-    let base = {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        format!("http://{}", listener.local_addr().unwrap())
-    };
-    cloud.lock().unwrap().note = base;
     let app = axum::Router::new()
-        .route("/template-builds", post(real_build))
-        .route("/template-builds/{id}", get(build_status))
-        .route("/template-builds/{id}/start", post(start_build))
-        .route("/upload/{id}", put(upload))
         .route("/instances", post(create_instance).get(list_instances))
         .route(
             "/instances/{id}",
@@ -363,7 +286,6 @@ async fn fake() -> (String, Arc<Mutex<Cloud>>) {
         .with_state(cloud.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    cloud.lock().unwrap().note = url.clone();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (url, cloud)
 }
@@ -410,30 +332,28 @@ async fn a_cloud_machine_is_made_from_the_base_slept_woken_and_deleted() {
     let (url, cloud) = fake().await;
     let waits = Waits {
         poll: Duration::from_millis(5),
-        build: Duration::from_secs(5),
+        start: Duration::from_secs(5),
     };
     let p = Agent37::with_urls(&url, &url, waits);
 
     let first = p.create(&hub, req("vm", "4x8")).await.unwrap();
     let log = take(&cloud);
-    assert!(log[0].starts_with("build corra-base-"), "{log:?}");
     assert!(
-        log[1].starts_with("upload tb_0 ") && log[1].ends_with(" true"),
+        log[0].starts_with("create agent37-base vm 4x8 disk=40 name=corra-p-abc-"),
         "{log:?}"
     );
-    assert!(log[2].starts_with("start build tb_0"), "{log:?}");
+    assert!(log[0].ends_with(r#"env="it's-secret""#), "{log:?}");
     assert!(
-        log[3].starts_with("create corra-base-test vm 4x8 disk=40 name=corra-p-abc-"),
+        log[1].starts_with(&format!("exec {first} background=false command=")),
         "{log:?}"
     );
-    assert!(log[3].ends_with(r#"env="it's-secret""#), "{log:?}");
-    assert_eq!(log.len(), 4, "{log:?}");
+    assert!(log[1].contains("/dist/runner"), "{log:?}");
+    assert_eq!(log.len(), 2, "{log:?}");
 
     p.create(&hub, req("container", "2x4")).await.unwrap();
     let log = take(&cloud);
-    assert_eq!(log.len(), 1, "the base was built again: {log:?}");
     assert!(
-        log[0].starts_with("create corra-base-test default 2x4 disk=12 name=corra-p-abc-"),
+        log[0].starts_with("create agent37-base default 2x4 disk=12 name=corra-p-abc-"),
         "{log:?}"
     );
 
@@ -718,7 +638,7 @@ async fn a_create_that_fails_while_waiting_is_deleted() {
 }
 
 #[tokio::test]
-async fn an_android_runner_start_that_fails_is_refused_and_deleted() {
+async fn a_runner_that_doesnt_start_on_a_new_machine_deletes_it() {
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(dir.path()).await;
     let (url, cloud) = fake().await;
@@ -729,19 +649,17 @@ async fn an_android_runner_start_that_fails_is_refused_and_deleted() {
         "truncated": false
     });
     let p = Agent37::with_api(&url, Duration::from_millis(5));
-    let err = p
-        .create(&hub, req("android", "4x8"))
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("couldn't fetch the runner"), "{err}");
-    let c = cloud.lock().unwrap();
-    assert!(c.instances.is_empty());
-    assert!(
-        c.log.iter().any(|l| l.starts_with("delete ")),
-        "{:?}",
-        c.log
-    );
+    for kind in ["android", "vm"] {
+        let err = p
+            .create(&hub, req(kind, "4x8"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("couldn't fetch the runner"), "{err}");
+        assert!(cloud.lock().unwrap().instances.is_empty());
+        let log = take(&cloud);
+        assert!(log.iter().any(|l| l.starts_with("delete ")), "{log:?}");
+    }
 }
 
 #[tokio::test]

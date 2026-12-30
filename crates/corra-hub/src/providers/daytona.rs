@@ -10,8 +10,8 @@ use super::http::{
     with_body,
 };
 use super::{
-    BASE_DOCKERFILE, CreateRequest, Credential, Description, Kind, Limits, Provider,
-    ProviderStatus, RUNNER_ONCE_SCRIPT, dns_name, hub_tag,
+    CreateRequest, Credential, Description, Kind, Limits, Provider, ProviderStatus,
+    RUNNER_ONCE_SCRIPT, dns_name, hub_tag,
 };
 use crate::hub::Hub;
 use corra_proto::Machine;
@@ -25,7 +25,6 @@ const LIFETIME_SECS: u64 = 24 * 3600;
 #[derive(Debug, Clone, Copy)]
 pub struct Waits {
     pub poll: Duration,
-    pub image: Duration,
     pub sandbox: Duration,
 }
 
@@ -33,7 +32,6 @@ impl Default for Waits {
     fn default() -> Self {
         Waits {
             poll: Duration::from_secs(2),
-            image: Duration::from_secs(20 * 60),
             sandbox: Duration::from_secs(3 * 60),
         }
     }
@@ -43,7 +41,6 @@ pub struct Daytona {
     api: String,
     http: Api,
     waits: Waits,
-    building: tokio::sync::Mutex<()>,
 }
 
 impl Default for Daytona {
@@ -62,7 +59,6 @@ impl Daytona {
             api: api.trim_end_matches('/').to_string(),
             http: Api::new(NAME, waits.poll),
             waits,
-            building: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -208,10 +204,9 @@ fn long_poll_ms(deadline: tokio::time::Instant) -> String {
         .to_string()
 }
 
-pub fn create_request(image: &str, req: &CreateRequest, hub_tag: &str) -> Value {
+pub fn create_request(req: &CreateRequest, hub_tag: &str) -> Value {
     json!({
         "name": dns_name(&req.name, 128),
-        "image": image,
         "labels": { "corra-hub": hub_tag, "corra-machine": req.machine.to_string() },
         "persistent": true,
         "cores_max": crate::pricing::daytona_cores(f64::from(req.size.cpu)),
@@ -222,13 +217,6 @@ pub fn create_request(image: &str, req: &CreateRequest, hub_tag: &str) -> Value 
             "idle_expiry_seconds": -1,
         },
         "wait_seconds": 0,
-    })
-}
-
-pub fn image_request(dockerfile: &str) -> Value {
-    json!({
-        "name": format!("corra-base-{}", &crate::hub::hash_token(dockerfile)[..12]),
-        "dockerfile": dockerfile,
     })
 }
 
@@ -289,13 +277,13 @@ impl Provider for Daytona {
     fn describe(&self) -> Description {
         Description {
             label: "Daytona",
-            about: "Cloud microVMs built from Corra's base image.",
+            about: "Cloud microVMs billed on the CPU, memory and disk they use.",
             keys_url: Some("https://app.daytona.com/dashboard/keys"),
             credentials: &[
                 Credential {
                     name: "daytona.api_key",
                     label: "API key",
-                    hint: "A project key with write and delete on sandboxes and write on images.",
+                    hint: "A project key with write and delete on sandboxes.",
                     optional: false,
                     check: None,
                 },
@@ -341,72 +329,14 @@ impl Provider for Daytona {
         Some(Duration::from_secs(LIFETIME_SECS))
     }
 
-    async fn base_image(&self, hub: &Hub) -> Result<String> {
-        let recipe = format!(
-            "{}:{}",
-            self.base(hub).await?,
-            crate::hub::hash_token(BASE_DOCKERFILE)
-        );
-        if let Some(id) = super::saved_base_image(hub.db(), "daytona", &recipe).await? {
-            return Ok(id);
-        }
-        let _guard = self.building.lock().await;
-        if let Some(id) = super::saved_base_image(hub.db(), "daytona", &recipe).await? {
-            return Ok(id);
-        }
-        let op = self
-            .api(
-                hub,
-                Method::POST,
-                "/images",
-                &[],
-                Some(image_request(BASE_DOCKERFILE)),
-            )
-            .await?;
-        let id = op["id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("Daytona sent no image id"))?
-            .to_string();
-        let deadline = tokio::time::Instant::now() + self.waits.image;
-        loop {
-            let v = self
-                .api(
-                    hub,
-                    Method::GET,
-                    &format!("/images/{id}"),
-                    &[
-                        ("wait", "ready".into()),
-                        ("timeout_ms", long_poll_ms(deadline)),
-                    ],
-                    None,
-                )
-                .await?;
-            match v["status"].as_str().unwrap_or_default() {
-                "ready" => break,
-                "failed" => bail!(
-                    "Daytona couldn't build Corra's base image: {}",
-                    v["error"].as_str().unwrap_or("no reason given")
-                ),
-                _ => {}
-            }
-            if tokio::time::Instant::now() >= deadline {
-                bail!("Daytona took too long to build Corra's base image");
-            }
-            tokio::time::sleep(self.waits.poll).await;
-        }
-        super::save_base_image(hub.db(), "daytona", &recipe, &id).await?;
-        Ok(id)
-    }
-
     async fn create(&self, hub: &Hub, req: CreateRequest) -> Result<String> {
-        let image = self.base_image(hub).await?;
         let op = self
             .api(
                 hub,
                 Method::POST,
                 "/sandboxes",
                 &[],
-                Some(create_request(&image, &req, &hub_tag(hub).await?)),
+                Some(create_request(&req, &hub_tag(hub).await?)),
             )
             .await?;
         let id = op["id"]

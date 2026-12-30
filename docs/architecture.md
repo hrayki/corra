@@ -57,8 +57,7 @@
   `crates/corra-sign` signs releases with hybrid ML-DSA-87 and P-384 keys (its `corra-sign` binary makes keys, signs and
   verifies) and holds the one check of a release, its version name, `SHA256SUMS` and signature, that the launcher, hub
   and runner use. `scripts/release` is the one recipe for a release's version name, files, sums and signature; CI calls
-  it for each part. `helpers/modal` is a small Go helper since Modal's SDK has no Rust version, and `machines` holds the
-  base image's Dockerfile.
+  it for each part. `helpers/modal` is a small Go helper since Modal's SDK has no Rust version.
 
 The harnesses and sandboxes Corra supports, and what's particular to each, are in [providers.md](providers.md).
 
@@ -490,6 +489,13 @@ one. A runner from before API 13 gets the line as text. A `/compact` goes as it 
 
 ## A project's setup
 
+Every cloud machine starts from its provider's own ready-made image; Corra builds none. The hub's start script
+(`providers/mod.rs`) installs git, curl and the CA certificates with `apt` where the image lacks them, as root or through
+`sudo`, sets the environment agents expect (`LANG`, `IS_SANDBOX`, no self-updates, `~/.local/bin` and mise's shims on
+`PATH`), then fetches the runner from the hub and starts it with `--managed`. The runner gives git a name and email for
+commits when the machine has none. Anything else a project needs, like a compiler where the image has none, is its setup
+script's to install.
+
 A project names its repos, its rules (what its agents read first), its env vars and an optional setup script. The hub
 keeps them and hands them to the project's machine, which applies them when it's made and at each wake, again when
 the project changes while the machine is awake, and on **Run again** under Last setup. A message that woke the machine
@@ -502,7 +508,9 @@ The runner clones the repos into folders that are missing or empty, and leaves a
 as it is, saying so in the log. It clones several at once, as many as a quarter of the box's memory allows at 256 MiB
 each, up to one per core, and tries a clone that moved nothing for a minute again. It trusts each repo's own mise config
 files by name and installs their tools, then runs the script with `bash -e` in the project folder, with the project's
-env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR`. The shared skills install meanwhile. Two projects can be set up at
+env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR`. The shared skills install meanwhile. A cloud machine without mise gets
+the newest from npm into `~/.local/bin` once a repo has a mise config or the script names mise, along with `libatomic1`,
+which Node's own builds need and small images lack. Two projects can be set up at
 once, but their scripts run one after the other, since both may use the machine's package manager.
 The script runs again when it changes, on **Run again**, and at the next setup after it failed, so it has to be safe to
 run twice. In the script, `MISE_GLOBAL_CONFIG_FILE` names a new file in `~/.corra/setup/<project id>/`, so what it
@@ -1063,9 +1071,13 @@ version: a new one takes effect when a session starts. A version that failed to 
 when you ask. On a paired computer the runner keeps its own copy of every agent
 under `~/.corra`: that check also fetches one for each agent the user has, and a thread's start installs an agent nobody
 has. The user's copy runs until then and is never changed; both read the same login, settings and sessions. Codex comes
-straight from its platform package on npm, so it needs no Node. On a cloud machine an agent the project's own setup
-installed stays the one in use: the runner only reports the newer version, and Update runs that agent's own updater. An
-agent named by `CORRA_CLAUDE_BIN`, `CORRA_CODEX_BIN`, `CORRA_OPENCODE_BIN` or `CORRA_AGY_BIN` is never replaced either.
+straight from its platform package on npm, so it needs no Node. On a cloud machine every agent installs the same way, the
+first time a thread there needs it, and also into `~/.corra`. Providers ship old agents in their machines, so at a
+machine's first start, before its setup, the runner notes the agents already there with their size and date
+(`~/.corra/came-with.json`, in `agents/came_with.rs`) and passes over them from then on, unless the file changes. An
+agent the project's own setup installed stays the one in use: the runner only reports the newer version, and Update runs
+that agent's own updater, which ends with an error when it asks a question nobody can answer. An agent named by
+`CORRA_CLAUDE_BIN`, `CORRA_CODEX_BIN`, `CORRA_OPENCODE_BIN` or `CORRA_AGY_BIN` is never replaced either.
 
 On a paired computer that uses its own logins, a Claude Code thread first asks `claude auth status`. When that says
 nobody is signed in, or the last turn there failed for its login, the thread runs `claude auth login`, shows its link in
@@ -1121,7 +1133,7 @@ take the name. Such a thread has nowhere to run: the hub refuses its messages an
 sessions stay on it.
 
 A new thread shows its first message as its title until a real one comes: the agent's own, from ACP's
-`session_info_update`, for the agents that name their sessions (Antigravity, Codex and OpenCode), or else one a
+`session_info_update`, for the agents that name their sessions (Antigravity and OpenCode), or else one a
 throwaway session writes on the cheapest model of the thread's agent (`HarnessInfo.title_model`: Claude Haiku 5.5,
 Gemini 4 Hydrogen at low effort, GPT-6 Luna), when it has one. The hub waits 90 seconds for an agent's own title before
 it asks, and a title never replaces a name the thread got some other way. A throwaway session runs in its own temporary

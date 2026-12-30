@@ -47,8 +47,9 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   from the third retry on. OpenCode reports its compactions, which show in the timeline like Claude Code's and Codex's;
   Antigravity doesn't report its own.
 
-The runner keeps its own copies of all four up to date, under `~/.corra/` on a paired computer. An agent a cloud
-project's setup installed is used instead and left alone; the project page says when a newer version is out. See Updates
+The runner keeps its own copies of all four up to date, under `~/.corra/`. An agent a cloud project's setup installed is
+used instead and left alone; the project page says when a newer version is out. One that a provider's image ships is
+passed over. See Updates
 in [architecture.md](architecture.md).
 
 Antigravity and OpenCode share one ACP client in the runner (`agents/acp/`); what differs between them is in each one's
@@ -131,17 +132,18 @@ A project's page picks its provider and size, and can change them later. The res
   billed on what it uses. Asleep, it's a snapshot of its disk, which can wake as either kind. A machine lives 24 hours
   at most, so one still awake is put to sleep before then, even mid-turn. Modal rewrites `/etc/resolv.conf` on every
   boot and can't write through a link, so before a machine sleeps the helper turns that file back into a plain one.
+  Modal's API has no default image for the Go SDK the helper uses, so a machine starts from Docker's official
+  `buildpack-deps:noble`, unchanged: Ubuntu 24.04 with git, curl and compilers. Modal keeps it after the first machine.
 - **Sprites** (Fly.io): supported, on Sprites 2. An organization that used Sprites before December 2026 has to turn on
   Sprites 2 in its settings on fly.io first; Corra says so when it gets a sprite of the old version. Sprites 2 runs in
   Virginia only, and Fly's Free plan allows 3 sprites in all. A sprite has 8 CPUs, 8 GB of memory and 100 GB of disk, so
   Corra offers no sizes. The runner runs as a sprite service. Corra turns the sprite's own sleep off, since it would
   come 30 seconds after the last command and an outgoing WebSocket doesn't count. Asleep, a sprite is suspended with its
   memory, so programs carry on when it wakes; when Fly can't keep the memory, it starts from its disk.
-- **Daytona**: supported, on its current API at `api.daytona.com`, or the address in `daytona.api_url`. Corra builds its
-  base image there once, as a named image, and makes persistent sandboxes from it that boot with the project's CPUs and
+- **Daytona**: supported, on its current API at `api.daytona.com`, or the address in `daytona.api_url`. Corra makes
+  persistent sandboxes from Daytona's default Linux image, which has no compilers, that boot with the project's CPUs and
   memory (a Daytona core is two CPUs). Its API can't resize a sandbox or set its disk, so a new size applies to the next
-  machine and there's no disk choice. It waits up to 20 minutes for the base image and 3 minutes for a sandbox to start
-  or stop. Asleep, a sandbox is stopped and keeps its disk. It's stopped 24 hours after it starts, so one still awake is
+  machine and there's no disk choice. It waits up to 3 minutes for a sandbox to start or stop. Asleep, a sandbox is stopped and keeps its disk. It's stopped 24 hours after it starts, so one still awake is
   put to sleep before then.
 - **E2B**: supported, on `e2b.app` or the domain in `e2b.domain`, such as a self-hosted E2B. The API is at
   `api.<domain>`, and sandboxes at `sandbox.<domain>` on E2B's own domains or `49983-<id>.<domain>` on any other. A
@@ -151,8 +153,9 @@ A project's page picks its provider and size, and can change them later. The res
   restored is rebooted from its disk. Corra asks for 24 hours with auto-pause, the most E2B allows on Pro; when the
   team's plan allows less, as Hobby's hour does, it asks for that. One still awake is put to sleep before its time runs
   out.
-- **Agent37**: supported, on `api.agent37.com`. Corra builds its base image there once, as a template, and makes a
-  persistent VM, a performance VM or a lighter container from it, picked per project. A performance VM holds its cores
+- **Agent37**: supported, on `api.agent37.com`. Corra makes a persistent VM, a performance VM or a lighter container from
+  Agent37's own `agent37-base` template, picked per project, and starts the runner in it as root, with its home in
+  `/home/node`, the disk Agent37 keeps when a template is updated. A performance VM holds its cores
   for it alone, for builds and other sustained CPU, and costs 4 times a container while awake. Agent37 takes whole sizes
   only (CPUs × GB): a container is 2×4, 4×8, 4×16 or 4×32; a VM is any of those or 2×8, 8×32 or 8×64; a performance VM
   is any container size or 8×64; the picker offers just those. Disks can be chosen from 2 GB up to each size's cap: a
@@ -163,12 +166,10 @@ A project's page picks its provider and size, and can change them later. The res
   billed while it sleeps. Agent37 also runs the hub's Android phone (see [architecture.md](architecture.md#the-phone)).
 - **Sail**: supported, on `sailbox-api.sailresearch.com`, always in its `us-east` region. A machine is a full VM
   (Docker, FUSE and systemd work, KVM doesn't) that grows on demand up to the project's CPU, memory and disk limits and
-  is billed on what it uses while awake. It starts from Corra's base image with systemd added, where a `corra-runner`
-  service starts the runner at every boot, so a machine that reboots or comes back without its memory recovers on its
-  own. Sail's HTTP API can't build an image, only refuse one it doesn't have. When it does, Corra makes a small Sail
-  machine, has Sail's Python SDK build the image there with the hub's Sail key, and deletes that machine. An image that
-  changed or that Sail no longer has is built again the same way, so there's nothing saved to expire. Each hub keeps its
-  machines in a Sail app of its own, `corra-<hub>`. The machine's token goes in through a command's environment, not the
+  is billed on what it uses while awake. It starts from Sail's own devbox image: Debian 12 with systemd, Docker, compilers
+  and mise. Sail's plain image has no systemd, and one with it added would have to be built with Sail's SDK. The hub adds a
+  `corra-runner` service, which starts the runner at every boot, so a machine that reboots or comes back without its
+  memory recovers on its own. Each hub keeps its machines in a Sail app of its own, `corra-<hub>`. The machine's token goes in through a command's environment, not the
   machine's, which anyone in the Sail account can read. Asleep, a machine is paused with its memory and costs nothing;
   Sail's own automatic sleep is off, and `pause` is used because a machine put to `sleep` could wake on its own. A new
   size applies at the next wake without restarting programs, and a disk only grows. Usage shows what Sail's spend API says
@@ -181,7 +182,8 @@ A project's page picks its provider and size, and can change them later. The res
   for heavy work, within the limits in Settings › Machines. Docker and systemd work inside a machine; KVM doesn't.
   Asleep, a machine is frozen and its memory goes to swap where there is some, so programs carry on when it wakes; a
   server that restarts starts its machines from their disks. A rented server costs the same whether its machines sleep
-  or not, until you delete it. Advin Servers' orders sometimes fail or come hours late; Corra cancels what still comes.
+  or not, until you delete it. Its machines start from Ubuntu 24.04's base system with systemd, git and curl, and no
+  compilers. Advin Servers' orders sometimes fail or come hours late; Corra cancels what still comes.
   Its key has to be a team's, for a team billed by the hour. Corra keeps no copy of a machine's disk, so what isn't
   pushed is lost with the server. How it works is in [architecture.md](architecture.md#a-server-split-into-machines).
 - **Paired machine**: supported. Any Linux computer running the runner, paired with a one-time code as in

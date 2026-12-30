@@ -10,7 +10,7 @@ use super::http::{
 };
 use super::{
     CreateRequest, Credential, Description, Kind, Provider, ProviderStatus, RUNNER_ONCE_SCRIPT,
-    dns_name, runner_label, with_sandbox_env,
+    dns_name, runner_label,
 };
 use crate::hub::Hub;
 use corra_proto::Machine;
@@ -137,7 +137,7 @@ pub fn service_request(env: &[(String, String)]) -> Value {
     json!({
         "process": {
             "argv": ["bash", "-c", RUNNER_ONCE_SCRIPT],
-            "env": env_map(&with_sandbox_env(env)),
+            "env": env_map(env),
         },
         "restart": "always",
     })

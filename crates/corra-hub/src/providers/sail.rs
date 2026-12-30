@@ -3,16 +3,14 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use base64::Engine;
-use corra_proto::{Machine, MachineId};
+use corra_proto::Machine;
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 
-use super::http::{
-    Api, ApiError, code_of, env_map, every_page, secret, status_of, unless_gone, with_body,
-};
+use super::http::{Api, ApiError, env_map, every_page, secret, status_of, unless_gone, with_body};
 use super::{
-    BASE_DOCKERFILE, CreateRequest, Credential, Description, DiskRange, Kind, Limits, MachineGone,
-    Provider, ProviderStatus, hub_tag, tell_stage,
+    CreateRequest, Credential, Description, DiskRange, Kind, Limits, MachineGone, Provider,
+    ProviderStatus, hub_tag, runner_unit,
 };
 use crate::hub::Hub;
 use crate::timestamps::{parse_rfc3339_ms, rfc3339};
@@ -23,19 +21,22 @@ const BILLING: &str = "https://app.sailresearch.com/billing";
 const NAME: &str = "Sail";
 const KEY: &str = "sail.api_key";
 const REGION: &str = "us-east";
-const SDK: &str = "sail==0.26.0";
+const IMAGE: &str = "BASE_IMAGE_DEVBOX";
 const CPUS: &[u32] = &[1, 2, 4, 8, 16, 32, 64];
 const MEMORY_GB: &[u32] = &[4, 8, 16, 32, 64, 128, 256];
 pub const DEFAULT_DISK_GB: u32 = 128;
-const BUILD_IMAGE: &str = "set -e; python3 -m pip install -q --break-system-packages --root-user-action=ignore \"$SAIL_SDK\"; exec python3 -c 'import os, sail; sail.Image.from_dockerfile(contents=os.environ[\"DOCKERFILE\"]).with_systemd().build()'";
-const START_RUNNER: &str = "set -e; umask 077; f=/etc/corra/runner.env; mkdir -p /etc/corra; printf 'CORRA_HUB=%s\\nCORRA_TOKEN=%s\\n' \"$CORRA_HUB\" \"$CORRA_TOKEN\" > $f.new; if cmp -s $f $f.new; then rm $f.new; systemctl start corra-runner; else mv $f.new $f; systemctl restart corra-runner; fi";
+const START_RUNNER: &str = concat!(
+    "set -e; umask 077; f=/etc/corra/runner.env; u=/etc/systemd/system/corra-runner.service; mkdir -p /etc/corra; ",
+    "printf 'CORRA_HUB=%s\\nCORRA_TOKEN=%s\\n' \"$CORRA_HUB\" \"$CORRA_TOKEN\" > $f.new; ",
+    "if ! printf %s \"$CORRA_UNIT\" | cmp -s - $u; then printf %s \"$CORRA_UNIT\" > $u; chmod 644 $u; rm -f /usr/sbin/policy-rc.d; systemctl mask -q --now apt-daily.timer apt-daily-upgrade.timer; systemctl daemon-reload; systemctl enable -q corra-runner; fi; ",
+    "if cmp -s $f $f.new; then rm $f.new; systemctl start corra-runner; else mv $f.new $f; systemctl restart corra-runner; fi"
+);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Waits {
     pub poll: Duration,
     pub retry: Duration,
     pub settle: Duration,
-    pub build: Duration,
 }
 
 impl Default for Waits {
@@ -44,7 +45,6 @@ impl Default for Waits {
             poll: Duration::from_secs(1),
             retry: Duration::from_secs(2),
             settle: Duration::from_secs(10 * 60),
-            build: Duration::from_secs(45 * 60),
         }
     }
 }
@@ -54,7 +54,6 @@ pub struct Sail {
     apps: String,
     http: Api,
     waits: Waits,
-    building: tokio::sync::Mutex<()>,
 }
 
 impl Default for Sail {
@@ -74,7 +73,6 @@ impl Sail {
             apps: apps.trim_end_matches('/').to_string(),
             http: Api::new(NAME, waits.retry).repeating(),
             waits,
-            building: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -178,64 +176,6 @@ impl Sail {
         outcome(&events).map_err(|why| anyhow!(why))
     }
 
-    async fn build(&self, hub: &Hub, app: &str) -> Result<()> {
-        let made = self
-            .call(
-                hub,
-                Method::POST,
-                "/sailboxes",
-                Some(json!({
-                    "app_id": app,
-                    "name": "corra-image-builder",
-                    "external_id": "image-builder",
-                    "region": REGION,
-                    "image": { "base": "BASE_IMAGE_DEBIAN" },
-                    "vcpu_count": 2,
-                    "memory_limit_gib": 4,
-                    "state_disk_limit_gib": 8,
-                    "auto_sleep": { "automatic": false },
-                    "max_lifetime_seconds": self.waits.build.as_secs() + 600,
-                })),
-            )
-            .await?;
-        let id = id_of(&made)?;
-        let built = async {
-            self.first_up(hub, &id, made).await?;
-            let mut env = Map::new();
-            env.insert("SAIL_API_KEY".into(), secret(hub, KEY).await?.into());
-            env.insert("SAIL_SDK".into(), SDK.into());
-            env.insert("DOCKERFILE".into(), dockerfile().into());
-            self.run(hub, &id, BUILD_IMAGE, env, self.waits.build).await
-        }
-        .await;
-        self.destroy_unstarted(hub, &id).await;
-        built.map_err(|e| {
-            anyhow!("Sail couldn't build the image Corra's machines start from: {e:#}")
-        })
-    }
-
-    async fn make(&self, hub: &Hub, machine: MachineId, app: &str, body: &Value) -> Result<Value> {
-        let post = || self.call(hub, Method::POST, "/sailboxes", Some(body.clone()));
-        match post().await {
-            Err(e) if not_built(&e) => {}
-            r => return r,
-        }
-        tell_stage(
-            hub,
-            machine,
-            "Building the image Sail's machines start from, which takes a minute or two the first time…",
-        )
-        .await;
-        let _building = self.building.lock().await;
-        match post().await {
-            Err(e) if not_built(&e) => {}
-            r => return r,
-        }
-        self.build(hub, app).await?;
-        tell_stage(hub, machine, "Starting Sail machine…").await;
-        post().await
-    }
-
     async fn resume(&self, hub: &Hub, id: &str) -> Result<Value> {
         let v = self
             .call(hub, Method::POST, &format!("/sailboxes/{id}/resume"), None)
@@ -278,15 +218,11 @@ impl Sail {
     }
 
     async fn start_runner(&self, hub: &Hub, id: &str, env: &[(String, String)]) -> Result<()> {
-        self.run(
-            hub,
-            id,
-            START_RUNNER,
-            env_map(env),
-            Duration::from_secs(180),
-        )
-        .await
-        .map_err(|e| anyhow!("the runner didn't start on the Sail machine: {e:#}"))
+        let mut env = env_map(env);
+        env.insert("CORRA_UNIT".into(), runner_unit().into());
+        self.run(hub, id, START_RUNNER, env, Duration::from_secs(180))
+            .await
+            .map_err(|e| anyhow!("the runner didn't start on the Sail machine: {e:#}"))
     }
 }
 
@@ -302,13 +238,6 @@ fn id_of(v: &Value) -> Result<String> {
 
 fn passing(status: &str) -> bool {
     matches!(status, "creating" | "pausing" | "resuming" | "terminating")
-}
-
-fn not_built(e: &anyhow::Error) -> bool {
-    status_of(e) == Some(409)
-        && code_of(e) == Some("failed_precondition")
-        && e.downcast_ref::<ApiError>()
-            .is_some_and(|a| a.message.contains("has not been built"))
 }
 
 fn plainly(e: anyhow::Error) -> anyhow::Error {
@@ -423,15 +352,6 @@ fn outcome(events: &str) -> std::result::Result<(), String> {
         }
     }
     Err("Sail stopped answering before it was done".into())
-}
-
-pub fn dockerfile() -> String {
-    format!(
-        "{}\nCOPY <<'EOF' /etc/systemd/system/corra-runner.service\n{}EOF\n\
-         RUN cd /etc/systemd/system && mkdir -p multi-user.target.wants && ln -s ../corra-runner.service multi-user.target.wants/ && ln -sf /dev/null apt-daily.timer && ln -sf /dev/null apt-daily-upgrade.timer && printf '#!/bin/sh\\nexit 0\\n' > /usr/sbin/policy-rc.d && chmod +x /usr/sbin/policy-rc.d\n",
-        BASE_DOCKERFILE.trim_end(),
-        super::runner_unit()
-    )
 }
 
 impl Sail {
@@ -589,13 +509,15 @@ impl Provider for Sail {
             "name": req.name,
             "external_id": req.machine.to_string(),
             "region": REGION,
-            "image": { "dockerfile": { "dockerfile": dockerfile() }, "systemd": true },
+            "image": { "base": IMAGE },
             "vcpu_count": req.size.cpu,
             "memory_limit_gib": req.size.memory_gb,
             "state_disk_limit_gib": req.disk_gb.unwrap_or(DEFAULT_DISK_GB),
             "auto_sleep": { "automatic": false },
         });
-        let made = self.make(hub, req.machine, &app, &body).await?;
+        let made = self
+            .call(hub, Method::POST, "/sailboxes", Some(body))
+            .await?;
         let id = id_of(&made)?;
         let started = async {
             self.first_up(hub, &id, made).await?;

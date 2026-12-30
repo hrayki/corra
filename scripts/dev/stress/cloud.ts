@@ -92,7 +92,6 @@ export class Cloud {
   private readonly opts: CloudOptions;
   private server: http.Server;
   private waiting = new Set<() => void>();
-  private images = new Map<string, string>();
   private failing: Random;
 
   private constructor(opts: CloudOptions) {
@@ -204,12 +203,6 @@ export class Cloud {
       at.method === method &&
       parts.length === want.length &&
       want.every((w, i) => w === "*" || w === parts[i]);
-    if (on("POST", "images")) {
-      this.images.set(body.name, "ready");
-      return { id: body.name, status: "ready" };
-    }
-    if (on("GET", "images", "*"))
-      return { id: parts[1], status: this.images.get(parts[1]) ?? "failed" };
     if (on("POST", "sandboxes")) return this.create(body);
     if (on("GET", "sandboxes", "search") || on("GET", "sandboxes"))
       return { sandboxes: this.live().map((b) => this.shown(b)) };

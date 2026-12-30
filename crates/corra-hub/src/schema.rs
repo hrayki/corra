@@ -199,6 +199,7 @@ const MIGRATIONS: &[Migration] = &[
     queue_for_this_turn,
     turns_threads_started_in,
     servers_agents_rent,
+    no_base_images_and_gpt_prices,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2346,6 +2347,25 @@ fn servers_agents_rent(tx: &Transaction) -> Result<()> {
          CREATE INDEX agent_rentals_by_thread ON agent_rentals(thread);
          ALTER TABLE settings ADD COLUMN max_rented_servers INTEGER NOT NULL DEFAULT 2;
          ALTER TABLE settings ADD COLUMN max_rental_cost INTEGER NOT NULL DEFAULT 50;",
+    )?;
+    Ok(())
+}
+
+fn no_base_images_and_gpt_prices(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "DROP TABLE base_images;
+         INSERT OR REPLACE INTO model_prices (provider, model, input, output, cache_read, cache_write) VALUES
+           ('corra-seed', 'gpt-6.3-astra', 8.0, 40.0, 0.40, 10.0),
+           ('corra-seed', 'gpt-6.2-astra', 8.0, 40.0, 0.40, 10.0),
+           ('corra-seed', 'gpt-6.2-sol', 2.0, 10.0, 0.10, 2.5),
+           ('corra-seed', 'gpt-6.1-sol', 2.0, 10.0, 0.10, 2.5),
+           ('corra-seed', 'gpt-6.1-terra', 1.0, 5.0, 0.05, 1.25),
+           ('corra-seed', 'gpt-6-astra', 10.0, 50.0, 1.0, 12.5),
+           ('corra-seed', 'gpt-6-sol', 2.0, 10.0, 0.20, 2.5),
+           ('corra-seed', 'gpt-6-luna', 0.10, 0.50, 0.01, 0.125),
+           ('corra-seed', 'gpt-5.6-sol', 5.0, 30.0, 0.50, 6.25),
+           ('corra-seed', 'gpt-5.6-terra', 2.0, 12.0, 0.20, 2.5),
+           ('corra-seed', 'gpt-5.6-luna', 0.20, 1.20, 0.02, 0.25);",
     )?;
     Ok(())
 }

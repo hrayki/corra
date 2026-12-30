@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use super::http::{Api, SLEEPS_WITHIN, secret, unless_gone, with_body, within};
 use super::{
-    BASE_DOCKERFILE, CreateRequest, Credential, Description, Kind, Limits, Provider,
-    ProviderStatus, ShapeDiskRange, boot_command, dns_name, fetch_runner, hub_tag,
+    CreateRequest, Credential, Description, Kind, Limits, PHONE_RUNNER_SCRIPT, Provider,
+    ProviderStatus, RUNNER_IN_BACKGROUND_SCRIPT, ShapeDiskRange, dns_name, hub_tag,
 };
 use crate::hub::Hub;
 use corra_proto::Machine;
@@ -130,28 +130,18 @@ const PERFORMANCE_DISK_SHAPES: &[ShapeDiskRange] = &[
 ];
 const ANDROID_DISK_GB: u32 = 20;
 pub const ANDROID_TEMPLATE: &str = "agent37-android";
-const ANDROID_RUNNER_ONCE_SCRIPT: &str = concat!(
-    "set -e; b=\"$HOME/.local/bin\"; mkdir -p \"$b\"; exec 9>\"$b/.corra-runner.lock\"; if command -v flock >/dev/null 2>&1; then flock -n 9 || { flock -w 60 9 || :; sleep 1; }; fi; if pgrep -f \"^$b/corra-runner\" >/dev/null 2>&1; then exit 0; fi; ",
-    fetch_runner!("$b/corra-runner"),
-    "export PATH=\"$b:$PATH\"; nohup \"$b/corra-runner\" >/dev/null 2>&1 </dev/null 9>&- &"
-);
-const BASE_RUNNER_ONCE_SCRIPT: &str = concat!(
-    "set -e; exec 9>\"/usr/local/bin/.corra-runner.lock\"; if command -v flock >/dev/null 2>&1; then flock -n 9 || { flock -w 60 9 || :; sleep 1; }; fi; if pgrep -f \"^/usr/local/bin/corra-runner\" >/dev/null 2>&1; then exit 0; fi; ",
-    fetch_runner!("/usr/local/bin/corra-runner"),
-    "nohup /usr/local/bin/corra-runner >/dev/null 2>&1 </dev/null 9>&- &"
-);
-
+pub const BASE_TEMPLATE: &str = "agent37-base";
 #[derive(Debug, Clone, Copy)]
 pub struct Waits {
     pub poll: Duration,
-    pub build: Duration,
+    pub start: Duration,
 }
 
 impl Default for Waits {
     fn default() -> Self {
         Waits {
             poll: Duration::from_secs(5),
-            build: Duration::from_secs(50 * 60),
+            start: Duration::from_secs(10 * 60),
         }
     }
 }
@@ -171,7 +161,6 @@ pub struct Agent37 {
     sandbox: String,
     http: Api,
     waits: Waits,
-    building: tokio::sync::Mutex<()>,
 }
 
 impl Default for Agent37 {
@@ -202,7 +191,6 @@ impl Agent37 {
             sandbox: sandbox.trim_end_matches('/').to_string(),
             http: Api::new(NAME, waits.poll),
             waits,
-            building: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -356,7 +344,7 @@ impl Agent37 {
     }
 
     async fn wait_running(&self, hub: &Hub, id: &str, mut current: Value) -> Result<Value> {
-        let deadline = tokio::time::Instant::now() + self.waits.build;
+        let deadline = tokio::time::Instant::now() + self.waits.start;
         loop {
             let status = current["status"].as_str().unwrap_or("running");
             match status {
@@ -376,11 +364,14 @@ impl Agent37 {
         }
     }
 
-    async fn start_runner(&self, hub: &Hub, id: &str, current: &Value, script: &str) -> Result<()> {
+    async fn start_runner(&self, hub: &Hub, id: &str, current: &Value, kind: &str) -> Result<()> {
         self.wait_running(hub, id, current.clone()).await?;
-        let answer = self
-            .exec(hub, id, json!({ "command": script, "background": false }))
-            .await?;
+        let script = match kind {
+            "android" => PHONE_RUNNER_SCRIPT,
+            _ => RUNNER_IN_BACKGROUND_SCRIPT,
+        };
+        let asked = json!({ "command": script, "user": "root", "background": false });
+        let answer = self.exec(hub, id, asked).await?;
         let code = answer["exit_code"]
             .as_i64()
             .ok_or_else(|| anyhow!("Agent37 didn't report the runner's exit code"))?;
@@ -414,31 +405,6 @@ fn instance_disk_gb(kind: &str, memory_gb: u32, chosen: Option<u32>) -> u32 {
     } else {
         chosen.unwrap_or_else(|| disk_gb(kind, memory_gb))
     }
-}
-
-fn dockerfile() -> String {
-    let cmd = serde_json::to_string(&boot_command()).unwrap_or_default();
-    format!("{}\nCMD {cmd}\n", BASE_DOCKERFILE.trim_end())
-}
-
-fn context_tar() -> Result<Vec<u8>> {
-    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    let mut tar = tar::Builder::new(gz);
-    let df = dockerfile();
-    let mut h = tar::Header::new_gnu();
-    h.set_size(df.len() as u64);
-    h.set_mode(0o644);
-    h.set_cksum();
-    tar.append_data(&mut h, "Dockerfile", df.as_bytes())?;
-    Ok(tar.into_inner()?.finish()?)
-}
-
-fn build_failure(v: &Value) -> String {
-    v["error"]["message"]
-        .as_str()
-        .or_else(|| v["error"].as_str())
-        .unwrap_or("unknown")
-        .to_string()
 }
 
 fn memory_not_restored(v: &Value) -> bool {
@@ -579,80 +545,11 @@ impl Provider for Agent37 {
         "Made at this size and disk, and billed on them while awake; while stopped only its disk is billed. A bigger disk grows at its next wake; a smaller one applies to its next machine.".into()
     }
 
-    async fn base_image(&self, hub: &Hub) -> Result<String> {
-        let df = dockerfile();
-        let recipe = crate::hub::hash_token(&df);
-        if let Some(name) = super::saved_base_image(hub.db(), "agent37", &recipe).await? {
-            return Ok(name);
-        }
-        let _guard = self.building.lock().await;
-        if let Some(name) = super::saved_base_image(hub.db(), "agent37", &recipe).await? {
-            return Ok(name);
-        }
-        let name = format!("corra-base-{}", &recipe[..10]);
-        let ctx = context_tar()?;
-        let b = self
-            .api(
-                hub,
-                Method::POST,
-                "/template-builds",
-                Some(json!({
-                    "name": name,
-                    "size_bytes": ctx.len(),
-                    "description": "corra machine base"
-                })),
-            )
-            .await?;
-        let id = b["id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("no build id"))?
-            .to_string();
-        let url = b["upload_url"]
-            .as_str()
-            .ok_or_else(|| anyhow!("no upload url"))?;
-        let r = hub.provider_http().put(url).body(ctx).send().await?;
-        if !r.status().is_success() {
-            bail!("uploading the build context failed: {}", r.status());
-        }
-        self.api(
-            hub,
-            Method::POST,
-            &format!("/template-builds/{id}/start"),
-            Some(json!({})),
-        )
-        .await?;
-        let deadline = tokio::time::Instant::now() + self.waits.build;
-        loop {
-            let v = self
-                .api(hub, Method::GET, &format!("/template-builds/{id}"), None)
-                .await?;
-            match v["status"].as_str().unwrap_or("") {
-                "succeeded" => {
-                    let published = v["template"]["name"]
-                        .as_str()
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or(&name)
-                        .to_string();
-                    super::save_base_image(hub.db(), "agent37", &recipe, &published).await?;
-                    return Ok(published);
-                }
-                "failed" => bail!("the Agent37 image build failed: {}", build_failure(&v)),
-                _ => {}
-            }
-            if tokio::time::Instant::now() > deadline {
-                bail!("the Agent37 image build took too long");
-            }
-            tokio::time::sleep(self.waits.poll).await;
-        }
-    }
-
     async fn create(&self, hub: &Hub, req: CreateRequest) -> Result<String> {
         let machine = req.machine;
-        let android = req.kind == "android";
-        let template = if android {
-            ANDROID_TEMPLATE.to_string()
-        } else {
-            self.base_image(hub).await?
+        let template = match req.kind.as_str() {
+            "android" => ANDROID_TEMPLATE,
+            _ => BASE_TEMPLATE,
         };
         let instance_type = match req.kind.as_str() {
             "container" => "default",
@@ -688,22 +585,8 @@ impl Provider for Agent37 {
             .as_str()
             .ok_or_else(|| anyhow!("no instance id"))?
             .to_string();
-        if v["status"]
-            .as_str()
-            .is_some_and(|s| !matches!(s, "" | "running"))
-            && let Err(e) = self.wait_running(hub, &id, v.clone()).await
-        {
+        if let Err(e) = self.start_runner(hub, &id, &v, &req.kind).await {
             self.destroy_unstarted(hub, &id).await;
-            return Err(e);
-        }
-        if android
-            && let Err(e) = self
-                .start_runner(hub, &id, &v, ANDROID_RUNNER_ONCE_SCRIPT)
-                .await
-        {
-            if let Err(cleanup) = self.destroy(hub, &id).await {
-                tracing::warn!(instance = %id, "couldn't delete an Android machine that didn't start: {cleanup:#}");
-            }
             return Err(e);
         }
         self.remember_env(hub, &id, &fingerprint).await;
@@ -776,12 +659,8 @@ impl Provider for Agent37 {
                     None => (full, false),
                 };
             if req.kind == "android" || fresh || resized {
-                let script = if req.kind == "android" {
-                    ANDROID_RUNNER_ONCE_SCRIPT
-                } else {
-                    BASE_RUNNER_ONCE_SCRIPT
-                };
-                self.start_runner(hub, sleep_ref, &current, script).await?;
+                self.start_runner(hub, sleep_ref, &current, &req.kind)
+                    .await?;
             }
             Ok(())
         }

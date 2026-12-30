@@ -1,11 +1,7 @@
 [
   {
-    "name": "build the base image",
-    "request": {
-      "op": "build_image",
-      "registry": "ubuntu:24.04",
-      "commands": ["RUN apt-get update \\\n && apt-get install -y git", "ENV LANG=C.UTF-8"]
-    },
+    "name": "pull the image machines start from",
+    "request": { "op": "pull_image", "registry": "buildpack-deps:noble" },
     "response": { "image_id": "im-base" }
   },
   {
