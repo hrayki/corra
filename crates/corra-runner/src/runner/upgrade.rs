@@ -16,6 +16,8 @@ use crate::agents::updates::Ask;
 use crate::{agents, update};
 
 const AGENTS_AFTER_CONNECT: Duration = Duration::from_secs(10);
+const TRY_AGAIN_IN: Duration = Duration::from_secs(60);
+const TRY_AGAIN_MAX: Duration = Duration::from_secs(6 * 60 * 60);
 
 pub(super) struct Upgrade {
     own_build: Option<String>,
@@ -26,6 +28,8 @@ pub(super) struct Upgrade {
     pub(super) switch_at: Option<Instant>,
     soon: bool,
     failed: Option<String>,
+    failures: u32,
+    again_at: Option<Instant>,
 }
 
 impl Upgrade {
@@ -39,6 +43,8 @@ impl Upgrade {
             switch_at: None,
             soon: false,
             failed: None,
+            failures: 0,
+            again_at: None,
         }
     }
 
@@ -50,11 +56,30 @@ impl Upgrade {
         self.offered = build.filter(|b| self.own_build.as_ref().is_some_and(|own| own != b));
         self.newer.clone_from(&self.offered);
         self.failed = None;
+        self.failures = 0;
+        self.again_at = None;
+    }
+
+    fn put_off(&mut self, why: String) {
+        let wait = TRY_AGAIN_IN * 2u32.saturating_pow(self.failures.min(16));
+        self.again_at = Some(Instant::now() + wait.min(TRY_AGAIN_MAX));
+        self.failures += 1;
+        self.failed = Some(why);
+        self.newer = None;
+        self.soon = false;
+    }
+
+    fn try_again(&mut self) {
+        if self.again_at.is_some_and(|at| at <= Instant::now()) {
+            self.again_at = None;
+            self.newer.clone_from(&self.offered);
+        }
     }
 
     pub(super) fn take_failure(&mut self) -> Option<String> {
         let failed = self.failed.take()?;
         self.newer.clone_from(&self.offered);
+        self.again_at = None;
         Some(failed)
     }
 
@@ -103,15 +128,12 @@ impl Upgrade {
             }
             Ok(Err(e)) => {
                 tracing::warn!("couldn't update the runner: {e:#}");
-                self.failed = Some(format!("{e:#}"));
-                self.newer = None;
-                self.soon = false;
+                self.put_off(format!("{e:#}"));
                 false
             }
             Err(e) => {
                 tracing::warn!("the runner's update stopped: {e}");
-                self.failed = Some(e.to_string());
-                self.soon = false;
+                self.put_off(e.to_string());
                 false
             }
         }
@@ -234,6 +256,7 @@ impl Runner {
     }
 
     pub(super) fn update(&mut self) {
+        self.upgrade.try_again();
         if self.upgrade.switch_at.is_some() || !self.ready_to_update() {
             return;
         }
@@ -361,7 +384,6 @@ impl Runner {
         };
         let e = update::switch(next);
         tracing::warn!("couldn't restart into the newer runner: {e:#}");
-        self.upgrade.failed = Some(format!("{e:#}"));
-        self.upgrade.newer = None;
+        self.upgrade.put_off(format!("{e:#}"));
     }
 }

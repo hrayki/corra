@@ -106,6 +106,9 @@ pub async fn spawn(hub: Arc<Hub>) {
     every(&hub, Duration::ZERO, soon, |hub| async move {
         hub.keep_sign_ins_fresh().await;
     });
+    every(&hub, soon, soon, |hub| async move {
+        hub.retry_updates(tokio::time::Instant::now());
+    });
     once(&hub, soon, |hub| async move { hub.redeliver_left().await });
     every(&hub, soon, Duration::from_secs(30), |hub| async move {
         if let Err(e) = hub.tend_servers().await {

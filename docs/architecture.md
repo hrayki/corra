@@ -1042,15 +1042,24 @@ one.
 
 Runners follow the hub. Each connects with the SHA-256 of its own binary, and one that differs from the runner beside
 the hub downloads that one from `/dist/runner`, gzipped, for as long as it keeps arriving, and restarts into it once
-nothing has needed it for two minutes and
-nothing runs in the background, or on demand as soon as no turn and no terminal command runs. Background work ends with
-its agent, even one that crashed, so it can't hold an update back. `PROTOCOL_VERSION` in
-`crates/corra-proto` covers only connecting and updating, and stays 1 so that a runner of any age can fetch the hub's.
-Everything else has its own version, `RUNNER_API`, which a runner sends when it connects; one that sends none counts as
+nothing has needed it for two minutes and nothing runs in the background, or on demand as soon as no turn and no
+terminal command runs. Background work ends with its agent, even one that crashed, so it can't hold an update back.
+`PROTOCOL_VERSION` in `crates/corra-proto` covers only connecting and updating, and stays 1 so that a runner of any age
+can fetch the hub's.
+An update that fails is tried again by the runner after a minute, then after twice as long each time, up to six hours,
+and at once when it reconnects. Runners from before v0.30.1 gave up until then, so the hub asks one that is behind
+again too, after ten minutes at first (`retry_updates`).
 
-1. Each hub message names the `RUNNER_API` that brought it (`since` in `runner.rs`), and the hub refuses to send a
-   runner one it doesn't know. A new message raises `RUNNER_API`. `WORK_API` is the oldest version that still takes work;
-   raise it only when a turn or a setup needs something older runners lack.
+Everything else has its own version, `RUNNER_API`, which a runner sends when it connects. A runner that sends none has
+version 1. Each hub message names the `RUNNER_API` that brought it (`since` in `runner.rs`), and the hub refuses to send
+a runner one it doesn't know. A new message raises `RUNNER_API`. `WORK_API` is the oldest version that still takes work;
+raise it only when a turn or a setup needs something older runners lack.
+
+An older runner can stay for hours, because it waits for its threads and its update can fail. Desktop talks to the hub
+through it all that time, so the runner hands on what either says as it came, also messages, fields and values it
+doesn't know. It reads only replies, the thread of a terminal's output, and the snapshot, where it fills in `local`.
+Runners from before v0.30.1 read every message whole and drop one with a value they don't know: a new value in an
+existing enum that reaches them, like a new `HarnessProtocol`, cuts Desktop off. `scripts/older-runners` finds that.
 
 A runner between `WORK_API` and `RUNNER_API` keeps working while the hub asks it to update once its threads and their
 background work are done. A message whose shape changed since goes to it in the shape it knows (`to_wire` in

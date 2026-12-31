@@ -1178,6 +1178,28 @@ async fn pending_events_hold_off_parking_and_runner_updates() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_update_that_failed_is_tried_again_by_itself_after_longer_and_longer_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    r.upgrade = Upgrade::new(true);
+    r.upgrade.offered(Some("other-build".into()));
+    for minutes in [1, 2, 4] {
+        r.update();
+        assert!(r.upgrade.fetching(), "the update wasn't tried");
+        assert!(
+            !r.upgrade
+                .landed(Ok(Err(anyhow::anyhow!("operation timed out"))))
+        );
+        tokio::time::advance(Duration::from_secs(minutes * 60 - 1)).await;
+        r.update();
+        assert!(!r.upgrade.fetching(), "tried again before {minutes} min");
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    r.update();
+    assert!(r.upgrade.fetching());
+}
+
 struct Shell {
     runner: Runner,
     thread: ThreadId,

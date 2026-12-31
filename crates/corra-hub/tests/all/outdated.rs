@@ -630,6 +630,45 @@ async fn refusing_until<F: std::future::Future<Output = bool>>(
     }
 }
 
+#[tokio::test]
+async fn a_runner_whose_update_failed_is_asked_again_later() {
+    let mut env = crate::EnvGuard::lock().await;
+    let rig = rig(&mut env).await;
+    let mut old = connect(&rig, Some(RUNNER_API - 1), false, &[]).await;
+    let ask = async |ws: &mut Ws| loop {
+        if let HubMsg::Request { id, body } = next(ws).await
+            && matches!(body, RunnerRequest::UpdateRunner)
+        {
+            return id;
+        }
+    };
+    let failed = json!({ "status": "up_to_date", "failed": "operation timed out" });
+    let shows_it = || async {
+        matches!(
+            shown(&rig).await.updating,
+            Some(UpdateStep::Failed { ref error }) if error == "operation timed out"
+        )
+    };
+    let id = ask(&mut old).await;
+    answer(&mut old, id, failed.clone()).await;
+    until("the failure to show", shows_it).await;
+
+    let minutes = |n: u64| tokio::time::Instant::now() + Duration::from_secs(n * 60);
+    rig.hub.retry_updates(minutes(5));
+    let heard = crate::heard_once_quiet(&mut old).await;
+    assert!(
+        !heard.iter().any(|m| m.contains("update_runner")),
+        "{heard:?}"
+    );
+    rig.hub.retry_updates(minutes(11));
+    let id = ask(&mut old).await;
+    answer(&mut old, id, json!({ "status": "updating" })).await;
+    until("the new try to show", || async {
+        shown(&rig).await.updating == Some(UpdateStep::Updating)
+    })
+    .await;
+}
+
 fn waits(on: UpdateWait) -> Option<UpdateStep> {
     Some(UpdateStep::Waiting { on })
 }

@@ -14,6 +14,8 @@ use super::{Background, Hub};
 const NUDGE_EVERY: Duration = Duration::from_secs(15);
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
 const RECONNECT_WAIT: Duration = Duration::from_secs(120);
+const TRY_AGAIN_IN: Duration = Duration::from_secs(10 * 60);
+const TRY_AGAIN_MAX: Duration = Duration::from_secs(6 * 60 * 60);
 const CHECKING_FOR: Duration = Duration::from_secs(45);
 const NOTHING_NEWER: &str = "it has no update to install; restarting it tries again";
 const NOT_CONNECTED: &str = "This machine isn't connected right now. Try again once it's back.";
@@ -30,6 +32,8 @@ struct Update {
     agents: Vec<AgentKind>,
     runner: bool,
     driving: Driving,
+    failures: u32,
+    again_at: Option<Instant>,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -59,6 +63,29 @@ impl Updates {
             u.driving = if again { Driving::Yes } else { Driving::No };
             !again
         })
+    }
+
+    fn put_off(&self, machine: MachineId) {
+        self.of(machine, |u| {
+            let wait = TRY_AGAIN_IN * 2u32.saturating_pow(u.failures.min(16));
+            u.again_at = Some(Instant::now() + wait.min(TRY_AGAIN_MAX));
+            u.failures += 1;
+        });
+    }
+
+    fn settled(&self, machine: MachineId) {
+        self.of(machine, |u| {
+            u.failures = 0;
+            u.again_at = None;
+        });
+    }
+
+    fn due(&self, now: Instant) -> Vec<MachineId> {
+        let mut machines = self.machines.lock().unwrap();
+        machines
+            .iter_mut()
+            .filter_map(|(id, u)| u.again_at.take_if(|at| *at <= now).map(|_| *id))
+            .collect()
     }
 
     fn wants(&self, machine: MachineId) -> (bool, Vec<AgentKind>) {
@@ -206,10 +233,21 @@ impl Hub {
             tracing::warn!(%machine, "couldn't read the updates asked for: {e:#}");
         }
         let (runner, agents) = self.updates.wants(machine);
+        if !self.runner_outdated(machine) {
+            self.updates.settled(machine);
+        }
         if self.runner_outdated(machine) || runner || !agents.is_empty() {
             self.drive_update(machine);
         } else {
             self.step_to(machine, None).await;
+        }
+    }
+
+    pub fn retry_updates(self: &Arc<Self>, now: Instant) {
+        for machine in self.updates.due(now) {
+            if self.runner_outdated(machine) {
+                self.drive_update(machine);
+            }
         }
     }
 
@@ -232,6 +270,10 @@ impl Hub {
                 gone_since = None;
                 let step = self.next_step(machine).await;
                 self.step_to(machine, step.clone()).await;
+                if matches!(step, Some(UpdateStep::Failed { .. })) && self.runner_outdated(machine)
+                {
+                    self.updates.put_off(machine);
+                }
                 matches!(
                     step,
                     Some(UpdateStep::Updating | UpdateStep::Waiting { .. })
