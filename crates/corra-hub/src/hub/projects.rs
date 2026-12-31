@@ -499,7 +499,8 @@ impl Hub {
                         WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?1)
                           AND EXISTS (SELECT 1 FROM machines WHERE id = ?2)
                      ON CONFLICT(project, machine) DO UPDATE SET ok = excluded.ok, at = excluded.at,
-                       log = excluded.log, dismissed = excluded.dismissed",
+                       log = excluded.log, dismissed = excluded.dismissed
+                     WHERE NOT (excluded.ok AND setups.ok AND excluded.log = '')",
                     params![
                         project.to_string(),
                         log.machine.to_string(),

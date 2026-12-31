@@ -519,18 +519,19 @@ The runner clones the repos into folders that are missing or empty, and leaves a
 as it is, saying so in the log. It clones several at once, as many as a quarter of the box's memory allows at 256 MiB
 each, up to one per core, and tries a clone that moved nothing for a minute again. It trusts each repo's own mise config
 files by name and installs their tools, then runs the script with `bash -e` in the project folder, with the project's
-env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR`. The shared skills install meanwhile. A cloud machine without mise gets
-the newest from npm into `~/.local/bin` once a repo has a mise config or the script names mise, along with `libatomic1`,
-which Node's own builds need and small images lack. Two projects can be set up at
-once, but their scripts run one after the other, since both may use the machine's package manager.
-The script runs again when it changes, on **Run again**, and at the next setup after it failed, so it has to be safe to
-run twice. In the script, `MISE_GLOBAL_CONFIG_FILE` names a new file in `~/.corra/setup/<project id>/`, so what it
-installs with `mise use -g` or sets with `mise set -g` lands there and never in the user's own mise config. When the
-script works, that file becomes `mise.toml`, so a tool the script no longer names is gone; when it fails, the last one
-that worked stays, or what it got done if none has. It reaches only Corra's own processes for that project, its threads'
-agents and their terminals, through `MISE_SYSTEM_CONFIG_FILE` and mise's shims first on `PATH`. mise reads it as its
-system config: a repo's own mise config, and on a paired computer the user's global one, win where they name the same
-tool.
+env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR`. The shared skills install meanwhile. A cloud machine without mise
+gets the newest from npm into `~/.local/bin` once a repo has a mise config or the script names mise, along with
+`libatomic1`, which Node's own builds need and small images lack. Two projects can be set up at once, but their scripts
+run one after the other, since both may use the machine's package manager. mise is asked again only when one of those
+files, its lock file or the project's env vars changed since it last worked, or on **Run again**, so a wake doesn't wait
+for it. A setup that had nothing to do leaves the last one's log in place. The script runs again when it changes, on
+**Run again**, and at the next setup after it failed, so it has to be safe to run twice. In the script,
+`MISE_GLOBAL_CONFIG_FILE` names a new file in `~/.corra/setup/<project id>/`, so what it installs with `mise use -g` or
+sets with `mise set -g` lands there and never in the user's own mise config. When the script works, that file becomes
+`mise.toml`, so a tool the script no longer names is gone; when it fails, the last one that worked stays, or what it got
+done if none has. It reaches only Corra's own processes for that project, its threads' agents and their terminals,
+through `MISE_SYSTEM_CONFIG_FILE` and mise's shims first on `PATH`. mise reads it as its system config: a repo's own
+mise config, and on a paired computer the user's global one, win where they name the same tool.
 
 A clone is made in a hidden folder beside its own (`.corra-clone-<id>`, in `clone.rs`) and takes its name only once it's
 complete and on disk, so one that was killed never passes for a repo. The clone holds a lock on that folder, which git

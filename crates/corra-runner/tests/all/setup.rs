@@ -104,6 +104,23 @@ async fn a_projects_tools_stay_in_corras_folder_and_reach_only_its_own_sessions(
         "a repo's configs are trusted by name, not with --all, and the script's own tools go to the project's file"
     );
 
+    let mises = async |setup: &MachineSetup, force| {
+        std::fs::remove_file(&log).unwrap();
+        std::fs::write(&log, "").unwrap();
+        let out = prepare(setup, hub(), force).await.unwrap();
+        assert_eq!(out["ok"], true, "{}", out["log"]);
+        let calls = std::fs::read_to_string(&log).unwrap();
+        (
+            calls.lines().filter(|c| c.contains("|install|")).count(),
+            out["log"].clone(),
+        )
+    };
+    assert_eq!(mises(&two, false).await, (0, "".into()), "nothing changed");
+    assert_eq!(mises(&two, true).await.0, 1);
+    std::fs::write(web.join("mise.toml"), "[tools]\nyq = \"5\"\n").unwrap();
+    assert_eq!(mises(&two, false).await.0, 1);
+    assert_eq!(mises(&two, false).await.0, 0);
+
     let session = session_env(Some(project));
     assert!(session.contains(&(
         "MISE_SYSTEM_CONFIG_FILE".into(),

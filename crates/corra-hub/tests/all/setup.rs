@@ -166,6 +166,24 @@ async fn a_change_to_a_projects_setup_reaches_its_awake_machine_and_nothing_else
     };
     assert!(!log.ok);
     assert!(log.log.ends_with("E: no space"), "{}", log.log);
+
+    let wrote = |ok, log: &str| {
+        let entry = SetupLog {
+            machine,
+            ok,
+            at: now_ms(),
+            log: log.into(),
+            dismissed: false,
+        };
+        let hub = hub.clone();
+        async move {
+            hub.save_setup(p.id, &entry).await.unwrap();
+            hub.project_setups(p.id).await.remove(0).log
+        }
+    };
+    assert_eq!(wrote(true, "").await, "");
+    assert_eq!(wrote(true, "$ make deps").await, "$ make deps");
+    assert_eq!(wrote(true, "").await, "$ make deps");
 }
 
 #[tokio::test]

@@ -19,6 +19,8 @@ pub struct HubAuth<'a> {
 struct Applied {
     #[serde(default)]
     script: Option<String>,
+    #[serde(default)]
+    tools: Option<String>,
 }
 
 static SCRIPTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -50,7 +52,7 @@ pub async fn prepare(setup: &MachineSetup, hub: HubAuth<'_>, force: bool) -> Res
             line(&mut log, p);
         }
         let ready = async {
-            repo_tools(setup, &root, &env, &mut log).await?;
+            repo_tools(setup, &root, &env, force, &mut applied, &mut log).await?;
             script(setup, &root, &env, force, &mut applied, &mut log).await
         }
         .await;
@@ -116,6 +118,8 @@ async fn repo_tools(
     setup: &MachineSetup,
     root: &Path,
     env: &[(String, String)],
+    force: bool,
+    applied: &mut Applied,
     log: &mut String,
 ) -> Result<()> {
     let repos: Vec<(PathBuf, Vec<PathBuf>)> = setup
@@ -134,9 +138,11 @@ async fn repo_tools(
         })
         .filter(|(_, configs)| !configs.is_empty())
         .collect();
-    if repos.is_empty() {
+    let asked = asked_of_mise(&repos, &setup.env)?;
+    if repos.is_empty() || !force && applied.tools.as_ref() == Some(&asked) {
         return Ok(());
     }
+    applied.tools = None;
     let Some(mise) = crate::mise::ready().await? else {
         line(
             log,
@@ -167,7 +173,21 @@ async fn repo_tools(
         )
         .await?;
     }
+    applied.tools = Some(asked);
     Ok(())
+}
+
+fn asked_of_mise(repos: &[(PathBuf, Vec<PathBuf>)], env: &[(String, String)]) -> Result<String> {
+    let mut asked = serde_json::to_vec(env)?;
+    for (_, configs) in repos {
+        for config in configs {
+            for file in [config.clone(), config.with_extension("lock")] {
+                asked.extend(file.as_os_str().as_encoded_bytes());
+                asked.extend(std::fs::read(&file).unwrap_or_default());
+            }
+        }
+    }
+    Ok(crate::skills::sha256_hex(&asked))
 }
 
 async fn script(
