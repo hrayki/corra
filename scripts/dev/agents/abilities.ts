@@ -120,7 +120,7 @@ export const ABILITIES: Ability[] = [
       );
       await t.stopTask(left[0].id);
       await working(t, "command", 0);
-      assert.equal(running(two), 0);
+      await until("the second one ends", () => running(two) === 0);
     },
   },
   {
