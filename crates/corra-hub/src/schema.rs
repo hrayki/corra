@@ -200,6 +200,7 @@ const MIGRATIONS: &[Migration] = &[
     turns_threads_started_in,
     servers_agents_rent,
     no_base_images_and_gpt_prices,
+    dictated_words_left_alone,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2664,6 +2665,17 @@ fn dictation(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
         "ALTER TABLE settings ADD COLUMN speech_model TEXT NOT NULL DEFAULT 'nano';
          ALTER TABLE settings ADD COLUMN speech_language TEXT;",
+    )?;
+    Ok(())
+}
+
+fn dictated_words_left_alone(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE dictation_left (
+             heard TEXT NOT NULL,
+             word TEXT NOT NULL,
+             PRIMARY KEY (heard, word)
+         ) WITHOUT ROWID;",
     )?;
     Ok(())
 }

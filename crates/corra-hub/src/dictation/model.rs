@@ -42,6 +42,14 @@ pub const LARGE: Kind = Kind {
     memory: 3500 << 20,
 };
 
+pub const QWEN: Kind = Kind {
+    path: "handy-computer/Qwen3-ASR-0.6B-gguf/resolve/7e7c69a577fa2725dfedbe34b5e999336e30a19b",
+    file: "Qwen3-ASR-0.6B-Q4_K_M.gguf",
+    size: 589_560_480,
+    sha256: "5b58f32a58ffa2c8783e0b0963485623e286e6272d953dfc9e28bc3447dee0c0",
+    memory: 1500 << 20,
+};
+
 #[derive(Debug)]
 struct Final(String);
 
@@ -74,7 +82,7 @@ struct State {
 pub struct Models {
     source: Option<String>,
     dir: PathBuf,
-    kinds: [Kind; 2],
+    kinds: [Kind; 3],
     state: Mutex<State>,
 }
 
@@ -100,10 +108,10 @@ impl Models {
             .ok()
             .map(|v| v.trim().trim_end_matches('/').to_string())
             .filter(|v| !v.is_empty());
-        Models::at(source, dir, [NANO, LARGE])
+        Models::at(source, dir, [NANO, LARGE, QWEN])
     }
 
-    pub fn at(source: Option<String>, dir: PathBuf, kinds: [Kind; 2]) -> Models {
+    pub fn at(source: Option<String>, dir: PathBuf, kinds: [Kind; 3]) -> Models {
         Models {
             source,
             dir,

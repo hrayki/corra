@@ -640,15 +640,17 @@ pub enum SpeechModel {
     #[default]
     Nano,
     Large,
+    Qwen,
 }
 
 impl SpeechModel {
-    pub const ALL: [SpeechModel; 2] = [SpeechModel::Nano, SpeechModel::Large];
+    pub const ALL: [SpeechModel; 3] = [SpeechModel::Nano, SpeechModel::Large, SpeechModel::Qwen];
 
     pub fn as_str(self) -> &'static str {
         match self {
             SpeechModel::Nano => "nano",
             SpeechModel::Large => "large",
+            SpeechModel::Qwen => "qwen",
         }
     }
 
@@ -677,7 +679,7 @@ pub struct Speech {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub cannot: Option<String>,
-    pub sizes: Vec<SpeechSize>,
+    pub models: Vec<SpeechSize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

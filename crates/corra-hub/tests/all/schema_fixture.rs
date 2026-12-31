@@ -674,6 +674,11 @@ async fn make_the_schema_fixture() {
     )
     .unwrap();
     c.execute(
+        "INSERT INTO dictation_left (heard, word) VALUES ('kora', 'corra')",
+        [],
+    )
+    .unwrap();
+    c.execute(
         "INSERT INTO ci_waits (reminder, repo, sha, ref, next_at) SELECT id, 'acme/shop', 'abc1234', 'main', 1764000000000 FROM reminders LIMIT 1",
         [],
     )

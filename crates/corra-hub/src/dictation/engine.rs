@@ -9,6 +9,7 @@ use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+use super::own::Ear;
 use super::voice::RATE;
 
 const IDLE: Duration = Duration::from_secs(5 * 60);
@@ -159,15 +160,23 @@ impl Running {
         }
     }
 
-    async fn ask(&mut self, pcm: &[i16], language: Option<&str>) -> Result<Answer> {
+    async fn ask(
+        &mut self,
+        pcm: &[i16],
+        language: Option<&str>,
+        words: &[String],
+    ) -> Result<Answer> {
         self.asked += 1;
-        let mut head = [0u8; 16];
+        let words = words.join("\n");
+        let mut head = [0u8; 20];
         head[..4].copy_from_slice(&self.asked.to_le_bytes());
         head[4..8].copy_from_slice(&u32::try_from(pcm.len())?.to_le_bytes());
         let language = language.unwrap_or_default().as_bytes();
         head[8..8 + language.len().min(7)].copy_from_slice(&language[..language.len().min(7)]);
+        head[16..].copy_from_slice(&u32::try_from(words.len())?.to_le_bytes());
         let sound: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
         self.to.write_all(&head).await?;
+        self.to.write_all(words.as_bytes()).await?;
         self.to.write_all(&sound).await?;
         self.to.flush().await?;
         loop {
@@ -263,7 +272,7 @@ impl Engine {
                 bail!("the speech program didn't say it's ready");
             }
             let quiet = [0; RATE];
-            let timed = tokio::time::timeout(TO_START, new.ask(&quiet, None))
+            let timed = tokio::time::timeout(TO_START, new.ask(&quiet, None, &[]))
                 .await
                 .map_err(|_| {
                     anyhow!("the speech model took too long over a second of silence")
@@ -306,9 +315,21 @@ impl Engine {
         model: PathBuf,
         pcm: Vec<i16>,
         language: Option<String>,
+        ear: Arc<Ear>,
     ) -> Result<String> {
         let me = self.clone();
-        tokio::spawn(async move { me.hear_whole(&model, &pcm, language.as_deref()).await }).await?
+        let heard = async move {
+            let language = language.as_deref();
+            let text = me.hear_whole(&model, &pcm, language, ear.told()).await?;
+            if !ear.recited(&text) {
+                return Ok(text);
+            }
+            tracing::info!(
+                "the speech model recited the names it was told, so it hears that again without them"
+            );
+            me.hear_whole(&model, &pcm, language, &[]).await
+        };
+        tokio::spawn(heard).await?
     }
 
     async fn hear_whole(
@@ -316,13 +337,14 @@ impl Engine {
         model: &Path,
         pcm: &[i16],
         language: Option<&str>,
+        words: &[String],
     ) -> Result<String> {
         let mut running = self.running.lock().await;
         let mut tries = 1;
         loop {
             let asked = async {
                 let r = self.started(&mut running, model).await?;
-                tokio::time::timeout(self.patience(pcm) * tries, r.ask(pcm, language))
+                tokio::time::timeout(self.patience(pcm) * tries, r.ask(pcm, language, words))
                     .await
                     .map_err(|_| anyhow!("the speech model took too long"))?
             }

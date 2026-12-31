@@ -1,29 +1,35 @@
 mod engine;
+mod english;
+mod messages;
 mod model;
 mod names;
+mod own;
 mod sentence;
+mod sound;
 mod tidy;
 mod voice;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
+use corra_core::find::typed;
 use corra_proto::app::{Dictated, DictatedAudio, HubToApp, Speech, SpeechModel, SpeechSize};
 use corra_proto::runner::RunnerRequest;
-use corra_proto::{MachineId, Project, ProjectId, ThreadId};
+use corra_proto::{InputPart, MachineId, Project, ProjectId, ThreadId};
 use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::hub::{Hub, HubRef, Outbound};
 use engine::{Engine, Program};
 use model::Models;
-pub use model::{Kind, LARGE, NANO};
+pub use model::{Kind, LARGE, NANO, QWEN};
 use names::Names;
+use own::{Ear, Fixed, learn, put_back};
 use sentence::{Over, Sentence};
 use voice::{RATE, Voice};
 
@@ -36,6 +42,8 @@ const QUIET_FOR: u64 = 3 * RATE as u64;
 const THINKING_FOR: u64 = 5 * 60 * RATE as u64;
 const WORDLESS: u64 = 20 * RATE as u64;
 const KEPT_NAMES: usize = 3;
+const LEARN_AGAIN: Duration = Duration::from_secs(10 * 60);
+const SENT_WITHIN: Duration = Duration::from_secs(60 * 60);
 
 struct Piece {
     from: u64,
@@ -58,6 +66,8 @@ pub struct Dictation {
     engine: Arc<Engine>,
     talks: Talks,
     names: Mutex<Vec<(ProjectId, Arc<Names>)>>,
+    ear: Mutex<(Option<Instant>, Arc<Ear>)>,
+    fixed: Mutex<Vec<(String, Instant, Vec<Fixed>)>>,
 }
 
 impl Dictation {
@@ -72,7 +82,7 @@ impl Dictation {
         host: corra_host::Host,
         program: PathBuf,
         source: String,
-        kinds: [Kind; 2],
+        kinds: [Kind; 3],
     ) -> Dictation {
         let models = Models::at(Some(source), dir.clone(), kinds);
         Dictation::with(models, Program::At(program), dir, host)
@@ -86,6 +96,8 @@ impl Dictation {
             engine: Arc::new(Engine::new(program, host.cores)),
             talks: Mutex::default(),
             names: Mutex::default(),
+            ear: Mutex::default(),
+            fixed: Mutex::default(),
         }
     }
 
@@ -115,13 +127,38 @@ impl Dictation {
         kept.truncate(KEPT_NAMES);
     }
 
+    fn ear(&self) -> Arc<Ear> {
+        self.ear.lock().unwrap().1.clone()
+    }
+
+    fn learned_lately(&self) -> bool {
+        let at = self.ear.lock().unwrap().0;
+        at.is_some_and(|at| at.elapsed() < LEARN_AGAIN)
+    }
+
+    fn keep_fixed(&self, session: &str, fixed: HashSet<Fixed>) {
+        let mut kept = self.fixed.lock().unwrap();
+        kept.retain(|(_, at, _)| at.elapsed() < SENT_WITHIN);
+        if !fixed.is_empty() {
+            let fixed = fixed.into_iter().collect();
+            kept.push((session.to_string(), Instant::now(), fixed));
+        }
+    }
+
+    fn put_back_in(&self, session: &str, text: &str) -> Vec<Fixed> {
+        let mut kept = self.fixed.lock().unwrap();
+        let mine = kept.extract_if(.., |(s, _, _)| s == session);
+        mine.flat_map(|(_, _, fixed)| put_back(text, &fixed))
+            .collect()
+    }
+
     pub fn speech(&self, wanted: SpeechModel) -> Speech {
         Speech {
             ready: self.models.ready(wanted).map(|(m, _)| m),
             getting: self.models.getting(),
             error: self.models.error(),
             cannot: self.cannot(),
-            sizes: SpeechModel::ALL
+            models: SpeechModel::ALL
                 .into_iter()
                 .map(|model| SpeechSize {
                     model,
@@ -173,6 +210,21 @@ impl Hub {
                 std::iter::once(p.name).chain(repos).collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    pub async fn learn_words(&self) -> Result<()> {
+        let projects = self.projects().await?;
+        let names = projects.into_iter().flat_map(|p| {
+            let repos = p.repos.into_iter().map(|r| r.name);
+            std::iter::once(p.name).chain(repos).collect::<Vec<_>>()
+        });
+        let (messages, left) = self.db().read(messages::read).await?;
+        let names = names.collect();
+        let ear = tokio::task::spawn_blocking(move || {
+            Ear::new(learn(&messages.typed, &messages.said), names, left)
+        });
+        *self.dictation().ear.lock().unwrap() = (Some(Instant::now()), Arc::new(ear.await?));
+        Ok(())
     }
 
     async fn gather_names(
@@ -242,6 +294,14 @@ pub async fn prepare(
         tokio::spawn(async move {
             if let Err(e) = engine.warm(&model).await {
                 tracing::warn!("couldn't open the speech model: {e:#}");
+            }
+        });
+    }
+    if !hub.dictation().learned_lately() {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            if let Err(e) = hub.learn_words().await {
+                tracing::warn!("couldn't learn the words you use for dictation: {e:#}");
             }
         });
     }
@@ -320,6 +380,22 @@ pub async fn dictate(hub: &HubRef, session: &str, audio: DictatedAudio) -> Resul
     Ok(())
 }
 
+pub async fn sent(hub: &HubRef, session: &str, input: &[InputPart]) {
+    if !input.contains(&InputPart::Dictated) {
+        return;
+    }
+    let dictation = hub.dictation();
+    let back = dictation.put_back_in(session, &typed(input));
+    if back.is_empty() {
+        return;
+    }
+    let kept = hub.db().write(move |c| messages::leave(c, &back)).await;
+    if let Err(e) = kept {
+        tracing::warn!("couldn't keep that a dictated word was changed back: {e:#}");
+    }
+    dictation.ear.lock().unwrap().0 = None;
+}
+
 pub fn cancel(hub: &HubRef, session: &str, dictation: String) {
     let key = (session.to_string(), dictation);
     let line = hub.dictation().talks.lock().unwrap().remove(&key);
@@ -339,6 +415,7 @@ struct Talk {
     heard_to: u64,
     written_at: u64,
     told: Dictated,
+    fixed: HashSet<Fixed>,
 }
 
 enum Next {
@@ -377,6 +454,7 @@ impl Talk {
                 done: false,
                 error: None,
             },
+            fixed: HashSet::new(),
         }
     }
 
@@ -458,7 +536,10 @@ impl Talk {
             let said = match hub.dictation().models.ready(settings.speech_model) {
                 Some((_, model)) => {
                     let engine = hub.dictation().engine.clone();
-                    engine.hear(model, sound, settings.speech_language).await
+                    let ear = hub.dictation().ear();
+                    engine
+                        .hear(model, sound, settings.speech_language, ear)
+                        .await
                 }
                 None => Err(anyhow!("the speech model isn't on the server any more")),
             };
@@ -471,6 +552,8 @@ impl Talk {
         if let Some(names) = self.hub.dictation().names_of(self.project) {
             text = names.fix(&text);
         }
+        let (text, fixed) = self.hub.dictation().ear().fix(&text);
+        self.fixed.extend(fixed);
         let written = |t: &Dictated| format!("{}{}", t.settled, t.rest);
         let before = written(&self.told);
         self.heard_to = range.end;
@@ -513,6 +596,8 @@ impl Talk {
                     }
                     Next::Wait => {}
                     Next::Done => {
+                        let fixed = std::mem::take(&mut self.fixed);
+                        self.hub.dictation().keep_fixed(&self.session, fixed);
                         self.told.done = true;
                         self.tell();
                         return;

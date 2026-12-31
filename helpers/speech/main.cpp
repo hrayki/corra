@@ -44,6 +44,7 @@ struct Ask {
     uint32_t id;
     uint32_t samples;
     char     language[8];
+    uint32_t words;
 };
 
 }
@@ -78,8 +79,22 @@ int main(int argc, char ** argv) {
     Ask                  ask;
     std::vector<int16_t> pcm;
     std::vector<float>   audio;
+    std::string          words;
     while (read_all(&ask, sizeof ask)) {
         ask.language[sizeof ask.language - 1] = 0;
+        words.resize(ask.words);
+        if (!read_all(words.data(), words.size())) {
+            break;
+        }
+        std::vector<const char *> told;
+        for (char & c : words) {
+            if (told.empty() || &c == words.data() || *(&c - 1) == 0) {
+                told.push_back(&c);
+            }
+            if (c == '\n') {
+                c = 0;
+            }
+        }
         pcm.resize(ask.samples);
         if (!read_all(pcm.data(), pcm.size() * sizeof(int16_t))) {
             break;
@@ -92,6 +107,8 @@ int main(int argc, char ** argv) {
         transcribe_run_params_init(&run);
         run.language         = ask.language[0] ? ask.language : nullptr;
         run.transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM;
+        run.vocabulary       = told.data();
+        run.n_vocabulary     = static_cast<int32_t>(told.size());
         const auto began = std::chrono::steady_clock::now();
         const auto st    = transcribe_run(s, audio.data(), static_cast<int>(audio.size()), &run);
         const auto ms    = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();

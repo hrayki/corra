@@ -111,7 +111,7 @@ fn app_url(hub: &str) -> String {
     } else {
         base.to_string()
     };
-    format!("{base}/app?client=desktop&mobile=0&enc=deflate")
+    format!("{base}/app?client=desktop&mobile=0&enc=deflate&news=1")
 }
 
 async fn connect(url: &str, token: &str) -> Result<Ws, ConnectFail> {

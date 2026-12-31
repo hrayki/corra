@@ -123,7 +123,10 @@ export class World {
       dir: path.join(this.state, "hub"),
       logs: this.logs,
       port,
-      env: this.env(),
+      env: {
+        ...this.env(),
+        CORRA_SPEECH_MODELS: "http://127.0.0.1:9/no-models",
+      },
       from: this.opts.bins,
       note: this.note,
     });

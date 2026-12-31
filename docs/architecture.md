@@ -327,10 +327,10 @@ restores only the current one's. Turns from before a switch can't be rewound or 
 uses it: until then `unsaid` keeps the agent that last worked and where it began, so the thread says nothing, isn't
 compacted for the agent it left, and switching back leaves its turns and context as they were. The app hides Fork and
 Rewind on turns before `agent_since`. The menu shows another agent's models with its efforts, marking the model and
-effort last picked for it, and says when it has no mode as careful as the thread's. A new thread uses the same menu. It
-goes in a text block of its own: OpenCode gets it as a synthetic message, and Antigravity and OpenCode 1 get it marked
-for the assistant only. OpenCode 1 reads a slash command from all of a prompt's text, so for these two it waits for the
-first message that isn't a command.
+effort last picked for it, and says when it has no mode as careful as the thread's. A new thread uses the same menu. The
+handoff goes in a text block of its own: OpenCode gets it as a synthetic message, and Antigravity and OpenCode 1 get it
+marked for the assistant only. OpenCode 1 reads a slash command from all of a prompt's text, so for these two it waits
+for the first message that isn't a command.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
@@ -459,21 +459,21 @@ Files and Terminal, shows the live screen, takes taps and typing, names the hold
 ## Dictation
 
 The microphone in the message box turns speech into text on the hub (`dictation/`), the same way on every device. The
-speech model is Cohere Transcribe 2: Nano (335 MB) by default, or Large (1.4 GB) on a server with about 4 GB of memory,
-picked in Settings › General. The hub downloads it from Hugging Face the first time someone dictates or picks it
-(`model.rs`): a fixed version checked against its SHA-256, carried on after a cut or a restart, with its progress in
-every app. It keeps one model, and uses the old one until the new one is whole. A hub without a volume downloads it
-again after a redeploy.
+speech model is Cohere Transcribe 2 Nano (335 MB) by default. Settings › General also offers its Large (1.4 GB) on a
+server with about 4 GB of memory, and Qwen3-ASR 0.6B (590 MB), which is told the names someone uses. The hub downloads
+it from Hugging Face the first time someone dictates or picks it (`model.rs`): a fixed version checked against its
+SHA-256, carried on after a cut or a restart, with its progress in every app. It keeps one model, and uses the old one
+until the new one is whole. A hub without a volume downloads it again after a redeploy.
 
 `helpers/speech` runs the model: a small static program around
 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), built for three levels of x86-64 (SSE4.2, AVX2 and
 AVX-512) and packed inside the hub, which unpacks the one its processor can run. `engine.rs` starts it when the
-microphone is tapped and stops it after 5 idle minutes, since an open model takes 0.6 to 1.6 GB of memory. It reads
-16-bit sound at 16 kHz on stdin and answers each piece with a line of JSON. It gets no environment variables. Each time
-it opens a model it is timed on a second of silence, since one server hears a phrase in half a second and another in
-fifteen. A phrase gets 3 seconds more than three times what it should take at that speed, or at the speed of the latest
-ones; then the program is replaced and the phrase tried once more with twice as long. While it waits the hub tells the
-app every 10 seconds that it is still at it, as the app gives up after 45 without news.
+microphone is tapped and stops it after 5 idle minutes, since an open model takes 0.4 to 1.6 GB of memory. It reads the
+names to expect and 16-bit sound at 16 kHz on stdin and answers each piece with a line of JSON. It gets no environment
+variables. Each time it opens a model it is timed on a second of silence, since one server hears a phrase in half a
+second and another in fifteen. A phrase gets 3 seconds more than three times what it should take at that speed, or at
+the speed of the latest ones; then the program is replaced and the phrase tried once more with twice as long. While it
+waits the hub tells the app every 10 seconds that it is still at it, as the app gives up after 45 without news.
 
 The app (`dictation.ts`) sends the sound in pieces of 0.3 seconds, each with its place in the recording, and keeps it
 until the hub has settled its words. So after a lost connection it sends the rest again, to a restarted hub too, and no
@@ -491,6 +491,27 @@ full stop, and changes nothing else.
 runner lists file and folder names, branches and packages when the microphone is tapped; the hub adds its projects and
 repos and keeps the list in its data folder for when the machine sleeps. Only an exact match counts, letter for letter
 without spaces, signs and case, and never one made of everyday words (`everyday.txt`), so ordinary speech stays as it is.
+
+`own.rs` learns the names someone uses from the messages the hub has, at most every 10 minutes when the microphone is
+tapped (`messages.rs` reads up to 1,500 of theirs and 3,000 of the agents'). There is nothing to set up and no list to
+keep. A word counts once someone wrote it and agents wrote it in at least three messages, so a typo doesn't. It's
+spelled the way agents spell it inside a sentence. A word from the English dictionary counts only when agents nearly
+always write it with a capital, like Modal. A word that sounds like another one agents use ten times as often is taken
+for a mishearing of that. Messages that aren't mostly English teach nothing. The names of projects and repos count too.
+
+They are used twice. Qwen gets up to 50 of them with each phrase; Cohere's models can't take any. When it recites that
+list instead of listening, the phrase is heard again without it. Then a word that is neither English nor known, and
+sounds like a name with at most one to three letters different (`sound.rs`), is written as that name; when two names fit
+equally well, it stays. A sentence that isn't mostly English stays as it is. When someone changes such a word back
+before sending, the hub keeps the pair in `dictation_left` and never makes that change again.
+
+`english.txt.gz` is made from [SCOWL](http://wordlist.aspell.net/) 2020.12.07: its American, British, Canadian and
+Australian words up to size 60, and the names it writes with a capital up to size 40. SCOWL's licence is in
+`english.LICENSE`.
+
+Desktop's runner reads the hub's messages before it hands them on, and one from v0.30.0 or older drops a whole message
+over a speech model it doesn't know. An app connection from such a runner lacks `news=1`, and the hub tells it Large
+where it means Qwen (`known_to_older_runners`).
 
 A dictated message carries the part `dictated` before its text. The chat doesn't show it; the runner turns it into one
 line that tells the agent a word may be misheard. Runners from before API 11 don't get it.
@@ -518,8 +539,8 @@ its repos always, and the rest only while "Apply Corra's setup on this computer"
 
 The runner clones the repos into folders that are missing or empty, and leaves a folder that already holds other files
 as it is, saying so in the log. It clones several at once, as many as a quarter of the box's memory allows at 256 MiB
-each, up to one per core, and tries a clone that moved nothing for a minute again. Then it runs the script with `bash
--e` in the project folder, with the project's env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR`. The shared skills
+each, up to one per core, and tries a clone that moved nothing for a minute again. Then it runs the script with `bash -e`
+in the project folder, with the project's env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR`. The shared skills
 install meanwhile. A cloud machine without mise gets the newest from npm into `~/.local/bin` once the script names mise,
 along with `libatomic1`, which Node's own builds need and small images lack. Two projects can be set up at once, but
 their scripts run one after the other, since both may use the machine's package manager. A setup that had nothing to do

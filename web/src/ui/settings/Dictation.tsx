@@ -11,6 +11,7 @@ import { call } from '../../lib/transport'
 const MODELS: Record<SpeechModel, { name: string; note: string }> = {
   nano: { name: 'Nano', note: 'Quick on any server.' },
   large: { name: 'Large', note: 'A little more accurate, and slower.' },
+  qwen: { name: 'Qwen', note: 'Best with names: it knows the words you use. A little less accurate with the rest.' },
 }
 
 const LANGUAGES: [string, string][] = [
@@ -62,7 +63,7 @@ export function Dictation() {
           <Show when={!s().cannot}>
             <Card>
               <div role="radiogroup" aria-label="Speech model" class="divide-y divide-line">
-                <For each={s().sizes}>
+                <For each={s().models}>
                   {(m) => (
                     <label
                       class="flex min-h-12 items-center gap-3 px-4 py-2"

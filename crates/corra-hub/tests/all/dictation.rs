@@ -11,7 +11,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine;
 use corra_hub::dictation::{Dictation, Kind};
-use corra_hub::hub::HubRef;
+use corra_hub::hub::{HubRef, NewProject};
+use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -19,18 +20,20 @@ use tokio_tungstenite::tungstenite::Message;
 const RATE: f32 = 16_000.0;
 const SIZE: usize = 3_000_000;
 const WORDS: [&str; 9] = [
-    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
+    "zero", "one", "two", "three", "four", "five", "six", "Kora", "eight",
 ];
 
 const SPEECH: &str = r#"#!/usr/bin/env python3
 import json, math, os, struct, sys, time
-WORDS = "zero one two three four five six seven eight".split()
+WORDS = "zero one two three four five six Kora eight".split()
 if len(open(sys.argv[1], "rb").read()) != 3000000:
     sys.exit("not the model")
 print('{"ready":true}', flush=True)
 read = sys.stdin.buffer.read
-while head := read(16):
+while head := read(20):
     id, n = struct.unpack("<II", head[:8])
+    with open(sys.argv[1] + ".told", "wb") as told:
+        told.write(read(struct.unpack("<I", head[16:20])[0]))
     if id == 2 and os.path.exists(freeze := sys.argv[1] + ".freeze"):
         os.remove(freeze)
         time.sleep(600)
@@ -115,7 +118,7 @@ async fn serve(source: SocketAddr, sha256: &'static str) -> (tempfile::TempDir, 
         },
         program,
         format!("http://{source}"),
-        [kind("nano.gguf", sha256), kind("large.gguf", sha256)],
+        ["nano.gguf", "large.gguf", "qwen.gguf"].map(|file| kind(file, sha256)),
     ));
     let at = listen(corra_hub::finish(built.router)).await;
     (dir, hub, format!("ws://{at}/app"))
@@ -140,10 +143,14 @@ impl App {
     }
 
     async fn speak(&mut self, from: usize, pcm: &[i16], last: bool) {
+        self.speak_in("d", from, pcm, last).await;
+    }
+
+    async fn speak_in(&mut self, dictation: &str, from: usize, pcm: &[i16], last: bool) {
         let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
         let pcm = base64::engine::general_purpose::STANDARD.encode(bytes);
         self.call(
-            json!({ "op": "dictate", "dictation": "d", "from": from, "pcm": pcm, "last": last }),
+            json!({ "op": "dictate", "dictation": dictation, "from": from, "pcm": pcm, "last": last }),
         )
         .await;
     }
@@ -277,6 +284,84 @@ async fn a_click_swallows_nothing_and_the_app_hears_when_talk_gives_no_words() {
     };
     assert_eq!(done["settled"], "three four");
     assert!(done["wordless"].is_null(), "{done}");
+}
+
+async fn said_and_answered(hub: &HubRef, said: &str, answers: &[&str]) {
+    let p = hub
+        .create_project(NewProject {
+            name: "atelier".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: None,
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Idle,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 0,
+        updated_at: now_ms(),
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        started_in: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    let asks = json!({ "kind": "turn_started", "turn": "1", "settings": {}, "input": [{ "type": "text", "text": said }] });
+    let answers = answers.iter().enumerate().map(|(i, text)| {
+        json!({ "kind": "item_completed", "turn": "1", "item": { "id": i.to_string(), "type": "agent_message", "text": text } })
+    });
+    for event in std::iter::once(asks).chain(answers) {
+        let event = serde_json::from_value(event).unwrap();
+        hub.append(t.id, None, now_ms(), event).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_name_from_your_messages_is_heard_right_until_you_change_it_back() {
+    let source = models_cut_off_once(Arc::default()).await;
+    let (dir, hub, url) = serve(source, "").await;
+    let models = dir.path().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("nano.gguf"), model()).unwrap();
+    let answers = [
+        "The Corra app is open.",
+        "Now Corra works.",
+        "I made Corra faster.",
+    ];
+    said_and_answered(&hub, "make corra faster and fix the straigjt bug", &answers).await;
+
+    let mut app = App::open(&url).await;
+    let mut hear = async |dictation: &str| {
+        hub.learn_words().await.unwrap();
+        app.speak_in(dictation, 0, &burst(7, 0.9), true).await;
+        loop {
+            let d = app.next("dictated").await;
+            if d["done"] == true && d["dictation"] == dictation {
+                break d["settled"].clone();
+            }
+        }
+    };
+    assert_eq!(hear("a").await, "Corra");
+    let told = std::fs::read_to_string(models.join("nano.gguf.told")).unwrap();
+    assert_eq!(told, "Corra\nAtelier");
+
+    let input = |text: &str| [InputPart::Dictated, InputPart::Text { text: text.into() }];
+    corra_hub::dictation::sent(&hub, "dev", &input("Corra")).await;
+    assert_eq!(hear("b").await, "Corra");
+    corra_hub::dictation::sent(&hub, "dev", &input("Kora, please")).await;
+    assert_eq!(hear("c").await, "Kora");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

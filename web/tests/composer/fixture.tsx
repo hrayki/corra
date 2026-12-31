@@ -28,7 +28,7 @@ const thread = (id: string): Thread => ({
 
 setState({
   hubLoaded: true,
-  speech: { ready: 'nano', sizes: [] },
+  speech: { ready: 'nano', models: [] },
   harnesses: [
     {
       ...blankHarness('claude'),

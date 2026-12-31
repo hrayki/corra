@@ -190,6 +190,7 @@ pub struct AppQuery {
     client: Option<String>,
     mobile: Option<String>,
     enc: Option<String>,
+    news: Option<String>,
 }
 
 pub async fn app_ws(
@@ -219,12 +220,15 @@ pub async fn app_ws(
         q.mobile.as_deref(),
         headers.get("user-agent").and_then(|v| v.to_str().ok()),
     );
-    let deflate = q.enc.as_deref() == Some("deflate");
+    let reads = Reads {
+        deflate: q.enc.as_deref() == Some("deflate"),
+        news: q.client.as_deref() != Some("desktop") || q.news.is_some(),
+    };
     ws.protocols(["corra.v1"])
         .max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
         .on_upgrade(move |socket| async move {
-            if let Err(e) = app_loop(hub, socket, session, device, deflate).await {
+            if let Err(e) = app_loop(hub, socket, session, device, reads).await {
                 tracing::debug!("app connection ended: {e:#}");
             }
         })
@@ -252,7 +256,39 @@ struct AppTx {
     data: mpsc::UnboundedSender<Queued>,
     behind: Arc<AtomicU64>,
     most_behind: u64,
+    reads: Reads,
+}
+
+#[derive(Clone, Copy)]
+struct Reads {
     deflate: bool,
+    news: bool,
+}
+
+fn known_to_older_runners(msg: &HubToApp) -> Option<Value> {
+    let (HubToApp::Snapshot { .. } | HubToApp::Speech { .. } | HubToApp::Settings { .. }) = msg
+    else {
+        return None;
+    };
+    let known = |model: &mut Value| {
+        if model == "qwen" {
+            *model = "large".into();
+        }
+    };
+    let mut msg = serde_json::to_value(msg).ok()?;
+    if let Some(settings) = msg.get_mut("settings").and_then(Value::as_object_mut) {
+        settings.get_mut("speech_model").map(known);
+    }
+    if let Some(speech) = msg.get_mut("speech").and_then(Value::as_object_mut) {
+        speech.get_mut("ready").map(known);
+        let getting = speech.get_mut("getting");
+        getting.and_then(|g| g.get_mut("model")).map(known);
+        if let Some(Value::Array(mut sizes)) = speech.remove("models") {
+            sizes.retain(|s| s["model"] != "qwen");
+            speech.insert("sizes".into(), sizes.into());
+        }
+    }
+    Some(msg)
 }
 
 struct Queued {
@@ -291,8 +327,12 @@ async fn encode_frame(text: String, deflate: bool) -> Option<Message> {
 
 impl AppTx {
     async fn frame(&self, msg: &HubToApp) -> Option<Message> {
-        let text = serde_json::to_string(msg).ok()?;
-        encode_frame(text, self.deflate).await
+        let older = (!self.reads.news).then(|| known_to_older_runners(msg));
+        let text = match older.flatten() {
+            Some(msg) => msg.to_string(),
+            None => serde_json::to_string(msg).ok()?,
+        };
+        encode_frame(text, self.reads.deflate).await
     }
 
     async fn send(&self, msg: &HubToApp) -> bool {
@@ -475,7 +515,7 @@ async fn app_loop(
     socket: WebSocket,
     session: String,
     device: crate::notify::Device,
-    deflate: bool,
+    reads: Reads,
 ) -> Result<()> {
     let client = Arc::new(Client {
         id: hub.next_id(),
@@ -493,7 +533,7 @@ async fn app_loop(
         data: data_tx,
         behind: behind.clone(),
         most_behind: hub.host().most_behind(),
-        deflate,
+        reads,
     };
     let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
     let sub = hub.subscribe();
@@ -822,6 +862,9 @@ async fn handle_app_call(
     client: &Client,
     call: AppCall,
 ) -> Result<Value> {
+    if let AppCall::Send { input, .. } | AppCall::CreateThread { input, .. } = &call {
+        crate::dictation::sent(hub, &client.session, input).await;
+    }
     Ok(match call {
         AppCall::Ping => reply((), |r| r.ping)?,
         AppCall::UseHub { .. } => {
@@ -923,6 +966,38 @@ async fn handle_app_call(
 mod tests {
     use base64::Engine;
     use serde_json::json;
+
+    #[test]
+    fn a_runner_from_before_qwen_reads_what_the_hub_says_about_dictation() {
+        use corra_proto::app::{Speech, SpeechDownload, SpeechModel, SpeechSize};
+        let msg = super::HubToApp::Speech {
+            speech: Speech {
+                ready: Some(SpeechModel::Qwen),
+                getting: Some(SpeechDownload {
+                    model: SpeechModel::Qwen,
+                    got: 1,
+                    size: 2,
+                }),
+                models: SpeechModel::ALL
+                    .map(|model| SpeechSize {
+                        model,
+                        size: 1,
+                        fits: true,
+                    })
+                    .into(),
+                ..Default::default()
+            },
+        };
+        let size = |model: &str| json!({ "model": model, "size": 1, "fits": true });
+        assert_eq!(
+            super::known_to_older_runners(&msg).unwrap(),
+            json!({ "t": "speech", "speech": {
+                "ready": "large",
+                "getting": { "model": "large", "got": 1, "size": 2 },
+                "sizes": [size("nano"), size("large")],
+            } })
+        );
+    }
     use tokio_tungstenite::tungstenite::Message as Frame;
 
     use super::*;
