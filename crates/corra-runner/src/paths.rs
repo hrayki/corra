@@ -39,10 +39,6 @@ pub fn project_tools(project: corra_proto::ProjectId) -> PathBuf {
     setup_dir(project).join("mise.toml")
 }
 
-pub fn no_mise_config() -> PathBuf {
-    corra_dir().join("setup/none.toml")
-}
-
 pub fn mise_shims() -> PathBuf {
     std::env::var_os("MISE_DATA_DIR")
         .map_or_else(|| home().join(".local/share/mise"), PathBuf::from)

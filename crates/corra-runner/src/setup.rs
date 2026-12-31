@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -19,8 +19,6 @@ pub struct HubAuth<'a> {
 struct Applied {
     #[serde(default)]
     script: Option<String>,
-    #[serde(default)]
-    tools: Option<String>,
 }
 
 static SCRIPTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -51,11 +49,7 @@ pub async fn prepare(setup: &MachineSetup, hub: HubAuth<'_>, force: bool) -> Res
         for p in &problems {
             line(&mut log, p);
         }
-        let ready = async {
-            repo_tools(setup, &root, &env, force, &mut applied, &mut log).await?;
-            script(setup, &root, &env, force, &mut applied, &mut log).await
-        }
-        .await;
+        let ready = script(setup, &root, &env, force, &mut applied, &mut log).await;
         if let Err(e) = &ready {
             line(&mut log, &format!("{e:#}"));
         }
@@ -112,82 +106,6 @@ fn setup_env(setup: &MachineSetup, root: &Path, hub: &HubAuth<'_>) -> Vec<(Strin
         env.push(("PATH".into(), path.to_string_lossy().to_string()));
     }
     env
-}
-
-async fn repo_tools(
-    setup: &MachineSetup,
-    root: &Path,
-    env: &[(String, String)],
-    force: bool,
-    applied: &mut Applied,
-    log: &mut String,
-) -> Result<()> {
-    let repos: Vec<(PathBuf, Vec<PathBuf>)> = setup
-        .repos
-        .iter()
-        .map(|r| {
-            if r.name == "." {
-                root.to_path_buf()
-            } else {
-                root.join(&r.name)
-            }
-        })
-        .map(|d| {
-            let configs = crate::mise::configs_in(&d);
-            (d, configs)
-        })
-        .filter(|(_, configs)| !configs.is_empty())
-        .collect();
-    let asked = asked_of_mise(&repos, &setup.env)?;
-    if repos.is_empty() || !force && applied.tools.as_ref() == Some(&asked) {
-        return Ok(());
-    }
-    applied.tools = None;
-    let Some(mise) = crate::mise::ready().await? else {
-        line(
-            log,
-            "This machine has no mise, so the repos' mise.toml tools weren't installed.",
-        );
-        return Ok(());
-    };
-    for (dir, configs) in repos {
-        for config in &configs {
-            run(
-                &mise,
-                &["trust", &config.to_string_lossy()],
-                &dir,
-                env,
-                Duration::from_secs(60),
-                log,
-            )
-            .await?;
-        }
-        let ceiling = dir.parent().unwrap_or(&dir);
-        run(
-            &mise,
-            &["install"],
-            &dir,
-            &crate::mise::install_env(env, ceiling)?,
-            Duration::from_secs(30 * 60),
-            log,
-        )
-        .await?;
-    }
-    applied.tools = Some(asked);
-    Ok(())
-}
-
-fn asked_of_mise(repos: &[(PathBuf, Vec<PathBuf>)], env: &[(String, String)]) -> Result<String> {
-    let mut asked = serde_json::to_vec(env)?;
-    for (_, configs) in repos {
-        for config in configs {
-            for file in [config.clone(), config.with_extension("lock")] {
-                asked.extend(file.as_os_str().as_encoded_bytes());
-                asked.extend(std::fs::read(&file).unwrap_or_default());
-            }
-        }
-    }
-    Ok(crate::skills::sha256_hex(&asked))
 }
 
 async fn script(

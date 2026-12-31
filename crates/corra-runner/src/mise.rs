@@ -7,16 +7,6 @@ use crate::agents::updates::{
     unpack_one,
 };
 
-const MISE_CONFIGS: [&str; 7] = [
-    "mise.toml",
-    ".mise.toml",
-    ".tool-versions",
-    ".config/mise.toml",
-    ".config/mise/config.toml",
-    "mise/config.toml",
-    ".mise/config.toml",
-];
-
 pub const SYSTEM_CONFIG: &str = "MISE_SYSTEM_CONFIG_FILE";
 
 pub const GLOBAL_CONFIG: &str = "MISE_GLOBAL_CONFIG_FILE";
@@ -33,24 +23,6 @@ pub fn session_env(project: Option<corra_proto::ProjectId>) -> Vec<(String, Stri
         env.push(("PATH".into(), path.to_string_lossy().to_string()));
     }
     env
-}
-
-pub fn install_env(env: &[(String, String)], ceiling: &Path) -> Result<Vec<(String, String)>> {
-    let none = crate::paths::no_mise_config();
-    if !none.is_file() {
-        if let Some(dir) = none.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(&none, "")?;
-    }
-    let mut out = without_configs(env);
-    out.push((SYSTEM_CONFIG.into(), none.to_string_lossy().to_string()));
-    out.push((GLOBAL_CONFIG.into(), none.to_string_lossy().to_string()));
-    out.push((
-        "MISE_CEILING_PATHS".into(),
-        ceiling.to_string_lossy().to_string(),
-    ));
-    Ok(out)
 }
 
 fn without_configs(env: &[(String, String)]) -> Vec<(String, String)> {
@@ -164,12 +136,4 @@ fn system_path() -> std::ffi::OsString {
     let mut path = std::env::var_os("PATH").unwrap_or_default();
     path.push(":/usr/sbin:/sbin");
     path
-}
-
-pub fn configs_in(dir: &Path) -> Vec<PathBuf> {
-    MISE_CONFIGS
-        .iter()
-        .map(|f| dir.join(f))
-        .filter(|f| f.is_file())
-        .collect()
 }

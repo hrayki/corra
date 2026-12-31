@@ -4,7 +4,7 @@ import { Btn } from './controls'
 export const SETUP_HINTS = {
   rules: 'What every agent in this project reads first, in its system prompt.',
   script:
-    "Bash, run in the project folder on every new machine and again when it changes. It stops at the first command that fails. Each repo's own mise.toml is installed first. Agents here can change it.",
+    'Bash, run in the project folder on every new machine and again when it changes. It stops at the first command that fails. For a repo with a mise.toml, run mise install here. Agents here can change it.',
 }
 
 const unsavedText = new Map<string, string>()

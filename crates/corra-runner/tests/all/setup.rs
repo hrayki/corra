@@ -63,10 +63,7 @@ async fn a_projects_tools_stay_in_corras_folder_and_reach_only_its_own_sessions(
         ),
     );
     let web = home.path().join("projects/app/web");
-    std::fs::create_dir_all(web.join("vendor")).unwrap();
-    std::fs::write(web.join("mise.toml"), "[tools]\nyq = \"4\"\n").unwrap();
-    std::fs::write(web.join(".tool-versions"), "shellcheck 0.10.0\n").unwrap();
-    std::fs::write(web.join("vendor/mise.toml"), "[env]\nX = \"1\"\n").unwrap();
+    std::fs::create_dir_all(&web).unwrap();
     let own = home.path().join(".config/mise/config.toml");
     std::fs::create_dir_all(own.parent().unwrap()).unwrap();
     std::fs::write(&own, "mine\n").unwrap();
@@ -79,47 +76,23 @@ async fn a_projects_tools_stay_in_corras_folder_and_reach_only_its_own_sessions(
     let out = prepare(&two, hub(), false).await.unwrap();
     assert_eq!(out["ok"], true, "{}", out["log"]);
     assert_eq!(has(), "node@22\nuv\n");
-    let none = corra_runner::paths::no_mise_config();
-    let (none_s, web_s, own_s) = (
-        none.display().to_string(),
-        web.display().to_string(),
-        own.display().to_string(),
-    );
+    let own_s = own.display().to_string();
     let next = tools.with_file_name("mise.next.toml").display().to_string();
     let parent = home.path().join("projects/app").display().to_string();
-    let calls: Vec<String> = std::fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .map(String::from)
-        .collect();
+    let calls = || std::fs::read_to_string(&log).unwrap();
+    let once = [
+        format!("{parent}|use -g node@22|{next}|{own_s}|\n"),
+        format!("{parent}|use -g uv|{next}|{own_s}|\n"),
+    ]
+    .concat();
     assert_eq!(
-        calls,
-        [
-            format!("{web_s}|trust {web_s}/mise.toml|||"),
-            format!("{web_s}|trust {web_s}/.tool-versions|||"),
-            format!("{web_s}|install|{none_s}|{none_s}|{parent}"),
-            format!("{parent}|use -g node@22|{next}|{own_s}|"),
-            format!("{parent}|use -g uv|{next}|{own_s}|"),
-        ],
-        "a repo's configs are trusted by name, not with --all, and the script's own tools go to the project's file"
+        calls(),
+        once,
+        "the script's own tools go to the project's file"
     );
-
-    let mises = async |setup: &MachineSetup, force| {
-        std::fs::remove_file(&log).unwrap();
-        std::fs::write(&log, "").unwrap();
-        let out = prepare(setup, hub(), force).await.unwrap();
-        assert_eq!(out["ok"], true, "{}", out["log"]);
-        let calls = std::fs::read_to_string(&log).unwrap();
-        (
-            calls.lines().filter(|c| c.contains("|install|")).count(),
-            out["log"].clone(),
-        )
-    };
-    assert_eq!(mises(&two, false).await, (0, "".into()), "nothing changed");
-    assert_eq!(mises(&two, true).await.0, 1);
-    std::fs::write(web.join("mise.toml"), "[tools]\nyq = \"5\"\n").unwrap();
-    assert_eq!(mises(&two, false).await.0, 1);
-    assert_eq!(mises(&two, false).await.0, 0);
+    let again = prepare(&two, hub(), false).await.unwrap();
+    assert_eq!((&again["ok"], &again["log"]), (&true.into(), &"".into()));
+    assert_eq!(calls(), once, "a script that worked ran again");
 
     let session = session_env(Some(project));
     assert!(session.contains(&(

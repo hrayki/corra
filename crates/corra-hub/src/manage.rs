@@ -128,7 +128,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
                 "disk_gb": { "type": "integer", "description": "Disk size in GB, where the provider lets you choose it. Bigger disks grow on the next wake; smaller ones apply to the next machine." },
                 "repos": { "type": "array", "items": { "type": "string" }, "description": "GitHub repos as owner/name. One it already has can go by its name." },
                 "rules": { "type": "string", "description": "What every agent in the project reads first." },
-                "script": { "type": "string", "description": "Setup script: bash, run in the project folder on every new machine and again when it changes, so it must be safe to run twice. It stops at the first command that fails. Like apt-get install -y ffmpeg, or mise use -g node@22. A repo's own mise.toml is installed anyway." },
+                "script": { "type": "string", "description": "Setup script: bash, run in the project folder on every new machine and again when it changes, so it must be safe to run twice. It stops at the first command that fails. Like apt-get install -y ffmpeg, mise use -g node@22, or mise install in a repo with a mise.toml." },
                 "env": { "type": "array", "items": env_ref },
                 "allow_main": { "type": "boolean", "description": "Whether it pushes to the default branch and tags, and merges, without asking." },
                 "icon": { "type": "string", "description": "Path to a 128×128 PNG on this machine, or an empty string to remove the icon." }

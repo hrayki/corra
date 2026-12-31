@@ -100,8 +100,7 @@ the logins on the computer.
 An agent can change its own project's setup script. Such a change waits on your computer until you've read it and pressed
 **Run it**, in the thread or on the project's page.
 
-While it's off, Corra still clones a project's repos. If you have `mise`, it also trusts each repo's own mise config,
-such as `mise.toml`, and installs the tools it names.
+While it's off, Corra still clones a project's repos.
 
 Turning it off removes the shared skills. Anything a setup script did stays.
 
