@@ -17,7 +17,7 @@ fn idle_ms(minutes: u32) -> i64 {
 }
 pub(crate) const LOST_AFTER_MS: i64 = 90 * 1000;
 pub(crate) const DEAD_AFTER_MS: i64 = 10 * 60 * 1000;
-const WATCHED_IDLE_MS: i64 = 60 * 60 * 1000;
+const WAITING_IDLE_MS: i64 = 60 * 60 * 1000;
 const COMPACT_IDLE_MS: i64 = 2 * 60 * 1000;
 const MACHINE_GONE: &str = "The machine running this thread stopped and can't come back, so anything on it that wasn't pushed is gone. This thread carries on on a new machine.";
 const TIME_UP: &str = "This temporary machine reached its time limit and was removed, with anything on it that wasn't pushed. This thread carries on on the project's machine.";
@@ -420,7 +420,6 @@ async fn tend(hub: &Arc<Hub>, round: &Round, m: &Machine) -> Result<()> {
         .any(|t| matches!(t.status, ThreadStatus::Running | ThreadStatus::Starting));
     let waiting = on_machine.iter().any(|t| t.status == ThreadStatus::Waiting);
     let watched_panel = *phone == Some(m.id) && hub.phone_panel_watched();
-    let watched = hub.watched(&on_machine) || watched_panel;
     if running {
         hub.touch_machine(m.id);
     }
@@ -430,8 +429,8 @@ async fn tend(hub: &Arc<Hub>, round: &Round, m: &Machine) -> Result<()> {
         .last_activity(m.id)
         .unwrap_or(since.awake.unwrap_or(m.created_at));
     let compact_only = hub.awake_only_to_compact(m.id);
-    let limit = if watched || waiting {
-        WATCHED_IDLE_MS
+    let limit = if waiting {
+        WAITING_IDLE_MS.max(idle_limit)
     } else if compact_only {
         COMPACT_IDLE_MS
     } else {
@@ -461,7 +460,7 @@ async fn tend(hub: &Arc<Hub>, round: &Round, m: &Machine) -> Result<()> {
             {
                 tracing::info!(machine = %m.name, "an idle machine goes to sleep");
                 if let Err(e) = rest(hub, m, Tell::Stopped(if now - last > limit {
-                    "A request waited an hour for an answer, so Corra put the machine to sleep. Send a message to wake it."
+                    "A request waited too long for an answer, so Corra put the machine to sleep. Send a message to wake it."
                 } else {
                     "This machine is near its provider's time limit, so Corra put it to sleep before you answered. Send a message to wake it."
                 }), false).await {

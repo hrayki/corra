@@ -243,44 +243,42 @@ descriptions, so nothing outside a provider's own file names it.
 
 The first thread, or Wake on the project page, makes the machine: the runner downloads itself from the hub, clones the
 repos through it and applies the project's setup, streaming each stage to open apps. After the idle time set in Settings
-› Machines (15 minutes by default, 1 to 1440; `CORRA_IDLE_MINUTES` overrides it), an hour while an app shows the thread
-or a question waits, or 2 minutes when it woke only to compact, the hub puts it to sleep; on a provider with a time
-limit it also sleeps once it's idle within 30 minutes of the limit, and in any case 5 minutes before it. Only
-a turn counts as use: a command or subagent an agent left running in the background doesn't keep its machine awake, so a
-forgotten one doesn't run up a bill. The next
+› Machines (15 minutes by default, 1 to 1440; `CORRA_IDLE_MINUTES` overrides it), at least an hour while a question
+waits, or 2 minutes when it woke only to compact, the hub puts it to sleep; on a provider with a time limit it also
+sleeps once it's idle within 30 minutes of the limit, and in any case 5 minutes before it. A turn counts as use, and so
+do output in its terminal, opening its files and a forwarded port. A thread that is only open on a screen doesn't, nor
+does a command or subagent an agent left running in the background, so a forgotten one doesn't run up a bill. The next
 message wakes it with its disk as it was; running programs aren't kept, except on E2B, Agent37 and Sail, which keep a
 machine's memory. A provider that sleeps by saving a copy of the disk (`sleep_keeps_machine` is false) only makes the
 copy in `sleep`; the hub records it and then deletes the machine, so a lost answer or a failed write never costs the
 newest copy, and it deletes a copy of a machine that was removed meanwhile. Before it stops a working agent to put its
 machine to sleep, the hub checks that the provider answers; if the sleep then fails, the thread says why it stopped. The
 hub looks after every machine on its own every 30 seconds, so one that a provider keeps waiting doesn't hold up the
-others. A request to a provider has 10 seconds to connect and 60 to answer, one that makes or changes a machine 5 minutes
-and one that puts a machine to sleep 10 (12 for Modal's snapshots), and what failed says who didn't answer. A start that
-got no
-answer may still have made a machine, so the hub takes back that machine's token, looks for it at once and otherwise
-finds it with the unknown machines below; none can join later and be taken for the project's. What last kept a machine
-from starting, waking, sleeping or being deleted (`Machine.trouble`) shows under it on
-the project page and in Settings › Machines until it works. When the hub puts a machine to sleep, it drops that machine's runner connection at once, so a wake right
-after doesn't mistake the frozen runner for a live one. A machine that dies comes back with the next message, from
-its last sleep or fresh. A message for a machine that's going to sleep or has lost its connection waits for it; after
-ten minutes, or once its provider says it's gone, it counts as dead. One sent to a machine that slept or died before
-taking it wakes that machine, or goes on to the next. After it has cost 3 machines that died before the agent took it,
-the hub stops, gives it back like any message that can't be sent, and says so in the thread; the count is saved with the
-message. A machine the hub was still starting when it restarted is looked up with its provider: one that connects goes
-on working, and one that hasn't is deleted before another is made. A machine told twice to start its runner, as when the
-hub restarts in the middle of a wake, starts one: the start script holds a lock while it looks for a runner and fetches
-it. A setup the hub couldn't start on a machine that did start runs before the next message goes there. Delete machine on
-the project page or in Settings deletes the machine and its disk. It first asks the machine to save the session files the
-hub doesn't have the latest of, and waits while they arrive: 20 seconds after the last sign of one, longer by what the
-runner said is still to come at 1 MB/s, at most five minutes at a time and ten in all. If some can't be saved, it names
-those threads and deletes only once told to anyway, and
+others. A request to a provider has 10 seconds to connect and 60 to answer, one that makes or changes a machine 5
+minutes and one that puts a machine to sleep 10 (12 for Modal's snapshots), and what failed says who didn't answer. A
+start that got no answer may still have made a machine, so the hub takes back that machine's token, looks for it at once
+and otherwise finds it with the unknown machines below; none can join later and be taken for the project's. What last
+kept a machine from starting, waking, sleeping or being deleted (`Machine.trouble`) shows under it on the project page
+and in Settings › Machines until it works. When the hub puts a machine to sleep, it drops that machine's runner
+connection at once, so a wake right after doesn't mistake the frozen runner for a live one. A machine that dies comes
+back with the next message, from its last sleep or fresh. A message for a machine that's going to sleep or has lost its
+connection waits for it; after ten minutes, or once its provider says it's gone, it counts as dead. One sent to a
+machine that slept or died before taking it wakes that machine, or goes on to the next. After it has cost 3 machines
+that died before the agent took it, the hub stops, gives it back like any message that can't be sent, and says so in the
+thread; the count is saved with the message. A machine the hub was still starting when it restarted is looked up with
+its provider: one that connects goes on working, and one that hasn't is deleted before another is made. A machine told
+twice to start its runner, as when the hub restarts in the middle of a wake, starts one: the start script holds a lock
+while it looks for a runner and fetches it. A setup the hub couldn't start on a machine that did start runs before the
+next message goes there. Delete machine on the project page or in Settings deletes the machine and its disk. It first
+asks the machine to save the session files the hub doesn't have the latest of, and waits while they arrive: 20 seconds
+after the last sign of one, longer by what the runner said is still to come at 1 MB/s, at most five minutes at a time
+and ten in all. If some can't be saved, it names those threads and deletes only once told to anyway, and
 `machines.destroy` takes `anyway` for that. Deleting a project doesn't wait for its machine: the hub first records that
 the machine is being deleted, and keeps trying, also after a restart, until its provider has deleted it. The sidebar
-shows a project only while it has threads; New thread starts one in any of
-them, in the project's folder or any other folder on its machine. Every ten minutes the hub deletes any machine on its
-providers that it doesn't know, looking at each provider by itself. That's why saving a provider's key, or the address
-of its API, first asks with the new one
-for each machine made with the old: a key of another account would make them look gone, and is refused
+shows a project only while it has threads; New thread starts one in any of them, in the project's folder or any other
+folder on its machine. Every ten minutes the hub deletes any machine on its providers that it doesn't know, looking at
+each provider by itself. That's why saving a provider's key, or the address of its API, first asks with the new one for
+each machine made with the old: a key of another account would make them look gone, and is refused
 (`Providers::check_account`) until those machines or the old key are removed.
 
 A disk that was just restored is slow until each part of it has been read once: on Modal a plain read gets about 65 MB/s

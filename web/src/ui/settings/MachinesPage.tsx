@@ -387,7 +387,7 @@ function Running(props: { settings: HubSettings }) {
       <Card>
         <Setting
           name="Sleep when idle"
-          about="A cloud machine with nothing running sleeps after this long and keeps its disk. One showing a thread or waiting on an answer gets an hour, and one awake only to compact gets 2 minutes. The Android phone follows this too."
+          about="A cloud machine with nothing running sleeps after this long and keeps its disk. One waiting on an answer gets at least an hour, and one awake only to compact gets 2 minutes. The Android phone follows this too."
         >
           <Pick<number>
             label="Sleep when idle"

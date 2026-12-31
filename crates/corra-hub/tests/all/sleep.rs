@@ -371,3 +371,47 @@ async fn a_machine_sleeps_after_its_configured_idle_time_and_not_before() {
         vec!["snap-old".to_string()]
     );
 }
+
+#[tokio::test]
+async fn an_open_thread_lets_its_machine_sleep_and_a_waiting_question_holds_it_an_hour() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, p, m) = flaky_hub(dir.path(), snapshots()).await;
+    let t = Thread {
+        id: new_id(),
+        project: p.id,
+        title: "t".into(),
+        agent: AgentKind::Claude,
+        machine: Some(m),
+        session_id: None,
+        cwd: "~".into(),
+        settings: AgentSettings::default(),
+        status: ThreadStatus::Waiting,
+        last_seq: 0,
+        last_reply_seq: 0,
+        seen_seq: 0,
+        created_at: 0,
+        updated_at: now_ms(),
+        pinned_at: None,
+        settled_at: None,
+        hidden_at: None,
+        started_by: None,
+        started_in: None,
+        nested: false,
+        worktree: None,
+    };
+    hub.db().insert_thread(&t).await.unwrap();
+    hub.watch(t.id, true);
+    let after = async |minutes: i64| {
+        hub.touch_machine_at(m, now_ms() - minutes * 60 * 1000);
+        corra_hub::lifecycle::sweep(&hub).await.unwrap();
+        hub.db().machine(m).await.unwrap().unwrap().status
+    };
+    assert_eq!(after(59).await, MachineStatus::Connected);
+    let answered = hub.db().modify_thread(t.id, |t| {
+        t.status = ThreadStatus::Idle;
+        true
+    });
+    answered.await.unwrap();
+    assert_eq!(after(14).await, MachineStatus::Connected);
+    assert_eq!(after(16).await, MachineStatus::Asleep);
+}
