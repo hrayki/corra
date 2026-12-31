@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use corra_proto::ThreadId;
 use corra_proto::app::{AppCall, AppRequest, HubToApp};
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
@@ -28,15 +29,26 @@ pub enum LocalCommand {
         client_tx: mpsc::UnboundedSender<String>,
         subs: Arc<Mutex<HashSet<ThreadId>>>,
     },
+    Unknown {
+        client_id: u64,
+        id: u64,
+        call: Value,
+        why: String,
+        client_tx: mpsc::UnboundedSender<String>,
+    },
     Disconnected {
         client_id: u64,
     },
 }
 
 pub fn send_app_msg(tx: &mpsc::UnboundedSender<String>, msg: &HubToApp) {
-    if let Ok(line) = serde_json::to_string(msg)
-        && tx.send(line).is_err()
-    {
+    if let Ok(line) = serde_json::to_string(msg) {
+        send_line(tx, line);
+    }
+}
+
+pub fn send_line(tx: &mpsc::UnboundedSender<String>, line: String) {
+    if tx.send(line).is_err() {
         tracing::debug!("a local app left before its message went out");
     }
 }
@@ -133,34 +145,38 @@ async fn read_client(
         if line.is_empty() {
             continue;
         }
-        let req: AppRequest = match read_request(line) {
-            Ok(r) => r,
-            Err(e) => {
-                let id = serde_json::from_str::<serde_json::Value>(line)
-                    .ok()
-                    .and_then(|v| v.get("id")?.as_u64())
-                    .unwrap_or(0);
-                send_app_msg(
-                    &out_tx,
-                    &HubToApp::Reply {
-                        id,
-                        ok: None,
-                        err: Some(format!("bad app message: {e}")),
-                    },
-                );
-                continue;
-            }
-        };
-        if cmd_tx
-            .send(LocalCommand::Call {
+        let cmd = match read_request(line) {
+            Ok(req) => LocalCommand::Call {
                 client_id,
                 id: req.id,
                 call: Box::new(req.body),
                 client_tx: out_tx.clone(),
                 subs: subs.clone(),
-            })
-            .is_err()
-        {
+            },
+            Err(e) => {
+                let call: Value = serde_json::from_str(line).unwrap_or_default();
+                let why = format!("bad app message: {e}");
+                let Some(id) = call["id"].as_u64() else {
+                    send_app_msg(
+                        &out_tx,
+                        &HubToApp::Reply {
+                            id: 0,
+                            ok: None,
+                            err: Some(why),
+                        },
+                    );
+                    continue;
+                };
+                LocalCommand::Unknown {
+                    client_id,
+                    id,
+                    call,
+                    why,
+                    client_tx: out_tx.clone(),
+                }
+            }
+        };
+        if cmd_tx.send(cmd).is_err() {
             break;
         }
     }
@@ -263,28 +279,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_request_the_runner_cannot_read_is_answered_under_its_own_id() {
+    async fn a_request_the_runner_doesnt_know_keeps_its_id_and_its_words() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut reader, _cmds, server) = connect(dir.path()).await;
+        let (mut reader, mut cmds, server) = connect(dir.path()).await;
         reader
             .get_mut()
-            .write_all(b"{\"id\":7,\"op\":\"no_such_op\"}\n")
+            .write_all(b"{\"id\":7,\"op\":\"no_such_op\",\"thing\":\"x\"}\n")
             .await
             .unwrap();
-        let mut line = String::new();
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            reader.read_line(&mut line),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), cmds.recv()).await;
         server.abort();
-        let HubToApp::Reply { id, ok, err } = serde_json::from_str(&line).unwrap() else {
-            panic!("expected a reply, got {line}");
+        let Some(LocalCommand::Unknown { id, call, .. }) = got.unwrap() else {
+            panic!("the request was lost");
         };
-        assert_eq!(id, 7);
-        assert!(ok.is_none());
-        assert!(err.is_some());
+        assert_eq!((id, &call["thing"]), (7, &Value::from("x")));
     }
 }

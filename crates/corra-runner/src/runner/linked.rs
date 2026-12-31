@@ -5,14 +5,14 @@ use std::time::Duration;
 use corra_proto::app::{AppCall, HubToApp};
 use corra_proto::runner::RunnerRequest;
 use corra_proto::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::desktop::{Client, Subs, file_request_with_cwd, needs_hub};
-use super::link::{LinkCmd, LinkEvent, LinkId, LinkKind};
+use super::link::{FromHub, LinkCmd, LinkEvent, LinkId, LinkKind};
 use super::{OutTx, Runner};
 use crate::agents::SessionCmd;
-use crate::local::socket::{LocalCommand, send_app_msg};
+use crate::local::socket::{LocalCommand, send_app_msg, send_line};
 
 static NEXT_LINK: AtomicU64 = AtomicU64::new(1);
 
@@ -53,6 +53,13 @@ fn message_id(call: &AppCall) -> Option<&str> {
 }
 
 impl Pending {
+    fn once(id: u64) -> Pending {
+        Pending::Client {
+            id,
+            repeatable: None,
+        }
+    }
+
     fn message(&self) -> Option<&str> {
         match self {
             Pending::Client { repeatable, .. } => repeatable.as_deref().and_then(message_id),
@@ -103,6 +110,19 @@ impl Runner {
                 client_tx,
                 subs,
             } => self.dispatch_local_call(client_id, id, *call, client_tx, subs, tx),
+            LocalCommand::Unknown {
+                client_id,
+                id,
+                call,
+                why,
+                client_tx,
+            } => {
+                let sent = self.is_linked_online(client_id)
+                    && self.ask_hub(client_id, Pending::once(id), call);
+                if !sent {
+                    Client { id, tx: client_tx }.err(why);
+                }
+            }
             LocalCommand::Disconnected { client_id } => self.on_local_disconnect(client_id),
         }
     }
@@ -357,14 +377,6 @@ impl Runner {
             send_app_msg(&linked.tx, &snapshot);
         }
     }
-
-    fn snapshot_for_client(&self, msg: &HubToApp, hub_connected: bool) -> HubToApp {
-        let mut out = msg.clone();
-        if let HubToApp::Snapshot { local, .. } = &mut out {
-            *local = Some(self.local_state(hub_connected));
-        }
-        out
-    }
 }
 
 enum LinkMode {
@@ -590,27 +602,25 @@ impl Runner {
         } else if let AppCall::Unsubscribe { thread } = &call {
             linked.subs.lock().unwrap().remove(thread);
         }
+        let pending = Pending::Client {
+            id,
+            repeatable: repeatable(&call),
+        };
+        self.ask_hub(client_id, pending, json!(call))
+    }
+
+    fn ask_hub(&mut self, client_id: u64, pending: Pending, body: Value) -> bool {
+        let Some(linked) = self.linked.get_mut(&client_id) else {
+            return false;
+        };
         let Some(cmd) = linked.cmd.clone() else {
             return false;
         };
         linked.next_hub_id += 1;
         let hub_id = linked.next_hub_id;
-        let again = repeatable(&call);
-        self.handed.extend(message_id(&call).map(str::to_owned));
-        linked.pending.insert(
-            hub_id,
-            Pending::Client {
-                id,
-                repeatable: again,
-            },
-        );
-        if cmd
-            .send(LinkCmd::Call {
-                id: hub_id,
-                body: Box::new(call),
-            })
-            .is_err()
-        {
+        self.handed.extend(pending.message().map(str::to_owned));
+        linked.pending.insert(hub_id, pending);
+        if cmd.send(LinkCmd::Call { id: hub_id, body }).is_err() {
             let unsent = linked.pending.remove(&hub_id);
             self.no_longer_handed(unsent.as_ref());
             return false;
@@ -666,7 +676,7 @@ impl Runner {
             LinkKind::Slow | LinkKind::Unreachable => self.on_link_unreachable(client_id, tx),
             LinkKind::Refused { reason } => self.on_link_refused(client_id, reason, tx),
             LinkKind::Closed => self.on_link_closed(client_id, tx),
-            LinkKind::Message(msg) => self.on_link_message(client_id, *msg),
+            LinkKind::Message(msg) => self.on_link_message(client_id, msg),
             LinkKind::Unsent { id } => self.on_link_unsent(client_id, id),
         }
     }
@@ -788,37 +798,26 @@ impl Runner {
         }
     }
 
-    fn on_link_message(&mut self, client_id: u64, msg: HubToApp) {
-        let Some(linked) = self.linked.get_mut(&client_id) else {
+    fn on_link_message(&mut self, client_id: u64, msg: FromHub) {
+        let Some(linked) = self.linked.get(&client_id).filter(|l| l.online()) else {
             return;
         };
-        if !linked.online() {
-            return;
-        }
-        if matches!(&msg, HubToApp::Snapshot { .. }) && linked.awaiting_snapshot() {
-            self.on_hub_snapshot(client_id, &msg);
-            return;
-        }
-        if let HubToApp::Reply { id, ok, err } = msg {
-            self.on_hub_reply(client_id, id, ok, err);
-            return;
-        }
-        if let HubToApp::TermOutput { thread, .. } | HubToApp::TermExit { thread, .. } = &msg
-            && self.is_own_thread(*thread)
-        {
-            return;
-        }
-        if let Some(linked) = self.linked.get(&client_id) {
-            let msg = if matches!(msg, HubToApp::Snapshot { .. }) {
-                self.snapshot_for_client(&msg, true)
-            } else {
-                msg
-            };
-            send_app_msg(&linked.tx, &msg);
+        match msg {
+            FromHub::Reply { id, ok, err } => self.on_hub_reply(client_id, id, ok, err),
+            FromHub::Snapshot(mut msg) => {
+                msg["local"] = json!(self.local_state(true));
+                if linked.awaiting_snapshot() {
+                    self.on_hub_snapshot(client_id, &msg);
+                } else {
+                    send_line(&linked.tx, msg.to_string());
+                }
+            }
+            FromHub::Terminal { thread, .. } if self.is_own_thread(thread) => {}
+            FromHub::Terminal { line, .. } | FromHub::Other(line) => send_line(&linked.tx, line),
         }
     }
 
-    fn on_hub_snapshot(&mut self, client_id: u64, msg: &HubToApp) {
+    fn on_hub_snapshot(&mut self, client_id: u64, msg: &Value) {
         let Some((tx, subs, catches_up, use_hub)) = self.linked.get_mut(&client_id).map(|linked| {
             (
                 linked.tx.clone(),
@@ -839,8 +838,7 @@ impl Runner {
                 },
             );
         }
-        let msg = self.snapshot_for_client(msg, true);
-        send_app_msg(&tx, &msg);
+        send_line(&tx, msg.to_string());
         let mut threads: Vec<ThreadId> = subs.lock().unwrap().iter().copied().collect();
         threads.sort();
         let mut waits = HashMap::new();
@@ -962,31 +960,16 @@ impl Runner {
         if !linked.online() {
             return;
         }
-        let Some(cmd) = linked.cmd.clone() else {
-            return;
-        };
-        linked.next_hub_id += 1;
-        let hub_id = linked.next_hub_id;
         linked.flushing = true;
-        self.handed.insert(row.id.clone());
-        linked.pending.insert(
-            hub_id,
-            Pending::Queued {
-                row_id: row.id,
-                thread: row.thread,
-                client_id: reply_id,
-            },
-        );
-        if cmd
-            .send(LinkCmd::Call {
-                id: hub_id,
-                body: Box::new(row.call),
-            })
-            .is_err()
+        let pending = Pending::Queued {
+            row_id: row.id,
+            thread: row.thread,
+            client_id: reply_id,
+        };
+        if !self.ask_hub(client_id, pending, json!(row.call))
+            && let Some(linked) = self.linked.get_mut(&client_id)
         {
-            let unsent = linked.pending.remove(&hub_id);
             linked.flushing = false;
-            self.no_longer_handed(unsent.as_ref());
         }
     }
 

@@ -547,6 +547,10 @@ impl LocalApp {
     }
 
     pub(super) async fn next(&mut self) -> HubToApp {
+        serde_json::from_value(self.next_raw().await).unwrap()
+    }
+
+    pub(super) async fn next_raw(&mut self) -> Value {
         let mut line = String::new();
         let n = tokio::time::timeout(Duration::from_secs(10), self.reader.read_line(&mut line))
             .await
@@ -554,6 +558,11 @@ impl LocalApp {
             .unwrap();
         assert!(n > 0, "local socket closed");
         serde_json::from_str(line.trim()).unwrap()
+    }
+
+    pub(super) async fn send_raw(&mut self, call: Value) {
+        let line = format!("{call}\n");
+        self.writer.write_all(line.as_bytes()).await.unwrap();
     }
 
     async fn send_call(&mut self, body: AppCall) -> u64 {

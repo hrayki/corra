@@ -1,8 +1,10 @@
 use std::time::Duration;
 
-use corra_proto::app::{AppCall, AppRequest, HubToApp};
+use corra_proto::ThreadId;
 use corra_proto::runner::{HUB_PING_INTERVAL, MAX_MESSAGE};
 use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -18,7 +20,7 @@ const RETRY_MAX: Duration = Duration::from_secs(15);
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(HUB_PING_INTERVAL.as_secs() * 2);
 
 pub(super) enum LinkCmd {
-    Call { id: u64, body: Box<AppCall> },
+    Call { id: u64, body: Value },
     Close,
 }
 
@@ -28,8 +30,54 @@ pub(super) enum LinkKind {
     Unreachable,
     Refused { reason: String },
     Closed,
-    Message(Box<HubToApp>),
+    Message(FromHub),
     Unsent { id: u64 },
+}
+
+pub(super) enum FromHub {
+    Reply {
+        id: u64,
+        ok: Option<Value>,
+        err: Option<String>,
+    },
+    Snapshot(Value),
+    Terminal {
+        thread: ThreadId,
+        line: String,
+    },
+    Other(String),
+}
+
+impl FromHub {
+    fn read(text: &str) -> serde_json::Result<FromHub> {
+        #[derive(Deserialize)]
+        struct Kind {
+            t: String,
+        }
+        #[derive(Deserialize)]
+        struct Reply {
+            id: u64,
+            ok: Option<Value>,
+            err: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Of {
+            thread: ThreadId,
+        }
+        let kind: Kind = serde_json::from_str(text)?;
+        Ok(match kind.t.as_str() {
+            "snapshot" => FromHub::Snapshot(serde_json::from_str(text)?),
+            "term_output" | "term_exit" => FromHub::Terminal {
+                thread: serde_json::from_str::<Of>(text)?.thread,
+                line: text.into(),
+            },
+            "reply" => {
+                let Reply { id, ok, err } = serde_json::from_str(text)?;
+                FromHub::Reply { id, ok, err }
+            }
+            _ => FromHub::Other(text.into()),
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -123,7 +171,7 @@ fn on_text_message(
     events: &mpsc::UnboundedSender<LinkEvent>,
     opened: &mut bool,
 ) -> Option<ServeEnd> {
-    let msg = match serde_json::from_str::<HubToApp>(text) {
+    let msg = match FromHub::read(text) {
         Ok(msg) => msg,
         Err(e) => {
             tracing::warn!("bad hub app message: {e}");
@@ -136,7 +184,7 @@ fn on_text_message(
             return Some(ServeEnd::ClientGone);
         }
     }
-    if !send_event(link, events, LinkKind::Message(Box::new(msg))) {
+    if !send_event(link, events, LinkKind::Message(msg)) {
         return Some(ServeEnd::ClientGone);
     }
     None
@@ -215,22 +263,13 @@ async fn on_ws_frame(
 async fn on_call_cmd(
     link: LinkId,
     id: u64,
-    body: Box<AppCall>,
+    mut body: Value,
     sink: &mut WsSink,
     events: &mpsc::UnboundedSender<LinkEvent>,
     opened: bool,
 ) -> Option<ServeEnd> {
-    let text = match serde_json::to_string(&AppRequest { id, body: *body }) {
-        Ok(text) => text,
-        Err(e) => {
-            tracing::warn!("couldn't encode a hub app call: {e}");
-            if !send_event(link, events, LinkKind::Unsent { id }) {
-                return Some(ServeEnd::ClientGone);
-            }
-            return None;
-        }
-    };
-    if let Err(e) = sink.send(Message::Text(text.into())).await {
+    body["id"] = json!(id);
+    if let Err(e) = sink.send(Message::Text(body.to_string().into())).await {
         tracing::debug!("sending a hub app call failed: {e}");
         if !send_event(link, events, LinkKind::Unsent { id }) {
             return Some(ServeEnd::ClientGone);
@@ -403,6 +442,7 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use corra_proto::app::HubToApp;
     use std::io::Write;
 
     #[tokio::test]
@@ -427,8 +467,8 @@ mod tests {
             panic!("the message was lost");
         };
         assert!(matches!(
-            *got,
-            HubToApp::Reply {
+            got,
+            FromHub::Reply {
                 id: 7,
                 ok: Some(_),
                 ..

@@ -4,6 +4,7 @@ use corra_proto::app::{AppCall, HubToApp};
 use corra_proto::runner::{HUB_PING_INTERVAL, HubMsg, RunnerMsg};
 use corra_proto::*;
 use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -118,11 +119,9 @@ fn accept_app_protocol(
     Ok(resp)
 }
 
-async fn silent_hub(
-    listener: tokio::net::TcpListener,
-    main_ready: oneshot::Sender<()>,
-    app_ready: oneshot::Sender<()>,
-) {
+type AppWs = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+async fn joined(listener: &tokio::net::TcpListener) -> AppWs {
     let (sock, _) = listener.accept().await.unwrap();
     let mut main = tokio_tungstenite::accept_async(sock).await.unwrap();
     let hello = next_text(&mut main).await;
@@ -131,6 +130,22 @@ async fn silent_hub(
         RunnerMsg::Hello { .. }
     ));
     main.send(Message::Text(welcome().into())).await.unwrap();
+    main
+}
+
+async fn linked_app(listener: &tokio::net::TcpListener) -> AppWs {
+    let (sock, _) = listener.accept().await.unwrap();
+    tokio_tungstenite::accept_hdr_async(sock, accept_app_protocol)
+        .await
+        .unwrap()
+}
+
+async fn silent_hub(
+    listener: tokio::net::TcpListener,
+    main_ready: oneshot::Sender<()>,
+    app_ready: oneshot::Sender<()>,
+) {
+    let main = joined(&listener).await;
     main_ready.send(()).unwrap();
     let (mut main_sink, mut main_stream) = main.split();
     tokio::spawn(async move {
@@ -150,11 +165,15 @@ async fn silent_hub(
             }
         }
     });
-    let (sock, _) = listener.accept().await.unwrap();
-    let mut app = tokio_tungstenite::accept_hdr_async(sock, accept_app_protocol)
-        .await
-        .unwrap();
-    let snapshot = HubToApp::Snapshot {
+    let mut app = linked_app(&listener).await;
+    let snapshot = snapshot().to_string();
+    app.send(Message::Text(snapshot.into())).await.unwrap();
+    app_ready.send(()).unwrap();
+    while app.next().await.is_some() {}
+}
+
+fn snapshot() -> Value {
+    json!(HubToApp::Snapshot {
         projects: vec![],
         deleted_projects: vec![],
         machines: vec![],
@@ -172,14 +191,84 @@ async fn silent_hub(
         phone: None,
         speech: None,
         sent: None,
+    })
+}
+
+#[tokio::test]
+async fn desktop_and_a_newer_hub_hear_each_other_through_an_older_runner() {
+    let home = tempfile::tempdir().unwrap();
+    let mut env = crate::EnvGuard::lock().await;
+    env.set("HOME", home.path());
+    env.set("XDG_DATA_HOME", home.path().join(".local/share"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (main_ready, main_ready_rx) = oneshot::channel();
+    let newer_hub = tokio::spawn(async move {
+        let _main = joined(&listener).await;
+        main_ready.send(()).unwrap();
+        let mut ws = linked_app(&listener).await;
+        let mut first = snapshot();
+        first["harnesses"] = json!([{ "kind": "hermes", "protocol": "telepathy" }]);
+        first["moods"] = json!(["calm"]);
+        let news = json!({ "t": "weather", "sky": "clear" });
+        for said in [first, news] {
+            ws.send(Message::Text(said.to_string().into()))
+                .await
+                .unwrap();
+        }
+        let asked: Value = serde_json::from_str(&next_text(&mut ws).await).unwrap();
+        let reply = json!({ "t": "reply", "id": asked["id"], "ok": asked });
+        ws.send(Message::Text(reply.to_string().into()))
+            .await
+            .unwrap();
+        while ws.next().await.is_some() {}
+    });
+    let sock = home.path().join("local.sock");
+    let runner = tokio::spawn(corra_runner::run(corra_runner::Options {
+        hub: format!("http://{addr}"),
+        token: "t".into(),
+        sync: false,
+        update: false,
+        local_socket: Some(sock.clone()),
+        data_dir: Some(home.path().join("data")),
+        first_retry: crate::RETRY,
+        managed: false,
+    }));
+    main_ready_rx.await.unwrap();
+    let mut app = LocalApp::connect(&sock).await;
+    let fly = json!({ "id": 41, "op": "fly", "to": "the lake" });
+    app.send_raw(fly.clone()).await;
+    let refused = loop {
+        let said = app.next_raw().await;
+        if said["t"] == "reply" {
+            break said;
+        }
     };
-    app.send(Message::Text(
-        serde_json::to_string(&snapshot).unwrap().into(),
-    ))
-    .await
-    .unwrap();
-    app_ready.send(()).unwrap();
-    while app.next().await.is_some() {}
+    assert_eq!(refused["id"], 41);
+    assert!(refused["err"].is_string(), "{refused}");
+
+    app.send_raw(json!({ "id": 42, "op": "use_hub", "token": "t" }))
+        .await;
+    let mut heard = vec![];
+    while heard.last().is_none_or(|m: &Value| m["t"] != "weather") {
+        heard.push(app.next_raw().await);
+    }
+    let there = heard.iter().find(|m| m["moods"] == json!(["calm"]));
+    let there = there.expect("Desktop never got the hub's first message");
+    assert_eq!(there["harnesses"][0]["protocol"], "telepathy");
+    assert_eq!(there["local"]["hub_connected"], true);
+    assert_eq!(heard.last().unwrap()["sky"], "clear");
+
+    app.send_raw(fly).await;
+    let said = app.next_raw().await;
+    assert_eq!(said["id"], 41);
+    assert_eq!(
+        (&said["ok"]["op"], &said["ok"]["to"]),
+        (&json!("fly"), &json!("the lake"))
+    );
+    abort_runner(runner).await;
+    newer_hub.abort();
+    newer_hub.await.ok();
 }
 
 #[tokio::test]
