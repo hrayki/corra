@@ -1307,12 +1307,12 @@ async fn orphans_at(hub: &Arc<Hub>, name: &'static str) {
     if cleanup_blocked(hub, &mine) {
         return;
     }
-    let Some(known) = known_refs_or_none(hub, name, &mine).await else {
-        return;
-    };
     if unknown_connected(hub, &mine).await {
         return;
     }
+    let Some(known) = known_refs_or_none(hub, name, &mine).await else {
+        return;
+    };
     for r in running.into_iter().filter(|r| !known.contains(r)) {
         tracing::warn!(provider = name, machine = %r, "stopping a machine Corra had lost track of");
         if let Err(e) = provider.destroy(hub, &r).await {
