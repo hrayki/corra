@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -165,12 +166,13 @@ async function runOne(version: string, at: NonNullable<Args["one"]>) {
       await w.start();
       await reached();
     });
-    await step("hides a speech model the older runner can't read", async () => {
+    await step("lists the speech model someone picks", async () => {
       const change = { speech_model: "qwen" } as const;
       await w.watch.call({ op: "set_settings", settings: change });
-      await until("Desktop to hear of it", 10_000, () => {
-        return w.desk.state.settings?.speech_model === "large";
-      });
+      const picked = () => w.desk.state.settings?.speech_model;
+      await until("Desktop to hear of it", 10_000, () => picked() !== "nano");
+      const listed = w.desk.state.speech?.sizes.map((s) => s.model);
+      assert.ok(listed?.includes(picked()!), `${picked()} of ${listed}`);
     });
     await step("runs threads in the cloud and on the computer", async () => {
       const turns = ["echo hello", "question", "approve", "agent"];

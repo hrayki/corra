@@ -283,9 +283,8 @@ fn known_to_older_runners(msg: &HubToApp) -> Option<Value> {
         speech.get_mut("ready").map(known);
         let getting = speech.get_mut("getting");
         getting.and_then(|g| g.get_mut("model")).map(known);
-        if let Some(Value::Array(mut sizes)) = speech.remove("models") {
+        if let Some(Value::Array(sizes)) = speech.get_mut("sizes") {
             sizes.retain(|s| s["model"] != "qwen");
-            speech.insert("sizes".into(), sizes.into());
         }
     }
     Some(msg)
@@ -978,7 +977,7 @@ mod tests {
                     got: 1,
                     size: 2,
                 }),
-                models: SpeechModel::ALL
+                sizes: SpeechModel::ALL
                     .map(|model| SpeechSize {
                         model,
                         size: 1,

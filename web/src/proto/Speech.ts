@@ -3,4 +3,4 @@ import type { SpeechDownload } from "./SpeechDownload";
 import type { SpeechModel } from "./SpeechModel";
 import type { SpeechSize } from "./SpeechSize";
 
-export type Speech = { ready?: SpeechModel, getting?: SpeechDownload, error?: string, cannot?: string, models: Array<SpeechSize>, };
+export type Speech = { ready?: SpeechModel, getting?: SpeechDownload, error?: string, cannot?: string, sizes: Array<SpeechSize>, };

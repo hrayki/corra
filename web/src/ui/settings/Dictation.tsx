@@ -63,7 +63,7 @@ export function Dictation() {
           <Show when={!s().cannot}>
             <Card>
               <div role="radiogroup" aria-label="Speech model" class="divide-y divide-line">
-                <For each={s().models}>
+                <For each={s().sizes}>
                   {(m) => (
                     <label
                       class="flex min-h-12 items-center gap-3 px-4 py-2"

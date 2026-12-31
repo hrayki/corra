@@ -158,7 +158,7 @@ impl Dictation {
             getting: self.models.getting(),
             error: self.models.error(),
             cannot: self.cannot(),
-            models: SpeechModel::ALL
+            sizes: SpeechModel::ALL
                 .into_iter()
                 .map(|model| SpeechSize {
                     model,
