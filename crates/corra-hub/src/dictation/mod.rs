@@ -34,6 +34,7 @@ const HEARD_AGAIN: f32 = 2.5;
 const LONGEST_AGAIN: f32 = 20.0;
 const QUIET_FOR: u64 = 3 * RATE as u64;
 const THINKING_FOR: u64 = 5 * 60 * RATE as u64;
+const WORDLESS: u64 = 20 * RATE as u64;
 const KEPT_NAMES: usize = 3;
 
 struct Piece {
@@ -336,6 +337,7 @@ struct Talk {
     open: Option<u64>,
     sentence: Sentence,
     heard_to: u64,
+    written_at: u64,
     told: Dictated,
 }
 
@@ -363,6 +365,7 @@ impl Talk {
             open: None,
             sentence: Sentence::default(),
             heard_to: start,
+            written_at: 0,
             told: Dictated {
                 dictation,
                 start,
@@ -370,6 +373,7 @@ impl Talk {
                 settled_to: start,
                 rest: String::new(),
                 hearing: false,
+                wordless: false,
                 done: false,
                 error: None,
             },
@@ -467,12 +471,22 @@ impl Talk {
         if let Some(names) = self.hub.dictation().names_of(self.project) {
             text = names.fix(&text);
         }
+        let written = |t: &Dictated| format!("{}{}", t.settled, t.rest);
+        let before = written(&self.told);
         self.heard_to = range.end;
         self.open = Some(range.start);
         match self.sentence.heard(range.end, text) {
             Some(over) => self.settle_part(over),
             None => self.show_rest(),
         }
+        if written(&self.told) != before {
+            self.written_at = self.voice.talked_by(range.end);
+        }
+        self.told.wordless = self.wordless();
+    }
+
+    fn wordless(&self) -> bool {
+        self.voice.talked_by(self.voice.end()) - self.written_at >= WORDLESS
     }
 
     fn take(&mut self, piece: Piece) {
@@ -480,6 +494,10 @@ impl Talk {
         self.ended |= whole && piece.last;
         if piece.taken.send(whole).is_err() {
             tracing::debug!("the app left before its sound was taken");
+        }
+        if !self.told.hearing && !self.told.wordless && self.wordless() {
+            self.told.wordless = true;
+            self.tell();
         }
     }
 

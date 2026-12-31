@@ -436,6 +436,40 @@ test('Enter while dictating sends the message once the last words are written, m
   }
 })
 
+test('dictation says when no words come, when the microphone is silent and when it stops', async () => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  try {
+    await page.addInitScript(() => {
+      const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+      navigator.mediaDevices.getUserMedia = async (o) => {
+        const stream = await open(o)
+        Object.assign(window, { track: stream.getAudioTracks()[0] })
+        return stream
+      }
+    })
+    const said = await dictate(page)
+    const strip = page.locator('[data-ui=dictation]')
+    const wordless = strip.getByText('Corra hears sound but no words.')
+    await push(page, { ...said, wordless: true })
+    await wordless.waitFor({ timeout: 3000 })
+    await push(page, { ...said, settled: 'Water the plants.', settled_to: 1 })
+    await wordless.waitFor({ state: 'detached', timeout: 3000 })
+    const track = (does: (t: MediaStreamTrack) => void) => page.evaluate(`(${does})(window.track)`)
+    await track((t) => (t.enabled = false))
+    await strip.getByText('No sound from the microphone.').waitFor({ timeout: 12_000 })
+    await track((t) => (t.enabled = true))
+    await strip.getByText('No sound from the microphone.').waitFor({ state: 'detached', timeout: 3000 })
+    await track((t) => t.dispatchEvent(new Event('ended')))
+    await page.waitForFunction(() => window.heard.some((c) => c.op === 'dictate' && c.last))
+    await push(page, { ...said, settled: 'Water the plants.', settled_to: 1, done: true })
+    await page.getByRole('alert').getByText('The microphone stopped').waitFor({ timeout: 3000 })
+    assert.equal(await page.locator('[data-composer]').inputValue(), 'Water the plants.')
+  } finally {
+    await context.close()
+  }
+})
+
 test('leaving a thread while dictating keeps its last words in its own box', async () => {
   const context = await browser.newContext()
   const page = await context.newPage()

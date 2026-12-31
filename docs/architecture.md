@@ -480,8 +480,10 @@ when someone talks for 15 seconds without one. A pause says nothing about the se
 the middle of one: silence is cut to a breath before the model hears it, and each phrase is heard again together with
 what follows it. A sentence is settled (`sentence.rs`) once its full stop is still there after three more words, so only
 the last one changes on screen. A sentence too long for the server to hear again in 2.5 seconds is cut at a pause and
-goes on without a capital. A pause of more than 5 minutes settles everything. `tidy.rs` drops ums and stutters, puts
-back a space the model left out after a full stop, and changes nothing else.
+goes on without a capital. A pause of more than 5 minutes settles everything. A noise shorter than 0.12 seconds, like a
+click, is skipped. The app says so when 20 seconds of talk bring no new words (`wordless`), when the microphone gives no
+sound for 8 seconds, and when it stops. `tidy.rs` drops ums and stutters, puts back a space the model left out after a
+full stop, and changes nothing else.
 
 `names.rs` writes a project's own names the way the project does: "orbit cache dot ts" becomes `OrbitCache.ts`. The
 runner lists file and folder names, branches and packages when the microphone is tapped; the hub adds its projects and

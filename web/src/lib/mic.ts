@@ -3,7 +3,7 @@ import worklet from './mic.worklet.js?url'
 const TO_START = 8_000
 
 export type Heard = (pcm: Int16Array, loud: number) => void
-export type Mic = { stop: () => void }
+export type Mic = { muted: () => boolean; stop: () => void }
 
 export class NoMic extends Error {}
 
@@ -64,6 +64,7 @@ export async function openMic(context: AudioContext, heard: Heard, lost: () => v
     from.connect(node)
     for (const t of stream.getAudioTracks()) t.addEventListener('ended', lost)
     return {
+      muted: () => stream.getAudioTracks().some((t) => t.muted),
       stop: () => {
         node.port.onmessage = null
         from.disconnect()

@@ -25,6 +25,14 @@ pub struct Voice {
     frames: Vec<Frame>,
     start: u64,
     noise: f32,
+    talked: u64,
+}
+
+struct Talking {
+    first: usize,
+    begin: usize,
+    longest: usize,
+    last: Option<usize>,
 }
 
 impl Voice {
@@ -34,6 +42,7 @@ impl Voice {
             frames: Vec::new(),
             start,
             noise: NOISE_AT_FIRST,
+            talked: 0,
         }
     }
 
@@ -60,8 +69,14 @@ impl Voice {
             };
             let speech = loud > (self.noise * OVER_NOISE).max(QUIETEST_SPEECH);
             self.frames.push(Frame { loud, speech });
+            self.talked += u64::from(speech) * FRAME as u64;
         }
         true
+    }
+
+    pub fn talked_by(&self, sample: u64) -> u64 {
+        let after = self.spoken(self.frame(sample)..self.frames.len());
+        self.talked - (after * FRAME) as u64
     }
 
     fn frame(&self, sample: u64) -> usize {
@@ -76,18 +91,38 @@ impl Voice {
         self.frames[frames].iter().filter(|f| f.speech).count()
     }
 
+    fn talking(&self, from: usize, ended: bool) -> Option<Talking> {
+        let mut at = from;
+        loop {
+            let first = at + self.frames[at..].iter().position(|f| f.speech)?;
+            let begin = first.saturating_sub(PAD).max(from);
+            let longest = (begin + LONGEST).min(self.frames.len());
+            let last = self.last_pause(first, longest, ended);
+            match last {
+                Some(last) if self.spoken(first..last + 1) < LEAST_SPEECH => at = last + 1,
+                _ => {
+                    return Some(Talking {
+                        first,
+                        begin,
+                        longest,
+                        last,
+                    });
+                }
+            }
+        }
+    }
+
     pub fn next_phrase(&self, after: u64, ended: bool) -> Option<Range<u64>> {
-        let from = self.frame(after);
-        let first = from + self.frames[from..].iter().position(|f| f.speech)?;
-        let begin = first.saturating_sub(PAD).max(from);
-        let longest = (begin + LONGEST).min(self.frames.len());
-        let Some(last) = self.last_pause(first, longest, ended) else {
+        let Talking {
+            begin,
+            longest,
+            last,
+            ..
+        } = self.talking(self.frame(after), ended)?;
+        let Some(last) = last else {
             let full = self.frames.len() - begin >= LONGEST;
             return full.then(|| self.sample(begin)..self.sample(self.quietest(begin, longest)));
         };
-        if self.spoken(first..last + 1) < LEAST_SPEECH {
-            return None;
-        }
         let end = (last + PAD).min(self.frames.len());
         let end = if end == self.frames.len() && ended {
             self.end()
@@ -114,9 +149,9 @@ impl Voice {
 
     pub fn quiet_to(&self, after: u64) -> u64 {
         let from = self.frame(after);
-        let speech = self.frames[from..].iter().position(|f| f.speech);
-        let quiet = speech.unwrap_or(self.frames.len() - from);
-        self.sample(from + quiet.saturating_sub(PAD))
+        let talking = self.talking(from, false);
+        let to = talking.map_or(self.frames.len(), |t| t.first);
+        self.sample(to.saturating_sub(PAD).max(from))
     }
 
     fn quietest(&self, begin: usize, end: usize) -> usize {
@@ -268,6 +303,29 @@ mod tests {
         ));
         let (a, b) = seconds(&v.next_phrase(0, false).unwrap());
         assert!(a < 0.1 && (10.95..11.2).contains(&b), "{a} {b}");
+    }
+
+    #[test]
+    fn a_click_before_a_long_silence_never_swallows_what_is_said_after_it() {
+        let click = || tone(0.05, 0.2);
+        let quiet = |s| noise(s, 0.001);
+        for before in [
+            vec![click(), quiet(20.0)],
+            vec![click(), quiet(9.0), tone(0.02, 0.2), quiet(9.0)],
+            vec![click(), quiet(1.0)],
+        ] {
+            for ended in [false, true] {
+                let mut v = Voice::new(0);
+                assert!(v.hear(0, &before.concat()));
+                assert_eq!(v.next_phrase(0, ended), None);
+                assert!(v.end() - v.quiet_to(0) < ((PAD + 1) * FRAME) as u64);
+                let from = v.end();
+                assert!(v.hear(v.end(), &[tone(2.0, 0.2), quiet(1.0)].concat()));
+                let said = v.next_phrase(0, ended).unwrap();
+                let (a, b) = (from as f32 / RATE as f32, seconds(&said).1);
+                assert!(said.start <= from && (a + 2.0..a + 2.4).contains(&b), "{b}");
+            }
+        }
     }
 
     #[test]

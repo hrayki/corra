@@ -15,7 +15,10 @@ export default function DictationStrip(props: { talk: Talk; onDone: () => void; 
     return clock(props.talk.seconds())
   }
   return (
-    <div data-ui="dictation" class="col-span-3 flex min-w-0 items-center gap-1 pt-0.5 pr-2 pb-2 pl-2">
+    <div data-ui="dictation" class="col-span-3 flex min-w-0 flex-wrap items-center gap-1 pt-0.5 pr-2 pb-2 pl-2">
+      <p role="status" class="w-full px-2 text-[12.5px] text-warn empty:hidden">
+        {props.talk.trouble()}
+      </p>
       <button
         data-ui="button"
         type="button"

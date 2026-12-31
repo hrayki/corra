@@ -10,6 +10,8 @@ import { call } from './transport'
 
 const TOO_LONG_TO_WAIT = 60_000
 const TOO_LONG_TO_WRITE = 45_000
+const TOO_SILENT = 8_000
+const FAINTEST = 1e-5
 const TIME_TO_UNDO = 10_000
 const MOST_TRIES = 3
 const TRY_AGAIN = 400
@@ -17,6 +19,7 @@ const TRY_AGAIN = 400
 function begin(page: Page, place: Place, context: AudioContext): Talk {
   const [phase, setPhase] = createSignal<Phase>('opening')
   const [seconds, setSeconds] = createSignal(0)
+  const [trouble, setTrouble] = createSignal('')
   let end!: (whole: boolean) => void
   const ended = new Promise<boolean>((resolve) => (end = resolve))
   return {
@@ -27,6 +30,8 @@ function begin(page: Page, place: Place, context: AudioContext): Talk {
     setPhase,
     seconds,
     setSeconds,
+    trouble,
+    setTrouble,
     spoken: new Spoken(),
     context,
     ended,
@@ -37,6 +42,8 @@ function begin(page: Page, place: Place, context: AudioContext): Talk {
     level: 0,
     landed: -Infinity,
     hearing: false,
+    wordless: false,
+    sounded: performance.now(),
     moved: performance.now(),
     turn: 0,
     tries: 0,
@@ -113,6 +120,7 @@ export function receive(d: Dictated) {
   if (!t || t.id !== d.dictation) return
   t.spoken.take(d)
   t.hearing = !!d.hearing
+  t.wordless = !!d.wordless
   t.moved = performance.now()
   write(t)
   if (d.error) fail(t, `The rest wasn't written down: ${d.error}`)
@@ -134,6 +142,27 @@ function modelReady(t: Talk): Promise<void> {
       }),
     ),
   )
+}
+
+function troubleOf(t: Talk) {
+  if (t.phase() !== 'listening') return ''
+  if (t.mic?.muted() || performance.now() - t.sounded > TOO_SILENT) return 'No sound from the microphone. Is it muted?'
+  return t.wordless ? 'Corra hears sound but no words. If you are talking, press Done and start again.' : ''
+}
+
+function watchSound(t: Talk) {
+  t.sounded = performance.now()
+  const watch = setInterval(() => {
+    if (talk() !== t) return clearInterval(watch)
+    if (t.context.state !== 'running') void t.context.resume().catch((e) => console.warn("couldn't wake the sound", e))
+    t.setTrouble(troubleOf(t))
+  }, 500)
+}
+
+async function micStopped(t: Talk) {
+  if (talk() !== t || t.phase() !== 'listening') return
+  await finish()
+  t.page.fail('The microphone stopped, so dictation ended here.')
 }
 
 async function keepScreenOn(t: Talk) {
@@ -173,15 +202,17 @@ export async function start(page: Page, place: Place, context?: AudioContext) {
       t.context,
       (pcm, loud) => {
         t.spoken.hear(pcm)
+        if (loud > FAINTEST) t.sounded = performance.now()
         t.level = Math.max(0, Math.min(1, (20 * Math.log10(loud + 1e-6) + 50) / 34))
         t.setSeconds(Math.floor(t.spoken.seconds))
         pump(t)
       },
-      () => void finish(),
+      () => void micStopped(t),
     )
     if (talk() !== t) return mic.stop()
     t.mic = mic
     t.setPhase('listening')
+    watchSound(t)
     void keepScreenOn(t)
   } catch (e) {
     fail(t, errorText(e))

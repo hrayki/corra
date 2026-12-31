@@ -22,6 +22,8 @@ export type Talk = {
   readonly setPhase: (p: Phase) => void
   readonly seconds: Accessor<number>
   readonly setSeconds: (n: number) => void
+  readonly trouble: Accessor<string>
+  readonly setTrouble: (why: string) => void
   readonly spoken: Spoken
   readonly context: AudioContext
   readonly ended: Promise<boolean>
@@ -34,6 +36,8 @@ export type Talk = {
   level: number
   landed: number
   hearing: boolean
+  wordless: boolean
+  sounded: number
   moved: number
   turn: number
   tries: number

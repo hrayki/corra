@@ -246,6 +246,40 @@ async fn dictation_downloads_its_model_and_loses_no_word_when_the_connection_dro
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_click_swallows_nothing_and_the_app_hears_when_talk_gives_no_words() {
+    let source = models_cut_off_once(Arc::default()).await;
+    let (dir, _hub, url) = serve(source, "").await;
+    let models = dir.path().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("nano.gguf"), model()).unwrap();
+
+    let faint: Vec<i16> = burst(0, 2.0).iter().map(|s| s / 5).collect();
+    let mumbled = [[faint, quiet(0.2)].concat().repeat(12), quiet(1.0)].concat();
+    let clicked = [burst(1, 0.05), quiet(16.0), burst(3, 0.9), quiet(1.0)].concat();
+    let mut app = App::open(&url).await;
+    app.speak(0, &clicked, false).await;
+    loop {
+        let d = app.next("dictated").await;
+        assert!(d["wordless"].is_null(), "{d}");
+        if d["rest"] == "three" {
+            break;
+        }
+    }
+    app.speak(clicked.len(), &mumbled, false).await;
+    while app.next("dictated").await["wordless"].is_null() {}
+    app.speak(clicked.len() + mumbled.len(), &burst(4, 0.9), true)
+        .await;
+    let done = loop {
+        let d = app.next("dictated").await;
+        if d["done"] == true {
+            break d;
+        }
+    };
+    assert_eq!(done["settled"], "three four");
+    assert!(done["wordless"].is_null(), "{done}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_speech_program_that_freezes_is_replaced_and_its_words_still_come() {
     let source = models_cut_off_once(Arc::default()).await;
     let (dir, _hub, url) = serve(source, "").await;
