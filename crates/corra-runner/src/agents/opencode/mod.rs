@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use corra_proto::runner::AgentLaunch;
-use corra_proto::{AgentKind, HarnessInfo, HarnessProtocol, Subagent};
+use corra_proto::{AgentKind, HarnessInfo, Subagent};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -187,7 +187,6 @@ impl Harness for Opencode {
 impl AcpAgent for Opencode {
     fn harness(&self) -> HarnessInfo {
         HarnessInfo {
-            protocol: HarnessProtocol::Acp,
             supports_fork_at_turn: false,
             supports_rewind: false,
             supports_stop_task: false,

@@ -194,9 +194,9 @@ impl LoginKey {
 #[cfg_attr(feature = "ts", ts(export))]
 pub enum HarnessProtocol {
     ClaudeStream,
+    #[serde(alias = "opencode_api")]
     Acp,
     CodexAppServer,
-    OpencodeApi,
 }
 
 impl HarnessProtocol {
@@ -529,7 +529,6 @@ impl HarnessInfo {
             },
             AgentKind::Opencode => HarnessInfo {
                 vendor: "Any provider".into(),
-                protocol: HarnessProtocol::OpencodeApi,
                 works_without_login: true,
                 supports_fork: true,
                 supports_fork_at_turn: true,
@@ -1832,6 +1831,15 @@ mod tests {
         }
         let gaps: Vec<_> = gaps.iter().map(|(k, a)| (*k, a.as_str())).collect();
         assert_eq!(gaps, known);
+    }
+
+    #[test]
+    fn a_session_saved_by_v0_30_0_still_opens() {
+        let mut saved = serde_json::to_value(HarnessInfo::of(AgentKind::Opencode)).unwrap();
+        saved["protocol"] = "opencode_api".into();
+        let read: HarnessInfo = serde_json::from_value(saved).unwrap();
+        let now = HarnessInfo::of(AgentKind::Opencode);
+        assert_eq!(now.clone().with_session(Some(&read)), now);
     }
 
     #[test]
