@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { ACCESS_ACTIONS } from "./access.ts";
 import { ACTIONS, remove } from "./actions.ts";
+import { build } from "./build.ts";
 import { calm, checkAll, checkNothingLeft, Growth } from "./checks.ts";
 import { warnings } from "./logs.ts";
 import { freeMemory, killAll, sleep, why, withEnv } from "./processes.ts";
@@ -11,7 +12,6 @@ import { questionsSurvive } from "./survives.ts";
 import { hubBack, TROUBLES } from "./trouble.ts";
 import { MARK, World } from "./world.ts";
 
-const REPO = path.resolve(import.meta.dirname, "../../..");
 const USAGE = `usage: scripts/stress [--seed SEED]... [--seeds N] [--jobs N] [--rounds N] [--steps N]
                       [--minutes N] [--apps N] [--hub-stays] [--until-failure] [--keep] [--no-build]
 
@@ -124,36 +124,6 @@ function parse(argv: string[]): Args {
 function usage(): never {
   console.error(USAGE);
   process.exit(2);
-}
-
-function build(wanted: boolean): string {
-  if (wanted) {
-    console.log("building corra-hub and corra-runner");
-    execFileSync(
-      "cargo",
-      ["build", "-q", "-p", "corra-hub", "-p", "corra-runner"],
-      {
-        cwd: REPO,
-        stdio: "inherit",
-      },
-    );
-  }
-  const meta = JSON.parse(
-    execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], {
-      cwd: REPO,
-      encoding: "utf8",
-      maxBuffer: 1 << 28,
-    }),
-  );
-  const bins = fs.mkdtempSync(path.join(os.tmpdir(), "corra-stress-bin."));
-  for (const name of ["corra-hub", "corra-runner"])
-    execFileSync("strip", [
-      "--strip-debug",
-      "-o",
-      path.join(bins, name),
-      path.join(meta.target_directory, "debug", name),
-    ]);
-  return bins;
 }
 
 async function round(w: World, n: number, a: Args, growth: Growth) {

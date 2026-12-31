@@ -81,6 +81,18 @@ update can break Corra too. It isn't part of the `ci` workflow, so a company's o
 
 When an agent gives its tools new names or arguments, `--tools` lists them and `models.ts` is where to change them.
 
+## The older runners check
+
+    scripts/older-runners                    # the runners of the last two releases
+    scripts/older-runners --version v0.29.0
+
+After a hub updates, a computer's runner can stay on the old version for hours, and Desktop talks to the hub through it.
+`scripts/older-runners` downloads the runners of the last two releases and gives each a new hub, a computer whose update
+fails, and Desktop's own code connected through it. Desktop must hear the hub and run threads in the cloud and on the
+computer, and the older runner must drop no message. Then the update works, and the same threads must go on. It takes
+about 20 seconds once the hub is built, and the `ci` workflow runs it after the Rust tests, so before every release. Its
+code is `scripts/dev/stress/older.ts`, on the parts of the stress test.
+
 ## The stress test
 
     scripts/stress                          # one new seed, three rounds

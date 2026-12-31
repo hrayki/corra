@@ -83,6 +83,7 @@ jobs:
       - working-directory: web
         run: pnpm install --frozen-lockfile
       - run: scripts/check rust-test
+      - run: scripts/older-runners
 
   web:
     needs: [plan]

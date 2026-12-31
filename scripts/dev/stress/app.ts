@@ -209,12 +209,15 @@ export class App {
     return this.state.conn === "open" && this.state.hubSynced;
   }
 
+  get throughRunner(): boolean {
+    return this.state.connection === "runner-linked";
+  }
+
   get atHub(): boolean {
-    const via = this.state.connection;
     return (
       this.ready &&
-      via !== "runner-local" &&
-      (via !== "runner-linked" || this.state.local.hubConnected)
+      this.state.connection !== "runner-local" &&
+      (!this.throughRunner || this.state.local.hubConnected)
     );
   }
 

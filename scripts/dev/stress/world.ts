@@ -28,6 +28,7 @@ export type WorldOptions = {
   state: string;
   bins: { hub: string; runner: string };
   apps: number;
+  computer?: { runner: string; env: Record<string, string> };
 };
 
 export type Violation = { what: string; detail: string };
@@ -50,6 +51,7 @@ export class World {
   actions = 0;
   troubles = 0;
   hubBusy = false;
+  readonly computerEnv: Record<string, string>;
   private readonly opts: WorldOptions;
   private made = 0;
   private stepsLog: number;
@@ -60,6 +62,7 @@ export class World {
     this.random = new Random(opts.seed);
     fs.mkdirSync(this.logs, { recursive: true });
     this.stepsLog = fs.openSync(path.join(this.logs, "steps.log"), "a");
+    this.computerEnv = { ...this.runnerEnv(), ...opts.computer?.env };
   }
 
   get logs(): string {
@@ -137,17 +140,21 @@ export class World {
     await this.prepare();
     for (let i = 0; i < this.opts.apps; i++)
       this.apps.push(await this.newApp("web"));
-    this.desk = await this.newApp("desk", this.computer.socket);
+    this.desk = await this.newApp("desk", this.computer);
+    await until("Desktop to use the computer's runner", 30_000, () => {
+      return this.desk.throughRunner;
+    });
     this.apps.push(this.desk);
   }
 
-  async newApp(kind: string, socket?: string): Promise<App> {
-    const link = await Link.open(Number(new URL(this.hub.url).port));
+  async newApp(kind: string, computer?: Computer): Promise<App> {
+    const port = Number(new URL(this.hub.url).port);
+    const link = computer?.link ?? (await Link.open(port));
     return App.open({
       name: `${kind}${this.made++}`,
       hub: this.hub.url,
       link,
-      socket,
+      socket: computer?.socket,
     });
   }
 
@@ -183,8 +190,8 @@ export class World {
       dir: path.join(this.state, "laptop"),
       logs: this.logs,
       hubPort: Number(new URL(this.hub.url).port),
-      env: this.runnerEnv(),
-      runner: () => this.hub.runnerBin(),
+      env: this.computerEnv,
+      runner: () => this.opts.computer?.runner ?? this.hub.runnerBin(),
       note: this.note,
     });
     const { code } = await app.call({
