@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use corra_proto::Unpushed;
 use serde_json::{Value, json};
 
-use crate::git::{git, repos, side_by_side, standing};
+use crate::git::{git, repos, side_by_side};
 
 const COMMON_DIR: [&str; 3] = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
 const BUILT: [&str; 3] = ["target", "node_modules", "dist"];
@@ -62,9 +62,10 @@ async fn add_one(repo: &Path, wt: &Path, branch: &str) -> Result<String> {
     let head = git(repo, &["rev-parse", "--verify", "-q", "HEAD"], &[])
         .await
         .map_err(|_| anyhow!("{} has no commits yet", repo.display()))?;
-    let base = match standing(repo).await {
-        Some(at) if at.ahead == 0 => git(repo, &["rev-parse", "@{upstream}"], &[]).await?,
-        _ => head,
+    let behind = ["merge-base", "--is-ancestor", "HEAD", "@{upstream}"];
+    let base = match git(repo, &behind, &[]).await {
+        Ok(_) => git(repo, &["rev-parse", "@{upstream}"], &[]).await?,
+        Err(_) => head,
     };
     git(
         repo,

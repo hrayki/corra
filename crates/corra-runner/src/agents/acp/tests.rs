@@ -147,7 +147,7 @@ fn session_of(
     ctx.initial = Some(crate::agents::Message {
         id: corra_proto::message_id(None),
         input: vec![InputPart::Text { text: text.into() }],
-        note: None,
+        note: ctx.spec.handoff.take(),
     });
     (ctx, rx, cmd)
 }
@@ -464,35 +464,30 @@ async fn an_approval_goes_to_the_app_and_its_answer_back_to_antigravity() {
 }
 
 #[tokio::test]
-async fn a_note_goes_before_the_message_as_not_the_users_and_waits_out_a_slash_command() {
-    let (mut agy, mut rx, cmd) = start(AgentSettings::default());
+async fn a_handoff_note_goes_before_the_first_message_as_not_the_users_and_only_once() {
+    let (mut agy, mut rx, cmd) = launch(&Antigravity, vec![], |spec| {
+        spec.handoff = Some("[corra] Codex worked here before.".into());
+    });
     open(&mut agy).await;
-    let p = agy.expect("session/prompt").await;
-    agy.answer(&p, json!({ "stopReason": "end_turn" })).await;
+    let first = agy.expect("session/prompt").await;
+    agy.answer(&first, json!({ "stopReason": "end_turn" }))
+        .await;
     drain(&mut rx, ended).await;
-    let note = Some("[corra] Corra pulled.".to_string());
-    let left = Some("[corra] Corra left it.".to_string());
-    let mut asked = vec![];
-    for (text, note) in [("/review it", note), ("go on", left), ("more", None)] {
-        cmd.send(SessionCmd::Send {
-            id: corra_proto::message_id(None),
-            input: vec![InputPart::Text { text: text.into() }],
-            settings: None,
-            note,
-        })
-        .unwrap();
-        let p = agy.expect("session/prompt").await;
-        asked.push(p["params"]["prompt"].clone());
-        agy.answer(&p, json!({ "stopReason": "end_turn" })).await;
-        drain(&mut rx, ended).await;
-    }
+    cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
+        input: vec![InputPart::Text {
+            text: "more".into(),
+        }],
+        settings: None,
+    })
+    .unwrap();
+    let second = agy.expect("session/prompt").await;
     assert_eq!(
-        asked,
+        [&first, &second].map(|p| p["params"]["prompt"].clone()),
         [
-            json!([{ "type": "text", "text": "/review it" }]),
             json!([
-                { "type": "text", "text": "[corra] Corra pulled.\n[corra] Corra left it.", "annotations": { "audience": ["assistant"] } },
-                { "type": "text", "text": "go on" },
+                { "type": "text", "text": "[corra] Codex worked here before.", "annotations": { "audience": ["assistant"] } },
+                { "type": "text", "text": "fix the build" },
             ]),
             json!([{ "type": "text", "text": "more" }]),
         ]
@@ -516,7 +511,6 @@ async fn a_message_held_behind_an_approval_is_marked_unread_when_stopped() {
             text: "and this".into(),
         }],
         settings: None,
-        note: None,
     })
     .unwrap();
     cmd.send(SessionCmd::Interrupt).unwrap();
@@ -765,7 +759,6 @@ async fn an_interrupt_while_idle_leaves_the_next_message_alone() {
             text: "next after idle stop".into(),
         }],
         settings: None,
-        note: None,
     })
     .unwrap();
     let next = agy.next().await;
@@ -799,7 +792,6 @@ async fn a_cancelled_steer_is_marked_unread_and_the_turn_still_ends() {
             text: "cancelled steer".into(),
         }],
         settings: None,
-        note: None,
     })
     .unwrap();
     let second = agy.expect("session/prompt").await;
@@ -850,7 +842,6 @@ async fn a_message_sent_mid_turn_steers_it_and_the_turn_ends_once_after_both_pro
             text: "also update the docs".into(),
         }],
         settings: None,
-        note: None,
     })
     .unwrap();
     let second = agy.expect("session/prompt").await;
@@ -911,7 +902,6 @@ async fn a_message_agy_refuses_mid_turn_is_marked_not_read_and_the_turn_goes_on(
             text: "also update the docs".into(),
         }],
         settings: None,
-        note: None,
     })
     .unwrap();
     let second = agy.expect("session/prompt").await;
@@ -1456,7 +1446,6 @@ async fn sign_in_opens_a_turn_before_asking_and_resolves_it_before_finishing() {
             text: "queued during sign in".into(),
         }],
         settings: None,
-        note: None,
     })
     .unwrap();
     cmd.send(SessionCmd::Respond {

@@ -530,15 +530,15 @@ async fn written(
 }
 
 #[tokio::test]
-async fn claude_code_reads_corras_note_before_the_message_and_the_turn_shows_only_the_message() {
+async fn claude_code_reads_a_handoff_note_before_the_message_and_the_turn_shows_only_the_message() {
     let (mut ctx, mut out, _cmds) = claude_session("/review it");
-    ctx.initial.as_mut().unwrap().note = Some("[corra] Corra pulled.".into());
+    ctx.initial.as_mut().unwrap().note = Some("[corra] Codex worked here before.".into());
     let mut claude = run(ctx);
     let sent = written(&mut claude.reads, "user").await;
     assert_eq!(
         sent["message"]["content"],
         json!([
-            { "type": "text", "text": "[corra] Corra pulled." },
+            { "type": "text", "text": "[corra] Codex worked here before." },
             { "type": "text", "text": "/review it" },
         ])
     );
@@ -1475,7 +1475,6 @@ async fn record_with(
                         id: corra_proto::message_id(None),
                         input: vec![InputPart::Text { text: (*t).into() }],
                         settings: None,
-                        note: None,
                     },
                     Then::SendIn(mode, t) => SessionCmd::Send {
                         id: corra_proto::message_id(None),
@@ -1484,7 +1483,6 @@ async fn record_with(
                             permission_mode: Some((*mode).into()),
                             ..Default::default()
                         }),
-                        note: None,
                     },
                     Then::Allow => SessionCmd::Respond {
                         request: last_request.clone().unwrap(),

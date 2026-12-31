@@ -548,8 +548,6 @@ pub enum RunnerRequest {
         cwd: String,
         name: String,
         branch: String,
-        #[serde(default)]
-        repos: Vec<crate::Repo>,
     },
     WorktreeRemove {
         cwd: String,

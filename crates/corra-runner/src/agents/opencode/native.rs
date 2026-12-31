@@ -650,9 +650,12 @@ async fn on_command(ctx: &mut SessionCtx, st: &mut State, cmd: SessionCmd) -> Re
             id,
             input,
             settings,
-            note,
         } => {
-            let msg = Message { id, input, note };
+            let msg = Message {
+                id,
+                input,
+                note: None,
+            };
             if let Some(s) = settings
                 && let Err(e) = apply(ctx, st, s, false).await
             {

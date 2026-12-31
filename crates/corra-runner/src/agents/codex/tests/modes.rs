@@ -49,7 +49,6 @@ async fn no_mode_runs_auto_review_every_turn_names_the_reviewer_and_a_resumed_on
                     permission_mode: Some("workspace-write".into()),
                     ..Default::default()
                 }),
-                note: None,
             })
             .unwrap();
         rig.until(|e| ended(e) == 2).await;
@@ -117,7 +116,6 @@ async fn a_mode_codex_doesnt_offer_fails_the_turn_instead_of_running_with_worksp
                 permission_mode: Some("default".into()),
                 ..Default::default()
             }),
-            note: None,
         })
         .unwrap();
     rig.until(|e| ended(e) == 2).await;
@@ -216,7 +214,6 @@ async fn a_message_sent_instead_of_an_answer_keeps_codex_planning() {
             id: corra_proto::message_id(None),
             input: say("shorter"),
             settings: None,
-            note: None,
         })
         .unwrap();
     rig.until(|e| ended(e) == 1 && asked_plan(&e[e.len() - 2..]).is_some())

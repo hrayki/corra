@@ -19,7 +19,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
-use corra_core::notes::NOTE;
 use corra_proto::images::{HeldImages, ImageLimits, ImageRef};
 use corra_proto::*;
 use futures_util::StreamExt;
@@ -27,7 +26,6 @@ use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::pull::Pulls;
 use corra_proto::files::SessionFile;
 use corra_proto::reply::{AgentSessions, Brought, FoundSession, Missed};
 use corra_proto::runner::{AgentEnv, AgentLaunch, MAX_MESSAGE};
@@ -515,8 +513,6 @@ pub enum SessionCmd {
         id: String,
         input: Vec<InputPart>,
         settings: Option<AgentSettings>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        note: Option<String>,
     },
     Interrupt,
     StopTask {
@@ -569,7 +565,6 @@ pub struct HubCall {
 
 pub struct SessionCtx {
     pub baseline: crate::git::Baseline,
-    pub pulls: Arc<Pulls>,
     pub hub_url: String,
     pub git_token: String,
     pub git_proxy: Option<String>,
@@ -735,7 +730,6 @@ fn prepare_sends(ctx: &mut SessionCtx) -> Arc<tokio::sync::Notify> {
     let out = ctx.out.clone();
     let agent = ctx.spec.agent;
     let shelf = crate::images::Shelf::here();
-    let (pulls, thread) = (ctx.pulls.clone(), ctx.spec.thread);
     tokio::spawn(async move {
         loop {
             let cmd = tokio::select! {
@@ -751,23 +745,12 @@ fn prepare_sends(ctx: &mut SessionCtx) -> Arc<tokio::sync::Notify> {
                     id,
                     input,
                     settings,
-                    ..
                 } => {
                     out.uses_model(settings.as_ref().and_then(|s| s.model.as_ref()));
-                    let begun = async {
-                        if !pulls.starts_turn(thread) {
-                            return None;
-                        }
-                        out.status(ThreadStatus::Running);
-                        begin_turn(&pulls, thread, &input, &out).await
-                    };
-                    let (note, input) =
-                        tokio::join!(begun, prepare_input(input.clone(), &out, &shelf, agent));
                     SessionCmd::Send {
                         id,
-                        input,
+                        input: prepare_input(input, &out, &shelf, agent).await,
                         settings,
-                        note,
                     }
                 }
                 SessionCmd::Settings(s) => {
@@ -786,22 +769,6 @@ fn prepare_sends(ctx: &mut SessionCtx) -> Arc<tokio::sync::Notify> {
         }
     });
     stopped
-}
-
-async fn begin_turn(
-    pulls: &Arc<Pulls>,
-    thread: ThreadId,
-    input: &[InputPart],
-    out: &session::Out,
-) -> Option<String> {
-    let (pulls, input) = (pulls.clone(), input.to_vec());
-    let told = tokio::spawn(async move { pulls.begin(thread, &input).await })
-        .await
-        .expect("bringing the repos up to date doesn't panic")?;
-    if let Some(news) = told.news {
-        out.notice(NoticeLevel::Info, news);
-    }
-    Some(format!("{NOTE}{}", told.text))
 }
 
 pub struct Ready {
@@ -839,12 +806,12 @@ pub fn spawn(mut ctx: SessionCtx, ready: Option<Ready>) {
             () = stopped.notified() => None,
             started = async {
                 tokio::join!(
-                    up_to_date(&ctx, first.as_ref()),
+                    repos_in_place(&ctx),
                     ready_to_run(&ctx, ready, first.as_ref()),
                 )
             } => Some(started),
         };
-        let Some((note, (input, installed))) = started else {
+        let Some(((), (input, installed))) = started else {
             ctx.out.starting("");
             ctx.out.exited(None);
             return;
@@ -856,19 +823,12 @@ pub fn spawn(mut ctx: SessionCtx, ready: Option<Ready>) {
             ctx.out.exited(Some(format!("{e:#}")));
             return;
         }
-        ctx.initial = first.map(|m| {
-            let notes: Vec<String> = note.into_iter().chain(m.note).collect();
-            Message {
-                input,
-                note: (!notes.is_empty()).then(|| notes.join("\n\n")),
-                ..m
-            }
-        });
+        ctx.initial = first.map(|m| Message { input, ..m });
         harness(ctx.spec.agent).run(ctx).await;
     });
 }
 
-async fn up_to_date(ctx: &SessionCtx, first: Option<&Message>) -> Option<String> {
+async fn repos_in_place(ctx: &SessionCtx) {
     let (cwd, hub, token) = (ctx.cwd.clone(), ctx.hub_url.clone(), ctx.git_token.clone());
     let (proxy, repos) = (ctx.git_proxy.clone(), ctx.spec.repos.clone());
     let problems = tokio::spawn(async move {
@@ -879,13 +839,8 @@ async fn up_to_date(ctx: &SessionCtx, first: Option<&Message>) -> Option<String>
     for p in problems {
         ctx.out.notice(NoticeLevel::Warning, p);
     }
-    let note = match first {
-        Some(m) => begin_turn(&ctx.pulls, ctx.spec.thread, &m.input, &ctx.out).await,
-        None => None,
-    };
     let mut baseline = ctx.baseline.lock().await;
     baseline.extend(crate::git::snapshots(&ctx.cwd).await);
-    note
 }
 
 async fn ready_to_run(
@@ -1120,7 +1075,6 @@ mod tests {
         let (hub_tx, _) = mpsc::unbounded_channel();
         SessionCtx {
             baseline: Default::default(),
-            pulls: Default::default(),
             tokens: None,
             hub_url: String::new(),
             git_token: String::new(),
@@ -1176,7 +1130,6 @@ mod tests {
                 id: corra_proto::message_id(None),
                 input: vec![image_file(dir.path(), "wide.png", 2400, 600)],
                 settings: None,
-                note: None,
             })
             .unwrap();
             assert!(matches!(

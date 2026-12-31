@@ -173,7 +173,6 @@ fn replay(turns: &[Value], env: &[(String, String)], at: i64) -> Vec<(i64, corra
     let (_, cmds) = mpsc::unbounded_channel();
     let ctx = SessionCtx {
         baseline: Default::default(),
-        pulls: Default::default(),
         tokens: None,
         hub_url: String::new(),
         git_token: String::new(),

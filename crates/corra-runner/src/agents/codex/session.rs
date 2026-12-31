@@ -746,9 +746,12 @@ async fn on_command(
             id,
             input,
             settings,
-            note,
         } => {
-            let msg = Message { id, input, note };
+            let msg = Message {
+                id,
+                input,
+                note: None,
+            };
             if let Some(text) = settings
                 .as_ref()
                 .and_then(|s| refused_mode(s.permission_mode.as_deref()))

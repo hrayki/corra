@@ -10,7 +10,6 @@ use tokio::sync::{mpsc, watch};
 
 use super::{Ending, HeldPrompt, OutTx, Runner, Session, settled, tell};
 use crate::agents::{AgentOut, Message, SessionCmd, SessionCtx};
-use crate::pull::Workplace;
 use crate::{agents, files, git, secrets};
 
 const IGNORED_AFTER: Duration = Duration::from_secs(60);
@@ -127,15 +126,6 @@ impl Runner {
             }
         });
         let baseline = git::Baseline::default();
-        self.pulls.join(
-            thread,
-            Workplace {
-                root: cwd.clone(),
-                repos: spec.repos.clone(),
-                baseline: baseline.clone(),
-                ours: self.agents.managed(),
-            },
-        );
         self.sessions.insert(
             thread,
             Session {
@@ -180,7 +170,6 @@ impl Runner {
         let ready = self.newer_agent_first(spec.agent, spec.agent_version.as_ref());
         let ctx = SessionCtx {
             baseline,
-            pulls: self.pulls.clone(),
             hub_url: self.hub_url.clone(),
             git_token: self.git_token(),
             git_proxy: self.git_proxy_url().map(str::to_string),
@@ -432,13 +421,6 @@ impl Runner {
                 self.push(HubToApp::Delta { delta: live });
             }
             AgentOut::Status(status) => {
-                match status {
-                    ThreadStatus::Running | ThreadStatus::Waiting => {
-                        self.pulls.in_turn(thread, true);
-                    }
-                    ThreadStatus::Idle | ThreadStatus::Error => self.pulls.in_turn(thread, false),
-                    ThreadStatus::Starting => {}
-                }
                 if let Some(s) = self.sessions.get_mut(&thread) {
                     s.status = status;
                     s.idle_since = matches!(status, ThreadStatus::Idle | ThreadStatus::Error)
@@ -603,7 +585,6 @@ impl Runner {
         if let Some(e) = &error {
             tracing::warn!(%thread, "agent exited: {e}");
         }
-        self.pulls.leave(thread);
         let sync_task = self.sync_thread(thread);
         let waiters = self.stop_waiters.remove(&thread).unwrap_or_default();
         if !waiters.is_empty() {
@@ -770,9 +751,6 @@ impl Runner {
         let Some(s) = self.sessions.get_mut(&thread) else {
             return;
         };
-        if let Some(spec) = &prompt.spec {
-            self.pulls.project_repos(thread, &spec.repos);
-        }
         let settings = prompt.settings.clone().map(|now| AgentSettings {
             model: now
                 .model
@@ -783,7 +761,6 @@ impl Runner {
             id: prompt.id.clone(),
             input: prompt.input.clone(),
             settings,
-            note: None,
         });
         if sent.is_err() {
             s.held.insert(0, prompt);

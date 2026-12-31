@@ -285,7 +285,6 @@ async fn a_message_still_waiting_when_the_turn_is_stopped_is_given_back() {
                 text: "One more thing".into(),
             }],
             settings: None,
-            note: None,
         })
         .unwrap();
     let prompt = format!("POST /api/session/{SESSION}/prompt");

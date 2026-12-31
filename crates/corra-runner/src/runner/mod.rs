@@ -25,7 +25,6 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agents::{AgentOut, HubCall, SessionCmd};
 use crate::local::socket::LocalCommand;
-use crate::pull::{self, Pulls};
 use crate::{agent_token, calls, git_proxy, local, phone, sync, term, tunnel};
 use log::EventLog;
 use upgrade::{AgentWatch, Upgrade};
@@ -184,7 +183,6 @@ struct Runner {
     git_token: Option<String>,
     git_proxy: Option<git_proxy::GitProxy>,
     git_cred: git_proxy::Token,
-    pulls: Arc<Pulls>,
     agents: AgentWatch,
     terms: term::Terms,
     phone: phone::Phone,
@@ -301,11 +299,6 @@ pub async fn run(cli: Options) -> Result<()> {
         first_retry: cli.first_retry,
         hub_token: cli.token.clone(),
         git_token: None,
-        pulls: Arc::new(Pulls::new(
-            &cli.hub,
-            git_proxy.as_ref().map(|p| p.url()),
-            pull::PATIENCE,
-        )),
         git_proxy,
         git_cred,
         agents: AgentWatch::new(cli.update),

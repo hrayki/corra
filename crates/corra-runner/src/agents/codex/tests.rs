@@ -270,9 +270,9 @@ fn start(
         handoff: None,
     };
     mutate(&mut spec);
+    let note = spec.handoff.take();
     let ctx = crate::agents::SessionCtx {
         baseline: Default::default(),
-        pulls: Default::default(),
         tokens,
         hub_url: String::new(),
         git_token: String::new(),
@@ -288,7 +288,7 @@ fn start(
         initial: Some(crate::agents::Message {
             id: corra_proto::message_id(None),
             input: initial,
-            note: None,
+            note,
         }),
     };
     let handle = tokio::spawn(super::session::run(ctx));
@@ -662,35 +662,25 @@ async fn an_image_a_corra_tool_returned_shows_on_its_call() {
 }
 
 #[tokio::test]
-async fn codex_reads_corras_note_before_the_message_and_the_turn_shows_only_the_message() {
+async fn codex_reads_a_handoff_note_before_the_message_and_the_turn_shows_only_the_message() {
     let mut rig = start(
         "basic",
         vec![("OPENAI_API_KEY".into(), "sk-test".into())],
-        |_| {},
-        say("/compact"),
+        |spec| spec.handoff = Some("[corra] Claude worked here before.".into()),
+        say("go on"),
     );
     rig.until(turn_completed).await;
-    rig.cmds
-        .send(SessionCmd::Send {
-            id: corra_proto::message_id(None),
-            input: say("second"),
-            settings: None,
-            note: Some("[corra] Corra pulled.".into()),
-        })
-        .unwrap();
-    rig.until(|events| events.iter().filter(|e| is_end(e)).count() == 2)
-        .await;
     let (events, log, _) = rig.finish().await;
     let input = &logged(&log, "turn/start")[0]["params"]["input"];
-    assert_eq!(input[0]["text"], "[corra] Corra pulled.");
-    assert_eq!(input[1]["text"], "second");
-    let shown = events.iter().filter_map(|e| {
+    assert_eq!(input[0]["text"], "[corra] Claude worked here before.");
+    assert_eq!(input[1]["text"], "go on");
+    let shown = events.iter().find_map(|e| {
         let AgentOut::Event(Event::TurnStarted { input, .. }) = e else {
             return None;
         };
         Some(corra_core::find::typed(input))
     });
-    assert_eq!(shown.collect::<Vec<_>>(), ["/compact", "second"]);
+    assert_eq!(shown.as_deref(), Some("go on"));
 }
 
 #[tokio::test]
@@ -743,7 +733,6 @@ async fn a_mid_turn_slash_compact_is_held_for_after_the_turn() {
             id: corra_proto::message_id(None),
             input: say("/compact"),
             settings: None,
-            note: None,
         })
         .unwrap();
     rig.until(|events| {
@@ -770,7 +759,6 @@ async fn a_message_after_a_failed_compaction_still_runs() {
             id: corra_proto::message_id(None),
             input: say("hello again"),
             settings: None,
-            note: None,
         })
         .unwrap();
     rig.until(|events| events.iter().filter(|e| is_end(e)).count() == 2)

@@ -94,37 +94,37 @@ already-compressed assets such as `.woff2` fonts skip HTTP compression.
 session files are, and how it runs a session. Claude Code (`agents/claude/`), Codex (`agents/codex/`) and OpenCode
 (`agents/opencode/`) each have their own native driver. Antigravity runs on the ACP driver in `agents/acp/`, as does
 OpenCode 1, and each adds what's particular to it through `AcpAgent`. All drivers report turns, approvals, background
-work and output through `agents/session.rs`, and answer Corra's tools from one MCP server, `agents/mcp.rs`. In `runner/`, `hub.rs` talks
-to the hub and `desktop.rs` to Desktop's local socket; a message from either reaches a session by one path,
-`commands.rs`. Outside `runner/`, `setup.rs` applies a project's setup, `pull.rs` keeps its repos up to date and
-`skills.rs` installs the shared skills; `paths.rs` names the places the runner keeps files. Every event waits in one
-queue (`runner/log.rs`) until the hub acks it, and the
-hub gets each event from it until then. A runner Desktop uses keeps that queue in `copy.db` (`copy/`), a copy of the
-hub's data that is the laptop's only thread store: its own threads, the last three turns of other open threads, and
-every project and machine, kept in step with the hub's change log. Each hub the laptop pairs with has its own copy,
-found again by the hub's address or sign-in, so nothing of one hub shows on another. The copy also keeps what the hub
-gives every thread (the shared rules and settings, sent as `HubMsg::Shared`), so a thread started without the hub
-follows them and its project's rules. An acked event moves from the queue into the copy in one step, and Desktop reads
-the copy with the queued events after it. Any other runner keeps the queue alone, in `events.db`. A laptop that ran an
-older runner has its `local.db` moved into `copy.db` once, and the old file is kept as `local.db.old`. OpenCode keeps
-every session in one SQLite database per computer, so the runner starts one `opencode serve` per project (`opencode acp`
-before OpenCode 2) and gives each of that project's OpenCode threads its own session on it, with its own folder, MCP
-servers, model, effort and mode. The server listens on loopback with a password made for that one process, and stops
-when the runner does. The driver sends requests to its [API](https://opencode.ai/docs/build/api) and hears one stream of
-events, which `opencode/server.rs` splits by thread, subagents included. When the stream breaks, each thread reads what
-it missed back from its session's messages, so a turn never hangs on a lost event. OpenCode watches its config, skills
-and instructions, and hangs at its start when the user's inotify instances (`fs.inotify.max_user_instances`, often 128)
-are used up, so when few are left the runner starts it with `OPENCODE_DISABLE_FILEWATCHER`: it then hears of such changes
-only at its next start. Codex
-and Antigravity keep one process per thread. OpenCode has one set of MCP servers per folder, so a second session there
-would answer the first one's Corra tools as the wrong thread: a thread whose folder another one works in gets a process
-of its own. A process exits when its last thread is done with it, and if it dies, each of its threads fails as it would alone and starts a fresh one at its next turn. A git helper on that process's
-`PATH` adds each thread's `X-Corra-Thread` header, reading the thread from the `OPENCODE_SESSION_ID` OpenCode gives
-every shell command, a subagent's too. The runner's own OpenCode commands (export, import, titles) run beside it: OpenCode's database is
-in WAL mode with a five-second busy timeout, and a command that still meets "database is locked" is tried again a few
-times. A runner that has heard nothing from the hub, pings included, for 40 seconds drops the connection and connects
-again. One whose machine was frozen asleep or suspended doesn't wait that long: every second it compares the wall clock
-with the monotonic one, which stops while the machine does, and connects again when they come apart by over a second.
+work and output through `agents/session.rs`, and answer Corra's tools from one MCP server, `agents/mcp.rs`. In
+`runner/`, `hub.rs` talks to the hub and `desktop.rs` to Desktop's local socket; a message from either reaches a session
+by one path, `commands.rs`. Outside `runner/`, `setup.rs` applies a project's setup and `skills.rs` installs the shared
+skills; `paths.rs` names the places the runner keeps files. Every event waits in one queue (`runner/log.rs`) until the
+hub acks it, and the hub gets each event from it until then. A runner Desktop uses keeps that queue in `copy.db`
+(`copy/`), a copy of the hub's data that is the laptop's only thread store: its own threads, the last three turns of
+other open threads, and every project and machine, kept in step with the hub's change log. Each hub the laptop pairs
+with has its own copy, found again by the hub's address or sign-in, so nothing of one hub shows on another. The copy
+also keeps what the hub gives every thread (the shared rules and settings, sent as `HubMsg::Shared`), so a thread
+started without the hub follows them and its project's rules. An acked event moves from the queue into the copy in one
+step, and Desktop reads the copy with the queued events after it. Any other runner keeps the queue alone, in
+`events.db`. A laptop that ran an older runner has its `local.db` moved into `copy.db` once, and the old file is kept as
+`local.db.old`. OpenCode keeps every session in one SQLite database per computer, so the runner starts one `opencode
+serve` per project (`opencode acp` before OpenCode 2) and gives each of that project's OpenCode threads its own session
+on it, with its own folder, MCP servers, model, effort and mode. The server listens on loopback with a password made for
+that one process, and stops when the runner does. The driver sends requests to its
+[API](https://opencode.ai/docs/build/api) and hears one stream of events, which `opencode/server.rs` splits by thread,
+subagents included. When the stream breaks, each thread reads what it missed back from its session's messages, so a turn
+never hangs on a lost event. OpenCode watches its config, skills and instructions, and hangs at its start when the
+user's inotify instances (`fs.inotify.max_user_instances`, often 128) are used up, so when few are left the runner
+starts it with `OPENCODE_DISABLE_FILEWATCHER`: it then hears of such changes only at its next start. Codex and
+Antigravity keep one process per thread. OpenCode has one set of MCP servers per folder, so a second session there would
+answer the first one's Corra tools as the wrong thread: a thread whose folder another one works in gets a process of its
+own. A process exits when its last thread is done with it, and if it dies, each of its threads fails as it would alone
+and starts a fresh one at its next turn. A git helper on that process's `PATH` adds each thread's `X-Corra-Thread`
+header, reading the thread from the `OPENCODE_SESSION_ID` OpenCode gives every shell command, a subagent's too. The
+runner's own OpenCode commands (export, import, titles) run beside it: OpenCode's database is in WAL mode with a
+five-second busy timeout, and a command that still meets "database is locked" is tried again a few times. A runner that
+has heard nothing from the hub, pings included, for 40 seconds drops the connection and connects again. One whose
+machine was frozen asleep or suspended doesn't wait that long: every second it compares the wall clock with the
+monotonic one, which stops while the machine does, and connects again when they come apart by over a second.
 
 The hub handles one machine's messages in order, one at a time, so handling one never waits for a thread's send lock
 (`Hub::sends`): a rewind holds that lock until the same machine answers. `send_next_queued` takes it when it's free, and
@@ -292,11 +292,11 @@ read the agent's program and the thread's history (`Harness::history`) ahead whi
 which gets about 690 MB/s. That matters most in a long thread: Claude Code reads its whole session file to resume, and
 with many pictures that can be 1 GB.
 
-Before the agent runs, three things happen side by side: the project's repos are cloned or brought up to date and their
-state is recorded for the checkpoints, the agent is installed or updated, and the thread's pictures and session files are
-made ready. Stop ends that wait at once and gives the message back. A clone, a pull or an install that had begun goes on
-by itself, and the next start waits for it rather than doing it twice. When copying the session files takes over two
-seconds, the thread says how far it is, from `starting` in the runner's live status.
+Before the agent runs, three things happen side by side: the project's repos are cloned and their state is recorded for
+the checkpoints, the agent is installed or updated, and the thread's pictures and session files are made ready. Stop
+ends that wait at once and gives the message back. A clone or an install that had begun goes on by itself, and the next
+start waits for it rather than doing it twice. When copying the session files takes over two seconds, the thread says
+how far it is, from `starting` in the runner's live status.
 
 The checkpoint before and after a turn starts from a copy of the repo's own index with its times kept, so git reads only
 the files that changed. If the index marks files as assume-unchanged or skip-worktree, or holds unmerged entries, the
@@ -317,17 +317,20 @@ the agent with the same session at the next message, where `sessions_change_acco
 Code's own question about it is off (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`). Each account's limits come with it.
 
 **Switching agents.** `switch_agent` changes a thread's agent between turns; only the user does it, from the model menu.
-It refuses while a turn or background work runs. The old agent's session is parked with its settings and
-the last event it saw (`parked_sessions`), so switching back resumes it as it was. A row in
-`agent_epochs` marks where the current agent began (`since`) and the last event it has seen (`handoff_from`). Until a turn of the new agent ends without failing, each start carries a handoff
-(`StartSpec.handoff`) that the runner puts before the message and the app doesn't show: the first request, the newest
-turns word for word with a line for each tool call, at most 48,000 characters, and where `threads.read` has the rest. No
-model writes it. Session files carry the agent they belong to, so a machine restores only the current one's. Turns from
-before a switch can't be rewound or forked. A switch counts once a message uses it: until then `unsaid` keeps the agent
-that last worked and where it began, so the thread says nothing, isn't compacted for the agent it left, and switching
-back leaves its turns and context as they were. The app hides Fork and Rewind on turns before `agent_since`. The menu
-shows another agent's models with its efforts, marking the model and effort last picked for it, and says when it has no
-mode as careful as the thread's. A new thread uses the same menu.
+It refuses while a turn or background work runs. The old agent's session is parked with its settings and the last event
+it saw (`parked_sessions`), so switching back resumes it as it was. A row in `agent_epochs` marks where the current
+agent began (`since`) and the last event it has seen (`handoff_from`). Until a turn of the new agent ends without
+failing, each start carries a handoff (`StartSpec.handoff`) that the runner puts before the message and the app doesn't
+show: the first request, the newest turns word for word with a line for each tool call, at most 48,000 characters, and
+where `threads.read` has the rest. No model writes it. Session files carry the agent they belong to, so a machine
+restores only the current one's. Turns from before a switch can't be rewound or forked. A switch counts once a message
+uses it: until then `unsaid` keeps the agent that last worked and where it began, so the thread says nothing, isn't
+compacted for the agent it left, and switching back leaves its turns and context as they were. The app hides Fork and
+Rewind on turns before `agent_since`. The menu shows another agent's models with its efforts, marking the model and
+effort last picked for it, and says when it has no mode as careful as the thread's. A new thread uses the same menu. It
+goes in a text block of its own: OpenCode gets it as a synthetic message, and Antigravity and OpenCode 1 get it marked
+for the assistant only. OpenCode 1 reads a slash command from all of a prompt's text, so for these two it waits for the
+first message that isn't a command.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
@@ -380,9 +383,8 @@ first connects), running there with its folder at `~`; other projects can run on
 and replaces its token; one removed in Settings › Machines is destroyed, so pairing it again makes a fresh one. Threads
 Desktop starts on it while the hub is away join its own project. Agents use that computer's own logins unless "Use the
 hub's agent logins" is on for it in Settings. With "Apply Corra's setup on this computer" off, Corra clones the repos of
-the projects that run there and, when the computer has mise, installs the tools those repos' own mise files name; a
-project's setup script and the shared skills wait until it's on. The shared rules and the settings an agent takes per
-session reach Corra's threads either way.
+the projects that run there; a project's setup script and the shared skills wait until it's on. The shared rules and the
+settings an agent takes per session reach Corra's threads either way.
 
 ### A server split into machines
 
@@ -508,30 +510,27 @@ commits when the machine has none. Anything else a project needs, like a compile
 script's to install.
 
 A project names its repos, its rules (what its agents read first), its env vars and an optional setup script. The hub
-keeps them and hands them to the project's machine, which applies them when it's made and at each wake, again when
-the project changes while the machine is awake, and on **Run again** under Last setup. A message that woke the machine
-waits until it's done. A machine woken only to show a file or to look for unpushed work sets up before its next message
-instead. A paired computer applies a project's setup the first time a thread of that project starts after
-it connects: its repos and the tools their own mise files name always, and the rest only while "Apply Corra's setup on
-this computer" is on for it.
+keeps them and hands them to the project's machine, which applies them when it's made and at each wake, again when the
+project changes while the machine is awake, and on **Run again** under Last setup. A message that woke the machine waits
+until it's done. A machine woken only to show a file or to look for unpushed work sets up before its next message
+instead. A paired computer applies a project's setup the first time a thread of that project starts after it connects:
+its repos always, and the rest only while "Apply Corra's setup on this computer" is on for it.
 
 The runner clones the repos into folders that are missing or empty, and leaves a folder that already holds other files
 as it is, saying so in the log. It clones several at once, as many as a quarter of the box's memory allows at 256 MiB
-each, up to one per core, and tries a clone that moved nothing for a minute again. It trusts each repo's own mise config
-files by name and installs their tools, then runs the script with `bash -e` in the project folder, with the project's
-env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR`. The shared skills install meanwhile. A cloud machine without mise
-gets the newest from npm into `~/.local/bin` once a repo has a mise config or the script names mise, along with
-`libatomic1`, which Node's own builds need and small images lack. Two projects can be set up at once, but their scripts
-run one after the other, since both may use the machine's package manager. mise is asked again only when one of those
-files, its lock file or the project's env vars changed since it last worked, or on **Run again**, so a wake doesn't wait
-for it. A setup that had nothing to do leaves the last one's log in place. The script runs again when it changes, on
-**Run again**, and at the next setup after it failed, so it has to be safe to run twice. In the script,
-`MISE_GLOBAL_CONFIG_FILE` names a new file in `~/.corra/setup/<project id>/`, so what it installs with `mise use -g` or
-sets with `mise set -g` lands there and never in the user's own mise config. When the script works, that file becomes
-`mise.toml`, so a tool the script no longer names is gone; when it fails, the last one that worked stays, or what it got
-done if none has. It reaches only Corra's own processes for that project, its threads' agents and their terminals,
-through `MISE_SYSTEM_CONFIG_FILE` and mise's shims first on `PATH`. mise reads it as its system config: a repo's own
-mise config, and on a paired computer the user's global one, win where they name the same tool.
+each, up to one per core, and tries a clone that moved nothing for a minute again. Then it runs the script with `bash
+-e` in the project folder, with the project's env vars, `CORRA_PROJECT` and `CORRA_PROJECT_DIR`. The shared skills
+install meanwhile. A cloud machine without mise gets the newest from npm into `~/.local/bin` once the script names mise,
+along with `libatomic1`, which Node's own builds need and small images lack. Two projects can be set up at once, but
+their scripts run one after the other, since both may use the machine's package manager. A setup that had nothing to do
+leaves the last one's log in place. A repo's own `mise.toml` is the script's to install, with `mise install`. The script
+runs again when it changes, on **Run again**, and at the next setup after it failed, so it has to be safe to run twice.
+In the script, `MISE_GLOBAL_CONFIG_FILE` names a new file in `~/.corra/setup/<project id>/`, so what it installs with
+`mise use -g` or sets with `mise set -g` lands there and never in the user's own mise config. When the script works,
+that file becomes `mise.toml`, so a tool the script no longer names is gone; when it fails, the last one that worked
+stays, or what it got done if none has. It reaches only Corra's own processes for that project, its threads' agents and
+their terminals, through `MISE_SYSTEM_CONFIG_FILE` and mise's shims first on `PATH`. mise reads it as its system config:
+a repo's own mise config, and on a paired computer the user's global one, win where they name the same tool.
 
 A clone is made in a hidden folder beside its own (`.corra-clone-<id>`, in `clone.rs`) and takes its name only once it's
 complete and on disk, so one that was killed never passes for a repo. The clone holds a lock on that folder, which git
@@ -541,6 +540,8 @@ its own, or an empty target some program works in is filled in place instead. A 
 cleared and cloned again only when nothing in it is anyone's (no commit, branch, file, staged file, setting or hook of
 its own, and no checkpoint that saw a file) and no program uses it; otherwise it stays and the log says so.
 
+Corra never fetches or pulls in a clone it made; that's the agent's to do.
+
 Every agent can read, change and run its own project's script with `projects.setup`, which runs it on the machine the
 agent is on. That gives it nothing new on a cloud machine, where it is root already. A paired computer runs as the user,
 so a script an agent changed (`script_by`) isn't run there until someone presses **Run it**, in the thread or on the
@@ -548,29 +549,6 @@ project's page, or saves the script in the app; a manager's change doesn't wait.
 
 The hub keeps the last result for each machine (`setups`). The project page shows the one of the project's own machine,
 and a thread shows a failure on the machine it runs on until you dismiss it or a later setup there works.
-
-The runner keeps those clones up to date by itself (`crates/corra-runner/src/pull.rs`). Before a turn that a message
-starts, it runs `git fetch origin` in each of the project's repos in the thread's folder, side by side with the rest of
-the turn's start. A repo it fetched within the last minute isn't fetched again, and threads that start together share
-one fetch. The turn waits at most three seconds for a fetch; a slower one finishes by itself, and one that fails is only
-logged. The hub's own turns fetch nothing: compaction, reminders, notes about other threads and continuing after a usage
-limit (`corra_core::notes::is_message` tells them apart). A repo that left the project isn't fetched.
-
-Then the runner fast-forwards the checked-out branch, only on a machine Corra made, and only when its upstream on
-`origin` has commits it lacks and it has none of its own, no tracked file is changed, no rebase, merge, cherry-pick,
-revert or bisect is in progress, and no other thread has a turn running in the folder. It never merges, rebases, stashes
-or switches branches, runs no git hooks, leaves submodules alone, and gives up when a file git doesn't track or ignores
-is in the way. On a paired computer it only fetches. Moves happen one at a time on a machine, after the checkpoint of
-the turn before, and each idle thread in the folder gets a new checkpoint to compare its next turn with, so what Corra
-pulled never counts as an agent's change. The move is in the repo's reflog as `corra pull`. A rewind reads it there and
-keeps what was pulled: a file both the agent and a pull changed goes back to how it was after the pull.
-
-The agent hears about it in one line that starts with `[corra]`, in a text block of its own before the message: what
-moved, with the number of commits and the old and new hash, or how far a branch is behind and why Corra left it there.
-It says nothing when a branch is up to date. The timeline shows the line as a notice, once until it changes, and the
-turn's own input stays what the user wrote. OpenCode gets it as a synthetic message, and Antigravity and OpenCode 1 get
-the block marked for the assistant only; since OpenCode 1 reads a slash command from all of a prompt's text, a line for these two waits for the next message that isn't
-a command.
 
 Before projects held their own setup, a setup kit from a GitHub repo wrote rules, skill links and Claude Code settings
 into the home folder. The first time a runner connects, it removes what that kit left, once (`cleanup.rs`, versioned in
@@ -1398,9 +1376,9 @@ runner adds it to the tool call's event when the call completes, so the hub coun
 new thread works in the caller's folder when it runs on the caller's machine in the caller's project, and otherwise in
 its project's folder on that project's machine; it can instead get its own git worktree of each repo in the caller's
 folder, on the branch `corra/<id>` under `~/.corra/worktrees/` on the caller's machine, so the caller's working copy
-stays as it was, or run on a fresh temporary machine. The runner fetches first, and a worktree starts from the upstream
-commit when the caller's branch is only behind it, and from the caller's last commit otherwise. By default a new thread
-is an ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it and stays there
+stays as it was, or run on a fresh temporary machine. A worktree starts from the upstream commit the repo last fetched
+when the caller's branch is only behind it, and from the caller's last commit otherwise. By default a new thread is an
+ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it and stays there
 whichever of them is settled. Settling a thread settles what's nested under it, stopping what still works: the app asks
 first, and `threads.change` refuses. A thread nested under another can't nest threads under itself. The caller hears
 from what it started in one of three ways: from each thread as it finishes a turn or waits, by following it (the default

@@ -256,12 +256,19 @@ pub(super) async fn sign_in(ctx: &mut SessionCtx, bin: &Path, st: &mut State) ->
                 id,
                 input,
                 settings,
-                note,
             } => {
                 if let Some(s) = settings {
                     st.settings.merge(&s);
                 }
-                hold(ctx, st, Message { id, input, note });
+                hold(
+                    ctx,
+                    st,
+                    Message {
+                        id,
+                        input,
+                        note: None,
+                    },
+                );
             }
             SessionCmd::Settings(s) => st.settings.merge(&s),
             SessionCmd::SignIn { .. }

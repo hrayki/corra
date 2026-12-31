@@ -202,12 +202,15 @@ async fn waited(
                 id,
                 input,
                 settings,
-                note,
             }) => {
                 if let Some(s) = settings {
                     st.settings.merge(&s);
                 }
-                let msg = driver.msg(Message { id, input, note });
+                let msg = driver.msg(Message {
+                    id,
+                    input,
+                    note: None,
+                });
                 driver.hold(msg);
             }
             Some(SessionCmd::Settings(s)) => st.settings.merge(&s),

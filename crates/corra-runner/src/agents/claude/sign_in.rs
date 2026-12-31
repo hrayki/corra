@@ -178,12 +178,15 @@ async fn answered(
                 id,
                 input,
                 settings,
-                note,
             } => {
                 if let Some(s) = settings {
                     st.settings.merge(&s);
                 }
-                held.push(Message { id, input, note });
+                held.push(Message {
+                    id,
+                    input,
+                    note: None,
+                });
             }
             SessionCmd::Settings(s) => st.settings.merge(&s),
             SessionCmd::SignIn { .. }
@@ -268,7 +271,6 @@ while read -r line; do echo "$line" >>"$0.heard"; case "$line" in *two*) exit 0 
             id: message_id(None),
             input: text("two"),
             settings: None,
-            note: None,
         })
         .unwrap();
         let sign_in = |request, code: &str| SessionCmd::SignIn {

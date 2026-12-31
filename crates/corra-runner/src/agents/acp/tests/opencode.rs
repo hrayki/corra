@@ -363,7 +363,6 @@ async fn a_stale_tool_update_after_a_failed_turn_does_not_start_an_empty_turn() 
             text: "again".into(),
         }],
         settings: None,
-        note: None,
     })
     .unwrap();
     let second = oc.expect("session/prompt").await;
@@ -437,7 +436,6 @@ async fn opencode_go_turns_are_left_for_the_hub_to_price_from_their_tokens() {
                 text: "again".into(),
             }],
             settings: None,
-            note: None,
         })
         .unwrap();
     }
@@ -1141,7 +1139,6 @@ fn mid_turn(text: &str) -> SessionCmd {
         id: corra_proto::message_id(None),
         input: vec![InputPart::Text { text: text.into() }],
         settings: None,
-        note: None,
     }
 }
 

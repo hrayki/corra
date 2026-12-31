@@ -700,10 +700,7 @@ struct State {
 
 impl State {
     fn noted(&mut self, note: Option<String>) {
-        self.note = match (self.note.take(), note) {
-            (Some(held), Some(new)) if held != new => Some(format!("{held}\n{new}")),
-            (held, new) => new.or(held),
-        };
+        self.note = note.or(self.note.take());
     }
 
     fn new(ctx: &SessionCtx, agent: &'static dyn AcpAgent, servers: &[Value]) -> State {
@@ -1111,9 +1108,12 @@ async fn on_command(
             id,
             input,
             settings,
-            note,
         } => {
-            let msg = Message { id, input, note };
+            let msg = Message {
+                id,
+                input,
+                note: None,
+            };
             send_command(ctx, acp, bin, servers, st, msg, settings).await?;
         }
         SessionCmd::Interrupt => interrupt_command(ctx, acp, bin, servers, st).await?,

@@ -670,7 +670,6 @@ async fn converse(
                     id: msg.id.clone(),
                     input: msg.input.clone(),
                     settings: None,
-                    note: msg.note.clone(),
                 },
                 true,
             );
@@ -724,8 +723,8 @@ async fn converse(
                     r.app(&cmd, false);
                 }
                 match cmd {
-                    SessionCmd::Send { id, input, settings, note } => {
-                        let msg = Message { id, input, note };
+                    SessionCmd::Send { id, input, settings } => {
+                        let msg = Message { id, input, note: None };
                         if let Some(text) = settings.as_ref().and_then(|s| refused_mode(s.permission_mode.as_deref())) {
                             refuse(ctx, st, msg, text);
                             continue;
