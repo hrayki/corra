@@ -517,9 +517,12 @@ impl Runner {
         tx: mpsc::UnboundedSender<String>,
         subs: Subs,
     ) {
-        let mut deferred = vec![];
+        let (mut deferred, mut unanswered) = (vec![], vec![]);
         if let Some(mut old) = self.linked.remove(&client_id) {
-            deferred = old.take_unanswered();
+            (deferred, unanswered) = old
+                .take_unanswered()
+                .into_iter()
+                .partition(|(_, call)| self.runs_offline(call));
             deferred.extend(old.take_deferred());
             if let Some(id) = old.pending_use_hub.take() {
                 send_app_msg(
@@ -551,7 +554,7 @@ impl Runner {
                 pending_use_hub: Some(use_hub_id),
                 next_hub_id: 0,
                 pending: HashMap::new(),
-                unanswered: vec![],
+                unanswered,
                 flushing: false,
             },
         );

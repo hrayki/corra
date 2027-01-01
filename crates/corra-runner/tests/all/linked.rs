@@ -1722,6 +1722,15 @@ async fn a_laptop_thread_deleted_on_the_hub_leaves_the_laptop_and_stays_gone() {
 
 #[tokio::test]
 async fn a_message_and_a_new_thread_the_hub_took_as_it_dropped_arrive_once() {
+    taken_as_it_dropped(false).await;
+}
+
+#[tokio::test]
+async fn they_arrive_once_too_when_the_app_signs_in_again_before_the_hub_is_back() {
+    taken_as_it_dropped(true).await;
+}
+
+async fn taken_as_it_dropped(signs_in_again: bool) {
     let mut env = crate::EnvGuard::lock().await;
     let home = own_home(&mut env);
     env.set("CORRA_CLAUDE_BIN", "/bin/false");
@@ -1770,13 +1779,24 @@ async fn a_message_and_a_new_thread_the_hub_took_as_it_dropped_arrive_once() {
     .await
     .expect("the hub took both");
     rig.gate.set(false);
-    let reply = app
-        .wait_for(|m| matches!(m, HubToApp::Reply { id, .. } if *id == sent))
-        .await;
-    assert!(
-        matches!(&reply, HubToApp::Reply { err: None, .. }),
-        "a message that wasn't lost was called lost: {reply:?}"
-    );
+    let mut answers = vec![sent];
+    if signs_in_again {
+        let again = AppCall::UseHub {
+            token: rig.app_token.clone(),
+            catches_up: false,
+        };
+        answers.push(app.send_call(again).await);
+    }
+    while !answers.is_empty() {
+        let HubToApp::Reply { id, err, .. } =
+            app.wait_for(|m| matches!(m, HubToApp::Reply { .. })).await
+        else {
+            unreachable!()
+        };
+        assert_eq!(err, None, "something that wasn't lost was called lost");
+        assert_ne!(id, created, "answered before the hub was back");
+        answers.retain(|a| *a != id);
+    }
     let (taken, _) = app
         .call(AppCall::Unqueue {
             thread: cloud.id,
