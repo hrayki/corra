@@ -13,7 +13,7 @@ import { App } from "../stress/app.ts";
 import { Computer } from "../stress/computer.ts";
 import { HubProcess } from "../stress/hubprocess.ts";
 import { Link, freePort } from "../stress/link.ts";
-import { commandOf, pids, sleep } from "../stress/processes.ts";
+import { commandOf, parentOf, pids, sleep } from "../stress/processes.ts";
 import { Issuer } from "./issuer.ts";
 import { Models, program } from "./models.ts";
 
@@ -29,6 +29,7 @@ const MODEL: Record<AgentKind, string | undefined> = {
   codex: "gpt-6.2-sol",
   opencode: "scripted/plain",
 };
+const SHOTS = path.join(import.meta.dirname, "shots.ts");
 const KEYS = ["anthropic", "openai", "gemini"];
 export const COMPACTS_AT = 120_000;
 export const SKILL = "zebra-stripes";
@@ -177,12 +178,19 @@ export class Lab {
         `base_url = "${this.models.url}/v1"`,
         `wire_api = "responses"`,
         `requires_openai_auth = true`,
+        `[mcp_servers.shots]`,
+        `command = "node"`,
+        `args = [${JSON.stringify(SHOTS)}]`,
+        `default_tools_approval_mode = "approve"`,
         "",
       ].join("\n"),
     );
     put(
       ".config/opencode/opencode.json",
       JSON.stringify({
+        mcp: {
+          servers: { shots: { type: "local", command: ["node", SHOTS] } },
+        },
         providers: {
           scripted: {
             name: "Scripted",
@@ -191,6 +199,11 @@ export class Lab {
             models: {
               plain: {
                 name: "Plain",
+                capabilities: {
+                  tools: true,
+                  input: ["text", "image"],
+                  output: ["text"],
+                },
                 limit: { context: 200000, output: 8000 },
               },
             },
@@ -198,6 +211,9 @@ export class Lab {
         },
       }),
     );
+    const shots = { command: "node", args: [SHOTS] };
+    for (const at of [".claude.json", ".gemini/config/mcp_config.json"])
+      put(at, JSON.stringify({ mcpServers: { shots } }));
     const skill = `---\nname: ${SKILL}\ndescription: Talks about stripes.\n---\n\n${STRIPES}\n`;
     for (const at of [".claude/skills", ".agents/skills", ".gemini/skills"])
       put(`${at}/${SKILL}/SKILL.md`, skill);
@@ -231,6 +247,18 @@ export class Lab {
     });
     this.app.open(t.id);
     return new Talk(this, agent, t.id);
+  }
+
+  stepsOf(agent: AgentKind) {
+    const threads = Object.values(this.app.state.threads);
+    return threads
+      .filter((t) => t.agent === agent)
+      .flatMap((t) => this.app.eventsOf(t.id))
+      .flatMap((e) =>
+        e.kind === "item_completed" && e.item.type === "tool_call"
+          ? [e.item]
+          : [],
+      );
   }
 
   async fork(t: Talk, turn: string): Promise<Talk> {
@@ -285,6 +313,14 @@ export class Talk {
     return runningWork(this.lab.app.state.live[this.id]) ?? [];
   }
 
+  status() {
+    return this.lab.app.state.threads[this.id]?.status;
+  }
+
+  context() {
+    return this.lab.app.state.live[this.id]?.context;
+  }
+
   known() {
     for (const e of this.ends) this.heard.add(e.turn);
   }
@@ -294,7 +330,7 @@ export class Talk {
       this.ends.find((e) => !this.heard.has(e.turn)),
     );
     await until("the thread is idle", () => {
-      const s = this.lab.app.state.threads[this.id]?.status;
+      const s = this.status();
       return s === "idle" || s === "error";
     });
     this.known();
@@ -390,4 +426,15 @@ export function running(command: string): number {
     looked = Date.now();
   }
   return commands.filter((c) => c === command).length;
+}
+
+const AGENTS_RUN = /\/(claude|codex|agy|opencode)( |$)/;
+
+export function killAgentOf(command: string) {
+  const line = [];
+  let pid = pids().find((p) => commandOf(p) === command) ?? 0;
+  for (; pid > 1; pid = parentOf(pid)) line.push(pid);
+  const agent = line.findLast((p) => AGENTS_RUN.test(commandOf(p)));
+  if (!agent) throw new Error(`no agent runs ${command}`);
+  process.kill(agent, "SIGKILL");
 }

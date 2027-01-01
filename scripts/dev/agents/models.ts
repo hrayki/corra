@@ -4,11 +4,16 @@ export type Call =
   | { do: "run"; command: string; left: boolean; asks: boolean }
   | { do: "write"; path: string; text: string }
   | { do: "look"; path: string }
+  | { do: "edit"; path: string; from: string; to: string }
+  | { do: "shots"; tool: string }
+  | { do: "wait"; seconds: number }
   | { do: "agent"; name: string; prompt: string }
   | { do: "wonder"; question: string; options: string[] };
 
 export type Reply = ({ calls: Call[] } | { text: string }) & {
   tokens?: number;
+  thought?: string;
+  refused?: string;
 };
 
 export type Seen = { users: string[]; calls: number; whole: string };
@@ -44,6 +49,12 @@ function call(step: string): Call | null {
       return { do: "write", path: rest[0], text: rest.slice(1).join(" ") };
     case "look":
       return { do: "look", path: after };
+    case "edit":
+      return { do: "edit", path: rest[0], from: rest[1], to: rest[2] };
+    case "shots":
+      return { do: "shots", tool: after };
+    case "wait":
+      return { do: "wait", seconds: Number(after) };
     case "wonder": {
       const [question, ...options] = after.split(" | ");
       return { do: "wonder", question, options };
@@ -56,15 +67,50 @@ function call(step: string): Call | null {
   return null;
 }
 
+const SUMMARY_ASKED = "You MUST use this format for your response";
+const SUMMARY = `## Objective
+- Try the agent
+
+## Requirements
+- (none)
+
+## Decisions
+- (none)
+
+## Work State
+### Completed
+- (none)
+
+### Active
+- (none)
+
+### Blocked
+- (none)
+
+## Next Move
+1. (none)
+
+## Relevant Files
+(none)
+
+## Important Context
+- (none)`;
+
 export function decide(seen: Seen): Reply {
   if (seen.users.at(-1)?.startsWith("Write a short title"))
     return { text: "Scripted thread" };
-  const plan = steps(seen.users.at(-1) ?? "");
+  if (seen.users.at(-1)?.includes(SUMMARY_ASKED)) return { text: SUMMARY };
+  const plan = steps(seen.users.findLast((u) => steps(u).length) ?? "");
   const calls = plan.map(call);
   const next = calls.filter((c) => c !== null)[seen.calls];
   if (next) return { calls: [next] };
   const last = plan.at(-1) ?? "";
   if (last.startsWith("say ")) return { text: last.slice(4) };
+  if (last.startsWith("refuse ")) return { text: "", refused: last.slice(7) };
+  if (last.startsWith("think ")) {
+    const [thought, text] = last.slice(6).split(" ~ ");
+    return { text, thought };
+  }
   if (last.startsWith("fill "))
     return { text: "Filled.", tokens: Number(last.slice(5)) };
   if (last === "recall") {
@@ -140,6 +186,20 @@ const anthropic: Wire = {
             if (c.do === "write")
               return tool("Write", { file_path: c.path, content: c.text });
             if (c.do === "look") return tool("Read", { file_path: c.path });
+            if (c.do === "edit")
+              return tool("Edit", {
+                file_path: c.path,
+                old_string: c.from,
+                new_string: c.to,
+              });
+            if (c.do === "shots") return tool(`mcp__shots__${c.tool}`, {});
+            if (c.do === "wait")
+              return tool("ScheduleWakeup", {
+                delaySeconds: c.seconds,
+                reason: "Looks again",
+                prompt: "say Woke up.",
+                noop: false,
+              });
             if (c.do === "wonder")
               return tool("AskUserQuestion", {
                 questions: [
@@ -173,6 +233,24 @@ const anthropic: Wire = {
             type: "input_json_delta",
             partial_json: JSON.stringify((block as Json).input),
           };
+    const thinks = (delta: Json) => ({
+      type: "content_block_delta",
+      index: 0,
+      delta,
+    });
+    const thought = reply.thought
+      ? [
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "thinking", thinking: "", signature: "" },
+          },
+          thinks({ type: "thinking_delta", thinking: reply.thought }),
+          thinks({ type: "signature_delta", signature: "c2ln" }),
+          { type: "content_block_stop", index: 0 },
+        ]
+      : [];
+    const at = thought.length ? 1 : 0;
     const events: Json[] = [
       {
         type: "message_start",
@@ -187,9 +265,10 @@ const anthropic: Wire = {
           usage,
         },
       },
-      { type: "content_block_start", index: 0, content_block: started },
-      { type: "content_block_delta", index: 0, delta },
-      { type: "content_block_stop", index: 0 },
+      ...thought,
+      { type: "content_block_start", index: at, content_block: started },
+      { type: "content_block_delta", index: at, delta },
+      { type: "content_block_stop", index: at },
       {
         type: "message_delta",
         delta: {
@@ -203,6 +282,9 @@ const anthropic: Wire = {
     return sse(events.map((e) => [e.type, e]));
   },
 };
+
+const change = (path: string, from: string, to: string) =>
+  `*** Begin Patch\n*** Update File: ${path}\n@@\n-${from}\n+${to}\n*** End Patch\n`;
 
 const patch = (path: string, text: string) =>
   `*** Begin Patch\n*** Add File: ${path}\n+${text}\n*** End Patch\n`;
@@ -269,6 +351,23 @@ const responses: Wire = {
         return script(
           `image(await tools.view_image(${given({ path: c.path })}))`,
         );
+      if (c.do === "edit")
+        return script(
+          `text(await tools.apply_patch(${given(change(c.path, c.from, c.to))}))`,
+        );
+      if (c.do === "shots")
+        return script(
+          `const r = await tools.mcp__shots__${c.tool}({}); text(r.content[0].text)`,
+        );
+      if (c.do === "wait")
+        return {
+          type: "function_call",
+          id: `fc_${n}`,
+          call_id: `call_${n}`,
+          namespace: "clock",
+          name: "sleep",
+          arguments: given({ duration_ms: c.seconds * 1000 }),
+        };
       if (c.do === "wonder")
         return {
           type: "function_call",
@@ -293,6 +392,25 @@ const responses: Wire = {
         }),
       };
     })();
+    const thinks = (type: string, more: Json): [string, Json] => [
+      type,
+      { type, item_id: `rs_${n}`, output_index: 0, summary_index: 0, ...more },
+    ];
+    const said = { type: "summary_text", text: reply.thought };
+    const thinking = { type: "reasoning", id: `rs_${n}` };
+    const thought = reply.thought
+      ? [
+          thinks("response.output_item.added", {
+            item: { ...thinking, summary: [] },
+          }),
+          thinks("response.reasoning_summary_text.delta", {
+            delta: reply.thought,
+          }),
+          thinks("response.output_item.done", {
+            item: { ...thinking, summary: [said], encrypted_content: "x" },
+          }),
+        ]
+      : [];
     const usage = {
       input_tokens: reply.tokens ?? 900,
       input_tokens_details: null,
@@ -305,6 +423,7 @@ const responses: Wire = {
         "response.created",
         { type: "response.created", response: { id: `resp_${n}` } },
       ],
+      ...thought,
       [
         "response.output_item.done",
         { type: "response.output_item.done", output_index: 0, item },
@@ -356,6 +475,23 @@ const gemini: Wire = {
           Overwrite: true,
         });
       if (c.do === "look") return tool("read_file", { Path: c.path });
+      if (c.do === "edit")
+        return tool("edit_file", {
+          Path: c.path,
+          Target: c.from,
+          Replacement: c.to,
+        });
+      if (c.do === "shots")
+        return tool("call_mcp_tool", {
+          ServerName: "shots",
+          ToolName: c.tool,
+          Arguments: {},
+        });
+      if (c.do === "wait")
+        return tool("schedule", {
+          DurationSeconds: c.seconds,
+          Prompt: "Looks again",
+        });
       if (c.do === "wonder")
         return tool("ask_question", {
           questions: [
@@ -378,7 +514,15 @@ const gemini: Wire = {
         {
           candidates: [
             {
-              content: { role: "model", parts: [part] },
+              content: {
+                role: "model",
+                parts: [
+                  ...(reply.thought
+                    ? [{ text: reply.thought, thought: true }]
+                    : []),
+                  part,
+                ],
+              },
               finishReason: "STOP",
               index: 0,
             },
@@ -435,6 +579,18 @@ const chat: Wire = {
       if (c.do === "write")
         return tool("write", { path: c.path, content: c.text });
       if (c.do === "look") return tool("read", { path: c.path });
+      if (c.do === "edit")
+        return tool("edit", {
+          path: c.path,
+          oldString: c.from,
+          newString: c.to,
+        });
+      if (c.do === "shots")
+        return tool("execute", {
+          code: `return await tools.shots.${c.tool}({})`,
+        });
+      if (c.do === "wait")
+        return tool("shell", { command: `sleep ${c.seconds}` });
       if (c.do === "wonder")
         return tool("question", {
           questions: [
@@ -454,8 +610,15 @@ const chat: Wire = {
         prompt: c.prompt,
       });
     })();
+    const says = (delta: Json): [null, Json] => [
+      null,
+      { ...base, choices: [{ index: 0, delta, finish_reason: null }] },
+    ];
     return sse([
-      [null, { ...base, choices: [{ index: 0, delta, finish_reason: null }] }],
+      ...(reply.thought
+        ? [says({ role: "assistant", reasoning_content: reply.thought })]
+        : []),
+      says(delta),
       [
         null,
         {
@@ -516,8 +679,20 @@ export class Models {
       const name = `${url.split("?")[0]} ${t.name ?? t.type}`;
       this.tools.set(name, names.join(", "));
     }
+    const reply = decide(s);
+    if (reply.refused) {
+      r.writeHead(400, { "content-type": "application/json" });
+      const error = {
+        type: "invalid_request_error",
+        code: 400,
+        status: "INVALID_ARGUMENT",
+        message: reply.refused,
+      };
+      r.end(JSON.stringify({ type: "error", error }));
+      return;
+    }
     r.writeHead(200, { "content-type": "text/event-stream" });
-    r.end(wire.write(decide(s), this.asked.length, body));
+    r.end(wire.write(reply, this.asked.length, body));
   }
 
   close() {

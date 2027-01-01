@@ -4,6 +4,7 @@ import path from "node:path";
 import type { AgentKind } from "../../../web/src/proto/AgentKind.ts";
 import type { Access } from "../../../web/src/proto/Access.ts";
 import type { BackgroundWork } from "../../../web/src/proto/BackgroundWork.ts";
+import { toolSummary } from "../../../web/src/lib/steps.ts";
 import { DEVICE_CODE } from "./issuer.ts";
 import {
   type Lab,
@@ -11,6 +12,7 @@ import {
   SKILL,
   STRIPES,
   type Talk,
+  killAgentOf,
   running,
   until,
 } from "./lab.ts";
@@ -69,6 +71,29 @@ const working = (t: Talk, kind: "agent" | "command", n: number) =>
 const given = (request: string) =>
   request.includes(STRIPES) ||
   request.includes(`/${SKILL} is a [Slash Command]`);
+
+const row = (t: Talk, name: string) =>
+  until(`a ${name} step ends`, () =>
+    rows(t, name).findLast((r) => r.ended && !r.parent),
+  );
+
+const picturesIn = async (lab: Lab, t: Talk, step: string) => {
+  const seq = t.events.findLast(
+    (e) => e.kind === "item_completed" && e.item.id === step,
+  )?.seq;
+  assert.ok(seq, "the step ended");
+  const opened = await lab.app.call({ op: "event_detail", thread: t.id, seq });
+  assert.ok(opened.kind === "item_completed");
+  assert.ok(opened.item.type === "tool_call");
+  return (opened.item.output?.images ?? []).map((i) => i.type);
+};
+
+const kidDone = (t: Talk) =>
+  until("the subagent reports", () =>
+    t.events.find(
+      (e) => e.kind === "item_completed" && e.item.type === "task_result",
+    ),
+  );
 
 const compactions = (t: Talk) => {
   const shown = t.events.flatMap((e) =>
@@ -246,8 +271,12 @@ export const ABILITIES: Ability[] = [
       assert.ok(command, "it has a command to compact");
       await t.send(command);
       await t.over();
-      assert.equal(compactions(t).length, 1);
       assert.match(await t.say("remember CHERRY", "recall"), /CHERRY/);
+      const [asked, ...more] = compactions(t);
+      assert.equal(more.length, 0);
+      assert.equal(asked.error, undefined);
+      assert.ok(asked.pre_tokens, "it says how full it was");
+      assert.ok(asked.duration_ms, "it says how long it took");
     },
   },
   {
@@ -268,6 +297,9 @@ export const ABILITIES: Ability[] = [
       const [auto, ...more] = compactions(t);
       assert.equal(auto.trigger, "auto");
       assert.equal(more.length, 0);
+      assert.equal(auto.error, undefined);
+      assert.ok(auto.pre_tokens && auto.post_tokens, "it says both sizes");
+      assert.ok(auto.post_tokens < auto.pre_tokens);
     },
   },
   {
@@ -285,6 +317,7 @@ export const ABILITIES: Ability[] = [
       await t.answer(ask.id, { type: "deny" });
       await t.over();
       assert.ok(!fs.existsSync(file), "it didn't run");
+      assert.equal((await row(t, "Bash")).status, "denied");
       await t.send(`do: ask touch ${file}\ndo: say Tried again.`);
       const again = await until("it asks again", () => t.asks()[0]);
       await t.answer(again.id, { type: "allow", always: false });
@@ -300,22 +333,191 @@ export const ABILITIES: Ability[] = [
       const t = await lab.talk(agent, {}, "say Ready.");
       await t.over();
       await t.say(`look ${file}`, "say Seen.");
-      const read = t.events.findLast(
+      const read = await row(t, "Read");
+      assert.deepEqual(await picturesIn(lab, t, read.id), ["stored_image"]);
+    },
+  },
+  {
+    name: "shows the picture another tool gives back",
+    run: async (lab, agent) => {
+      const t = await lab.talk(agent, {}, "shots take_screenshot", "say Seen.");
+      await t.over();
+      const shot = t.events.findLast(
         (e) =>
           e.kind === "item_completed" &&
           e.item.type === "tool_call" &&
-          e.item.name === "Read",
+          ["shots.take_screenshot", "Script"].includes(e.item.name) &&
+          !e.item.parent,
       );
-      assert.ok(read, "the step ended");
-      const opened = await lab.app.call({
-        op: "event_detail",
-        thread: t.id,
-        seq: read.seq,
-      });
+      assert.ok(shot?.kind === "item_completed");
+      const seen = await picturesIn(lab, t, shot.item.id);
+      assert.deepEqual(seen, ["stored_image"]);
+    },
+  },
+  {
+    name: "shows what a subagent sees, thinks and spends",
+    run: async (lab, agent) => {
+      const file = path.join(lab.notes(agent), "kid.png");
+      fs.writeFileSync(file, Buffer.from(RED, "base64"));
+      const t = await lab.talk(
+        agent,
+        {},
+        `agent Kid | look ${file} ; think I ponder. ~ Kid is done.`,
+        "say Sent the kid.",
+      );
+      await kidDone(t);
+      const kid = await until("its picture shows", () =>
+        rows(t, "Read").find((r) => r.ended && r.parent),
+      );
+      assert.deepEqual(await picturesIn(lab, t, kid.id), ["stored_image"]);
+      const under = t.events.flatMap((e) =>
+        e.kind === "item_completed" && e.item.parent ? [e.item] : [],
+      );
       assert.ok(
-        opened.kind === "item_completed" && opened.item.type === "tool_call",
+        under.some((i) => i.type === "reasoning" && i.text === "I ponder."),
+        "its thinking shows",
       );
-      assert.equal(opened.item.output?.images?.[0]?.type, "stored_image");
+      const info = await until("it says what it spent", () =>
+        t.events
+          .flatMap((e) =>
+            e.kind === "item_completed" && e.item.type === "agent_info"
+              ? [e.item]
+              : [],
+          )
+          .findLast((i) => i.tokens),
+      );
+      assert.ok(info.model, "it says which model it ran");
+    },
+  },
+  {
+    name: "marks the command that fails, and only that",
+    run: async (lab, agent) => {
+      const t = await lab.talk(agent, {}, "run echo fine", "say Ran.");
+      await t.over();
+      assert.equal((await row(t, "Bash")).status, "completed");
+      await t.say("run echo broken; exit 3", "say Failed.");
+      const failed = await row(t, "Bash");
+      assert.equal(failed.status, "failed");
+      assert.match(JSON.stringify(failed.output), /broken/);
+      assert.match(JSON.stringify(failed.output), /\b3\b/);
+    },
+  },
+  {
+    name: "says which file it wrote and which it edited",
+    run: async (lab, agent) => {
+      const file = path.join(lab.notes(agent), "words.txt");
+      const t = await lab.talk(agent, {}, `write ${file} one`, "say Wrote it.");
+      await t.over();
+      const file_path = (r: { input: unknown }) =>
+        (r.input as { file_path: string }).file_path;
+      assert.equal(file_path(await row(t, "Write")), file);
+      await t.say(`look ${file}`, `edit ${file} one two`, "say Edited it.");
+      assert.equal(file_path(await row(t, "Edit")), file);
+      assert.equal(fs.readFileSync(file, "utf8").trim(), "two");
+    },
+  },
+  {
+    name: "fails the turn when its model does, not when it says so",
+    run: async (lab, agent) => {
+      const t = await lab.talk(agent, {}, "refuse The request is broken.");
+      const fails = async (nth: number) => {
+        const end = await until("the turn ends", () => t.ends[nth]);
+        assert.equal(end.outcome, "failed");
+        assert.match(end.error ?? "", /The request is broken/);
+        await until("the thread shows it", () => t.status() === "error");
+        t.known();
+      };
+      await fails(0);
+      assert.equal(await t.say("say ⚠ Mind the gap."), "⚠ Mind the gap.");
+      await t.send("do: run echo fine\ndo: refuse The request is broken.");
+      await fails(2);
+      assert.equal(await t.say("say Back."), "Back.");
+    },
+  },
+  {
+    name: "asks you what a tool of yours wants to know",
+    without: { antigravity: "answers it with no by itself, without a word" },
+    run: async (lab, agent) => {
+      const t = await lab.talk(agent, {}, "shots ask_person", "say Asked.");
+      const ask = await until("it asks", () => t.asks()[0]);
+      assert.ok(ask.request.type === "question");
+      const [q] = ask.request.questions;
+      assert.match(`${q.header} ${q.question}`, /Which city.*look up/);
+      const before = lab.models.asked.length;
+      await t.answer(ask.id, { type: "answers", answers: [["Paris"]] });
+      await t.over();
+      assert.ok(
+        lab.models.asked
+          .slice(before)
+          .some((a) => /They said .*Paris/.test(a.seen.whole)),
+        "the tool got the answer",
+      );
+    },
+  },
+  {
+    name: "stops asking once you pick the mode that never asks",
+    run: async (lab, agent) => {
+      const file = path.join(lab.home, `${agent}-switched.txt`);
+      const t = await lab.talk(
+        agent,
+        { permission_mode: mode(lab, agent, "read") },
+        `ask touch ${file}`,
+        "say Did it.",
+      );
+      await until("it asks", () => t.asks()[0]);
+      await lab.app.call({
+        op: "update_thread",
+        thread: t.id,
+        settings: { permission_mode: lab.harness(agent).default_mode },
+      });
+      await t.over();
+      assert.ok(fs.existsSync(file), "it ran without an answer");
+      assert.equal(t.asks().length, 0);
+    },
+  },
+  {
+    name: "says how a crash ended it, and goes on after",
+    run: async (lab, agent) => {
+      const cmd = nap();
+      const t = await lab.talk(agent, {}, "remember APPLE", "say One.");
+      await t.over();
+      await t.send(`do: run ${cmd}`);
+      await until("its step shows", () =>
+        rows(t, "Bash").some((r) => JSON.stringify(r.input).includes(cmd)),
+      );
+      await until("it runs", () => running(cmd) === 1);
+      killAgentOf(cmd);
+      const end = await until("the turn ends", () => t.ends[1]);
+      assert.equal(end.outcome, "failed");
+      assert.match(end.error ?? "", /ended with/);
+      assert.equal((await row(t, "Bash")).status, "failed");
+      await until("the thread shows it", () => t.status() === "error");
+      t.known();
+      assert.match(await t.say("recall"), /APPLE/);
+    },
+  },
+  {
+    name: "says how full the context is from the first reply on",
+    run: async (lab, agent) => {
+      const t = await lab.talk(agent, {}, "say Hello.");
+      await t.over();
+      const size = await until("the meter shows", () => {
+        const now = t.context();
+        return now?.used_tokens ? { of: now.window_tokens } : undefined;
+      });
+      assert.ok(size.of, "it knows the size");
+    },
+  },
+  {
+    name: "shows that it waits",
+    without: { opencode: "has no tool to wait with" },
+    run: async (lab, agent) => {
+      const t = await lab.talk(agent, {}, "wait 60", "say Waiting.");
+      const wait = await until("the wait shows", () =>
+        t.work.find((w) => w.kind === "wait"),
+      );
+      assert.ok((wait.until ?? 0) > Date.now(), "it says until when");
+      await lab.app.stop(t.id);
     },
   },
   {
@@ -402,6 +604,17 @@ export const ABILITIES: Ability[] = [
           .some((a) => /Which colour\?[^]*Blue/.test(a.seen.whole)),
       );
       assert.equal(t.asks().length, 0);
+    },
+  },
+  {
+    name: "names every step it took in words",
+    alone: true,
+    run: async (lab, agent) => {
+      const raw = lab
+        .stepsOf(agent)
+        .map(({ name, input }) => toolSummary(name, input).verb)
+        .filter((verb) => !/^[A-Z][a-z]+( |$)|^shots: /.test(verb));
+      assert.deepEqual([...new Set(raw)], []);
     },
   },
   {

@@ -30,6 +30,8 @@ function stat(pid: number): Stat | null {
   return { state: rest[0], parent: Number(rest[1]), started: rest[19] };
 }
 
+export const parentOf = (pid: number) => stat(pid)?.parent ?? 0;
+
 export function withEnv(name: string, value: string): number[] {
   const want = `${name}=${value}`;
   const found = new Set<number>();
