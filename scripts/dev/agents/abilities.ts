@@ -22,6 +22,9 @@ export type Ability = {
   run: (lab: Lab, agent: AgentKind) => Promise<void>;
 };
 
+const RED =
+  "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mM4YSOCFTEMLQkAh11GAShFWoUAAAAASUVORK5CYII=";
+
 let seconds = 100_000 + process.pid;
 const nap = () => `sleep ${++seconds}`;
 
@@ -287,6 +290,18 @@ export const ABILITIES: Ability[] = [
       await t.answer(again.id, { type: "allow", always: false });
       await t.over();
       assert.ok(fs.existsSync(file), "it ran once allowed");
+    },
+  },
+  {
+    name: "shows the picture it reads",
+    run: async (lab, agent) => {
+      const file = path.join(lab.notes(agent), "red.png");
+      fs.writeFileSync(file, Buffer.from(RED, "base64"));
+      const t = await lab.talk(agent, {}, "say Ready.");
+      await t.over();
+      await t.say(`look ${file}`, "say Seen.");
+      const read = rows(t, "Read").findLast((r) => r.ended);
+      assert.equal(read?.output?.images?.[0]?.type, "stored_image");
     },
   },
   {

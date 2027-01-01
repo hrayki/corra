@@ -3,6 +3,7 @@ import http from "node:http";
 export type Call =
   | { do: "run"; command: string; left: boolean; asks: boolean }
   | { do: "write"; path: string; text: string }
+  | { do: "look"; path: string }
   | { do: "agent"; name: string; prompt: string }
   | { do: "wonder"; question: string; options: string[] };
 
@@ -41,6 +42,8 @@ function call(step: string): Call | null {
       };
     case "write":
       return { do: "write", path: rest[0], text: rest.slice(1).join(" ") };
+    case "look":
+      return { do: "look", path: after };
     case "wonder": {
       const [question, ...options] = after.split(" | ");
       return { do: "wonder", question, options };
@@ -136,6 +139,7 @@ const anthropic: Wire = {
               });
             if (c.do === "write")
               return tool("Write", { file_path: c.path, content: c.text });
+            if (c.do === "look") return tool("Read", { file_path: c.path });
             if (c.do === "wonder")
               return tool("AskUserQuestion", {
                 questions: [
@@ -261,6 +265,10 @@ const responses: Wire = {
         return script(
           `text(await tools.apply_patch(${given(patch(c.path, c.text))}))`,
         );
+      if (c.do === "look")
+        return script(
+          `image(await tools.view_image(${given({ path: c.path })}))`,
+        );
       if (c.do === "wonder")
         return {
           type: "function_call",
@@ -347,6 +355,7 @@ const gemini: Wire = {
           Content: c.text,
           Overwrite: true,
         });
+      if (c.do === "look") return tool("read_file", { Path: c.path });
       if (c.do === "wonder")
         return tool("ask_question", {
           questions: [
@@ -425,6 +434,7 @@ const chat: Wire = {
         });
       if (c.do === "write")
         return tool("write", { path: c.path, content: c.text });
+      if (c.do === "look") return tool("read", { path: c.path });
       if (c.do === "wonder")
         return tool("question", {
           questions: [

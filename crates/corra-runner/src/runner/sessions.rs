@@ -118,8 +118,13 @@ impl Runner {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
         let agent_tx = self.agent_tx.clone();
+        let (agent, folder) = (spec.agent, cwd.clone());
         tokio::spawn(async move {
-            while let Some(o) = ev_rx.recv().await {
+            let shelf = crate::images::Shelf::here();
+            while let Some(mut o) = ev_rx.recv().await {
+                if let AgentOut::Event(e) = &mut o {
+                    agents::show_read_image(e, agent, &folder, &shelf).await;
+                }
                 if agent_tx.send((thread, o)).is_err() {
                     break;
                 }
