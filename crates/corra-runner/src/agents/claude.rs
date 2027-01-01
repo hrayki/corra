@@ -378,6 +378,7 @@ struct PendingPermission {
     tool: String,
     input: Value,
     for_session: Vec<Value>,
+    why: control::Why,
 }
 
 struct ToolInfo {

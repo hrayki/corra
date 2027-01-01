@@ -36,6 +36,7 @@ pub(super) async fn apply_settings(
     if changed != AgentSettings::default() {
         st.settings.merge(&changed);
         ctx.out.event(Event::SettingsChanged { settings: changed });
+        super::control::answer_unasked(ctx, st, proc).await?;
     }
     Ok(())
 }

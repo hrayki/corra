@@ -22,7 +22,8 @@ pub(super) async fn on_control_request(
         "can_use_tool" => {
             let tool = req["tool_name"].as_str().unwrap_or_default().to_string();
             let input = req["input"].clone();
-            if unasked(ctx, st, &tool, req) {
+            let why = Why::of(req);
+            if unasked(ctx, st, &tool, &why) {
                 return answer(
                     proc,
                     &id,
@@ -59,6 +60,7 @@ pub(super) async fn on_control_request(
                     tool,
                     input,
                     for_session: for_session(req),
+                    why,
                 },
             );
         }
@@ -74,6 +76,48 @@ pub(super) async fn on_control_request(
         }
     }
     Ok(())
+}
+
+pub(super) async fn answer_unasked(
+    ctx: &SessionCtx,
+    st: &mut State,
+    proc: &mut Proc,
+) -> Result<()> {
+    let bypasses = st.settings.permission_mode.as_deref() == Some("bypassPermissions");
+    let fine = |p: &PendingPermission| {
+        let command = p.input["command"].as_str().unwrap_or_default();
+        let deletes = command
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == "rm");
+        let asks_you = matches!(p.tool.as_str(), "AskUserQuestion" | "ExitPlanMode");
+        unasked(ctx, st, &p.tool, &p.why) || bypasses && !deletes && !asks_you && !p.why.yours()
+    };
+    let asked = st.permissions.iter().filter(|(_, p)| fine(p));
+    let ids: Vec<String> = asked.map(|(id, _)| id.clone()).collect();
+    for id in ids {
+        resolve_permission(ctx, st, proc, &id, RequestResponse::Allow { always: false }).await?;
+    }
+    Ok(())
+}
+
+pub(super) struct Why {
+    kind: Option<String>,
+    reason: String,
+}
+
+impl Why {
+    fn of(req: &Value) -> Why {
+        let reason = req["decision_reason"].as_str().unwrap_or_default();
+        Why {
+            kind: req["decision_reason_type"].as_str().map(String::from),
+            reason: reason.to_lowercase(),
+        }
+    }
+
+    fn yours(&self) -> bool {
+        matches!(self.kind.as_deref(), Some("rule" | "hook"))
+            || self.reason.contains("permission rule")
+    }
 }
 
 fn for_session(req: &Value) -> Vec<Value> {
@@ -98,7 +142,7 @@ fn for_session(req: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn unasked(ctx: &SessionCtx, st: &State, tool: &str, req: &Value) -> bool {
+fn unasked(ctx: &SessionCtx, st: &State, tool: &str, why: &Why) -> bool {
     let set = |v: &str| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
     let deletes_too = || {
         let given = ctx.spec.agent_env.iter().find(|(k, _)| k == SKIP_EVEN_MORE);
@@ -107,18 +151,13 @@ fn unasked(ctx: &SessionCtx, st: &State, tool: &str, req: &Value) -> bool {
             None => std::env::var(SKIP_EVEN_MORE).is_ok_and(|v| set(&v)),
         }
     };
-    let reason = req["decision_reason"].as_str().unwrap_or_default();
-    let reason = reason.to_lowercase();
     match st.settings.permission_mode.as_deref() {
         Some(BYPASS_EVERYTHING) => {
-            let kind = req["decision_reason_type"].as_str();
-            !matches!(tool, "AskUserQuestion" | "ExitPlanMode")
-                && !matches!(kind, Some("rule" | "hook"))
-                && !reason.contains("permission rule")
+            !matches!(tool, "AskUserQuestion" | "ExitPlanMode") && !why.yours()
         }
         Some("bypassPermissions") => {
             matches!(tool, "Bash" | "Monitor")
-                && reason.contains("dangerous rm operation")
+                && why.reason.contains("dangerous rm operation")
                 && deletes_too()
         }
         _ => false,
