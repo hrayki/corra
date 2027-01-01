@@ -1,6 +1,6 @@
 use corra_proto::*;
 
-pub const LAST_MESSAGE_CHARS: usize = 2000;
+pub const LAST_MESSAGE_CHARS: usize = 8000;
 
 pub fn clip(text: &str, max: usize) -> String {
     let text = text.trim();

@@ -666,6 +666,9 @@ keeps it a day in the asking thread's folder in `~/.corra/secrets/`; the hub nev
 against the tool's own schema (`tool_input.rs`): it refuses a field the tool doesn't have, a wrong type or a value that
 isn't on offer, and reads a number or `true` sent as text as what it is.
 
+OpenCode asks which service may search the web before its first search on a machine, apart from its permissions. The
+runner answers "any" for it, and a service named in the user's own OpenCode config isn't asked about.
+
 Claude Code and Codex run Corra's tools in every mode without asking, since Corra asks for what needs a yes; the others
 go by their own mode. A call can wait hours for the user: Codex is given a day per call, and the runner tells an agent
 that asks for progress every 20 seconds that the call still runs, which keeps OpenCode from giving up. The tool server
@@ -989,12 +992,13 @@ answered 409 or 412, the hub checks the object that is there. The hub keeps its 
 a time, up to 256 in a transaction, while the uploads go on.
 
 Two hubs must never write at once, so they share a lease, `lease.json` in the bucket, only ever written conditionally on
-its ETag. A starting hub waits until the lease is released or 30 seconds old by the bucket's own clock, so hubs whose
+its ETag. A starting hub waits until the lease is released or 90 seconds old by the bucket's own clock, so hubs whose
 clocks disagree still wait for each other. The hub renews it every 5 seconds from the moment it takes it, through the
-restore and the migrations, and tries again a second after a failed try. If it loses it or hasn't renewed it for 15, it
+restore and the migrations, and tries again a second after a failed try. If it loses it or hasn't renewed it for 60, it
 kills Litestream and stops, since a Litestream left running would copy over what the next hub wrote. Each hub notes the
 lease it held in `lease-holder` in the data folder. When the lease it takes was last held by another hub, the disk's
-database is behind the bucket's, and the bucket's replaces it before the hub opens it.
+database is behind the bucket's, and the bucket's replaces it before the hub opens it. The wait stays under the 120
+seconds without progress after which the launcher gives up on a starting hub.
 
 A hub listens before it does anything slow. Until it is ready, `/healthz` answers 200 without the version header, naming
 the step it is on (waiting for the lease, restoring from the bucket, opening and migrating the database, and so on) in
@@ -1368,7 +1372,7 @@ finish, even across a hub restart. `threads.change` settles, reopens, moves, ren
 call, like the app does: settling deletes a thread's fresh machine, and the caller stops hearing from it. It changes what
 it can and names each thread it couldn't change with the reason; a call for one thread fails with that reason instead.
 
-A note that a thread finished carries its last message up to 2,000 characters; a longer one ends with a line saying
+A note that a thread finished carries its last message up to 8,000 characters; a longer one ends with a line saying
 where it was cut and how to read the rest. A turn that ran the agent's compact command sends no note. `threads.read`
 reads one turn at a time, counting back from the latest and skipping turns that ran the compact command: what was
 asked, how it ended and its final message in full, or with `final` that message alone. The whole prompt, past its first
