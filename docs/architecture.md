@@ -927,24 +927,27 @@ the event keeps only a reference (name, media type, size, dimensions and each co
 `/blob/<sha256>`, cached as immutable. The runner gives up on an image only when the hub refuses it (a 4xx other than
 408, 409, 429 or a bucket's RequestTimeout; a 409 means another upload of it overlapped) or its own copy no longer
 matches its name, and retries anything else; an image that never reached the hub shows as a notice in its place. A
-project's icon is a PNG of at most 2 MB, kept as one blob the project names by its sha256. A thread's session files, each agent's own transcript and state that let the thread resume on any machine, are a manifest
-in the database (path, size and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. The runner sends
-only the chunks the hub lacks. A file over 64 KiB that isn't an append-only log is sent from a copy beside it on disk,
+project's icon is a PNG of at most 2 MB, kept as one blob the project names by its sha256. A thread's session files,
+each agent's own transcript and state that let the thread resume on any machine, are a manifest in the database (path,
+size and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. The runner sends only the chunks the hub
+lacks, and a save writes only the manifest's rows that changed: every row written goes to the bucket again, and a long
+thread's file has thousands. A file over 64 KiB that isn't an append-only log is sent from a copy beside it on disk,
 since a database changes meanwhile. A restore fetches only the chunks the machine lacks, each once, and writes them in
 order as they arrive, so it holds a few chunks at a time, never a whole file; with a bucket, both go straight to it
 through links the hub signs for 15 minutes, asked for a thousand at a time and again for one that ran out. A restore
 copies many files at once, as many as the transfer gate below allows. A file takes its name only once it's complete, and
 a SQLite database comes after everything else and after its own `-wal`, so a restore that is stopped or fails partway
 goes on from the files already there and never opens half a conversation. A file that can't be fetched doesn't keep the
-others from coming. The hub asks the bucket about chunks uploaded through links the same way, many at once. The hub keeps blobs only in a bucket that refuses an object whose bytes
-don't match the sha256 it is sent with (it checks once by sending one that doesn't), and every upload carries that
-sha256, so an object always holds the bytes its name says; an object the hub didn't write itself counts only once the
-bucket reports that sha256 for it. A blob nothing names (no event, session file, project icon, or message queued or on its way) is
-deleted after seven days, so a bad write never removes the last good copy; a chunk uploaded through a link but never
-saved in a manifest is found by listing the store, a page at a time, and deleted after the same seven days, unless the
-hub is storing or adopting that blob right then: those hold a claim on it from before they look at its row until they
-have recorded it, and the sweeper backs off from a claimed blob. An icon a project stops using, because it was
-replaced or removed or the project was deleted, is deleted at once unless something else names it. Tool calls that old runners stored under the names they
+others from coming. The hub asks the bucket about chunks uploaded through links the same way, many at once. The hub
+keeps blobs only in a bucket that refuses an object whose bytes don't match the sha256 it is sent with (it checks once
+by sending one that doesn't), and every upload carries that sha256, so an object always holds the bytes its name says;
+an object the hub didn't write itself counts only once the bucket reports that sha256 for it. A blob nothing names (no
+event, session file, project icon, or message queued or on its way) is deleted after two days, as long as the oldest
+database Litestream can restore could still name it; a chunk uploaded through a link but never saved in a manifest is
+found by listing the store, a page at a time, and deleted after the same two days, unless the hub is storing or adopting
+that blob right then: those hold a claim on it from before they look at its row until they have recorded it, and the
+sweeper backs off from a claimed blob. An icon a project stops using, because it was replaced or removed or the project
+was deleted, is deleted at once unless something else names it. Tool calls that old runners stored under the names they
 used then are renamed after the hub starts rather than while it migrates, so a start reads no event bodies: the
 background move renames every thread's first, and opening or reading a thread renames its own first, one rename of a
 thread at a time. A rename changes an event only if it still holds what was read, so an event written in its place since

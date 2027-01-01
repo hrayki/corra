@@ -715,6 +715,51 @@ async fn the_hub_keeps_only_chunks_that_match_their_hash_and_manifests_that_fit(
 }
 
 #[tokio::test]
+async fn a_save_writes_only_the_pieces_that_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = rig(dir.path()).await;
+    let db = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE wrote (idx INTEGER);
+         CREATE TRIGGER wrote_a_piece AFTER INSERT ON session_chunks BEGIN INSERT INTO wrote VALUES (NEW.idx); END;",
+    )
+    .unwrap();
+    let wrote = || {
+        let rows = "DELETE FROM wrote RETURNING idx";
+        let mut q = db.prepare(rows).unwrap();
+        let rows = q.query_map([], |r| r.get::<_, i64>(0)).unwrap();
+        rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    };
+    let chunk = CHUNK as usize;
+    let first = noise(3 * chunk + 100, 1);
+    let longer = [first.clone(), noise(2 * chunk, 2)].concat();
+    let other = [&first[..chunk], &noise(chunk, 3), &first[2 * chunk..]].concat();
+    for (text, pieces) in [
+        (&first, vec![0, 1, 2, 3]),
+        (&longer, vec![3, 4, 5]),
+        (&longer, vec![]),
+        (&first, vec![3]),
+        (&other, vec![1]),
+        (&first, vec![1]),
+    ] {
+        let mut chunks = vec![];
+        for piece in text.chunks(chunk) {
+            let sha = sha256_hex(piece);
+            r.put_chunk(&r.owner, r.thread, &sha, piece).await;
+            chunks.push(sha);
+        }
+        let files = json!([{ "path": "s.jsonl", "size": text.len(), "chunks": chunks }]);
+        assert_eq!(r.save(&r.owner, files).await.status().as_u16(), 200);
+        assert_eq!(wrote(), pieces);
+        let back = read_file(&r.hub, r.thread, "s.jsonl").await;
+        assert!(back.as_ref() == Some(text));
+        r.hub.sweep_blobs(now_ms()).await.unwrap();
+    }
+    let named = "SELECT count(*) FROM blobs JOIN session_chunks ON blob = sha256 WHERE orphaned_at IS NOT NULL";
+    assert_eq!(db.query_row(named, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[tokio::test]
 async fn a_machine_reads_only_its_projects_files_and_writes_only_its_own_threads() {
     let dir = tempfile::tempdir().unwrap();
     let r = rig(dir.path()).await;

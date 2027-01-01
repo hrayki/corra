@@ -131,7 +131,7 @@ compromised hub.
 | What | How long |
 | --- | --- |
 | Threads | until you delete them; the trash empties after 30 days, or as set in **Settings › Threads** |
-| Images and session files | 7 days after nothing uses them; a machine's own copy of an image, 30 days |
+| Images and session files | 2 days after nothing uses them; a machine's own copy of an image, 30 days |
 | Deleted rows in a bucket's database history | about 2 days |
 | What you dictate | the sound isn't kept, and never leaves your hub; the text is part of your message |
 | Token counts and costs | forever, even for deleted threads |

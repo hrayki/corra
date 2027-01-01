@@ -15,7 +15,7 @@ use tokio::io::AsyncWriteExt;
 use crate::storage::{BlobUpload, LeaseStore, Storage};
 pub use crate::storage::{Listed, Wrote};
 
-pub const GRACE_MS: i64 = 7 * 24 * 3600 * 1000;
+pub const GRACE_MS: i64 = 2 * 24 * 3600 * 1000;
 const LINK_TTL: Duration = Duration::from_secs(900);
 const CONNECT: Duration = Duration::from_secs(10);
 const CONTROL: Duration = Duration::from_secs(120);

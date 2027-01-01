@@ -62,28 +62,33 @@ pub fn save(
     files: &[SessionFile],
     now: i64,
 ) -> rusqlite::Result<()> {
+    let mut had = c.prepare_cached(
+        "SELECT blob FROM session_chunks WHERE thread = ?1 AND path = ?2 ORDER BY idx",
+    )?;
+    let mut put = c.prepare_cached(
+        "INSERT OR REPLACE INTO session_chunks (thread, path, idx, blob) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    let thread = thread.to_string();
     for f in files {
-        c.execute(
-            "DELETE FROM session_chunks WHERE thread = ?1 AND path = ?2",
-            params![thread.to_string(), f.path],
-        )?;
         c.execute(
             "INSERT INTO session_files (thread, path, size, updated_at, agent)
              VALUES (?1, ?2, ?3, ?4, COALESCE(?5, (SELECT agent FROM threads WHERE id = ?1)))
              ON CONFLICT (thread, path) DO UPDATE SET size = excluded.size, updated_at = excluded.updated_at, agent = excluded.agent",
-            params![
-                thread.to_string(),
-                f.path,
-                f.size as i64,
-                now,
-                agent.map(|a| a.as_str())
-            ],
+            params![thread, f.path, f.size as i64, now, agent.map(|a| a.as_str())],
         )?;
-        let mut add = c.prepare_cached(
-            "INSERT INTO session_chunks (thread, path, idx, blob) VALUES (?1, ?2, ?3, ?4)",
-        )?;
+        let had: Vec<String> = had
+            .query_map(params![thread, f.path], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
         for (i, sha) in f.chunks.iter().enumerate() {
-            add.execute(params![thread.to_string(), f.path, i as i64, sha])?;
+            if had.get(i) != Some(sha) {
+                put.execute(params![thread, f.path, i as i64, sha])?;
+            }
+        }
+        if had.len() > f.chunks.len() {
+            c.execute(
+                "DELETE FROM session_chunks WHERE thread = ?1 AND path = ?2 AND idx >= ?3",
+                params![thread, f.path, f.chunks.len() as i64],
+            )?;
         }
     }
     Ok(())
