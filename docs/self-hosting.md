@@ -69,7 +69,7 @@ Open the address, sign in with the key, and in Settings add:
 - `exa.api_key`, optional: exposes Exa search MCP tools to every agent through the hub.
 - GitHub: press Sign in beside GitHub in Settings › Accounts and enter the code it shows at github.com/login/device. It
   asks for the `repo`, `workflow`, `read:org`, `gist`, `delete_repo`, `write:packages` and `admin:org` scopes, and the
-  hub refreshes the sign-in on its own. It is the hub's only way to GitHub.
+  hub refreshes the sign-in on its own. Every machine gets it, for `gh` and git.
 - `modal.token_id` and `modal.token_secret` for Modal machines, `sprites.token` for Sprites, `daytona.api_key` (and
   optionally `daytona.api_url`) for Daytona, `e2b.api_key` (and optionally `e2b.template` and `e2b.domain`) for E2B,
   `agent37.key` for Agent37 machines and the phone, and `sail.api_key` for Sail. `advin.token` (a team key that may view
@@ -77,12 +77,12 @@ Open the address, sign in with the key, and in Settings add:
   and write) let Corra and agents rent servers there.
 - The env vars your projects need, each saved once with a label and attached to the projects that use it.
 
-An agent that lacks something can ask for it: one of these env vars, a GitHub repo, or a paired computer. A card in its
-thread shows what it wants and why. Allow it for the hours it asked, always for the project, or not at all. While it's
-allowed, a key under the thread's message box shows what and until when, and End now takes it back early. This protects from
-accidents, not from a hijacked agent, which can copy a key while it has it: allow a key only where you'd trust the agent
-with it, and replace one you have doubts about. After restoring a volume's backup, end what is still allowed; with a
-bucket the hub does that itself.
+An agent that lacks something can ask for it: one of these env vars or a paired computer. A card in its thread shows
+what it wants and why. Allow it for the hours it asked, always for the project, or not at all. While it's allowed, a key
+under the thread's message box shows what and until when, and End now takes it back early. This protects from accidents,
+not from a hijacked agent, which can copy a key while it has it: allow a key only where you'd trust the agent with it,
+and replace one you have doubts about. After restoring a volume's backup, end what is still allowed; with a bucket the
+hub does that itself.
 
 ## A machine of your own
 

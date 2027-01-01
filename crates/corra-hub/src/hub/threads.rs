@@ -772,7 +772,6 @@ impl Hub {
             }
             None => {}
         }
-        self.github_recheck().await;
         Ok(t)
     }
 
@@ -1529,7 +1528,7 @@ impl Hub {
             context: Some(context),
             shared: Some(self.shared_session()),
             rules: p.rules.clone(),
-            github_sign_in: p.trusted,
+            github_sign_in: crate::github_auth::signed_in(self).await,
             images: self.db.held_images(thread).await?,
             agent_version: None,
             handoff,
@@ -1543,7 +1542,6 @@ impl Hub {
     ) -> tokio::task::JoinHandle<Result<(Thread, MachineId)>> {
         tokio::spawn(async move {
             let machine = self.ensure_machine(&mut t, approved.as_ref()).await?;
-            self.github_recheck().await;
             self.current_runner(machine, t.project).await?;
             Ok((t, machine))
         })
@@ -1783,20 +1781,6 @@ impl Hub {
     pub(crate) async fn change_thread_at(
         self: &Arc<Self>,
         thread: ThreadId,
-        c: super::ThreadChange,
-        at: Option<Hlc>,
-    ) -> Result<()> {
-        let opens_or_ends = c.settled.is_some() || c.hidden.is_some();
-        let changed = self.change_thread_before_recheck(thread, c, at).await;
-        if opens_or_ends {
-            self.github_recheck().await;
-        }
-        changed
-    }
-
-    pub(crate) async fn change_thread_before_recheck(
-        self: &Arc<Self>,
-        thread: ThreadId,
         mut c: super::ThreadChange,
         at: Option<Hlc>,
     ) -> Result<()> {
@@ -1870,7 +1854,7 @@ impl Hub {
                 settled: Some(true),
                 ..Default::default()
             };
-            Box::pin(self.change_thread_before_recheck(t.id, settled, None)).await?;
+            Box::pin(self.change_thread(t.id, settled)).await?;
         }
         Ok(())
     }
@@ -2186,9 +2170,6 @@ impl Hub {
                 n += 1;
             }
         }
-        if n > 0 {
-            self.github_recheck().await;
-        }
         Ok(n)
     }
 
@@ -2220,7 +2201,6 @@ impl Hub {
         for t in started {
             self.publish_thread(t).await;
         }
-        self.github_recheck().await;
         Ok(())
     }
 

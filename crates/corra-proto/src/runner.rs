@@ -8,8 +8,8 @@ use crate::reply::FoundSession;
 use crate::settings::BYPASS_EVERYTHING;
 use crate::{
     AgentAvailability, AgentKind, AgentSettings, AgentUsage, Delta, Event, InputPart, Machine,
-    MachineId, MachineInfo, Project, ProjectId, RequestResponse, SharedSession, StartSpec, Thread,
-    ThreadId, ThreadStatus, UpdateWait, WORK_API,
+    MachineId, MachineInfo, Project, ProjectId, REACHES_GITHUB, RequestResponse, SharedSession,
+    StartSpec, Thread, ThreadId, ThreadStatus, UpdateWait, WORK_API,
 };
 
 pub const MAX_MESSAGE: usize = 64 << 20;
@@ -675,33 +675,21 @@ impl HubMsg {
     }
 
     pub fn to_wire(&self, api: u32) -> serde_json::Result<String> {
-        if api >= 10 {
+        let HubMsg::Pulled { items, .. } = self else {
+            return serde_json::to_string(self);
+        };
+        if api >= REACHES_GITHUB {
             return serde_json::to_string(self);
         }
         let mut msg = serde_json::to_value(self)?;
-        let mut add = |at: &str| {
-            if let Some(Value::Object(o)) = msg.pointer_mut(at) {
-                o.insert("tools".into(), Value::Array(vec![]));
-                o.insert("packages".into(), Value::Array(vec![]));
-            }
-        };
-        if let HubMsg::Request {
-            body: RunnerRequest::Prepare { setup, .. },
-            ..
-        } = self
-        {
-            add("/body/setup");
-            if !setup.script.trim().is_empty() {
-                let tools = crate::paths::project_tools_in_shell(setup.project);
-                msg["body"]["setup"]["script"] = Value::String(format!(
-                    "set -e\nexport MISE_GLOBAL_CONFIG_FILE=\"{tools}\"\n{}",
-                    setup.script
-                ));
-            }
-        } else if let HubMsg::Pulled { items, .. } = self {
-            for (i, item) in items.iter().enumerate() {
-                if matches!(item, CopyItem::Project { .. }) {
-                    add(&format!("/items/{i}/project"));
+        for (i, item) in items.iter().enumerate() {
+            if let CopyItem::Project { .. } = item
+                && let Some(Value::Object(o)) = msg.pointer_mut(&format!("/items/{i}/project"))
+            {
+                o.insert("allow_main".into(), Value::Bool(false));
+                if api < 10 {
+                    o.insert("tools".into(), Value::Array(vec![]));
+                    o.insert("packages".into(), Value::Array(vec![]));
                 }
             }
         }
@@ -854,31 +842,22 @@ mod tests {
     }
 
     #[test]
-    fn a_runner_from_before_the_one_script_still_reads_a_setup() {
-        let prepare = HubMsg::Request {
-            id: 1,
-            body: RunnerRequest::Prepare {
-                setup: Box::new(MachineSetup {
-                    project: crate::new_id(),
-                    name: "p".into(),
-                    cwd: "~".into(),
-                    repos: vec![],
-                    script: "make deps".into(),
-                    script_held: false,
-                    env: vec![],
-                    skills: None,
-                }),
-                force: false,
-            },
+    fn an_older_runner_still_reads_a_copied_project() {
+        let project: crate::Project = serde_json::from_value(serde_json::json!({
+            "id": crate::new_id(), "name": "p", "repos": [], "provider": "modal", "size": "",
+            "settings": {}, "rules": "", "script": "", "env": [], "trusted": false, "created_at": 1
+        }))
+        .unwrap();
+        let copied = HubMsg::Pulled {
+            items: vec![CopyItem::Project { n: 1, project }],
+            last: 1,
+            more: false,
         };
-        for (api, lists) in [(9, true), (10, false)] {
-            let sent: Value = serde_json::from_str(&prepare.to_wire(api).unwrap()).unwrap();
-            let setup = &sent["body"]["setup"];
-            let script = setup["script"].as_str().unwrap();
-            assert!(script.ends_with("make deps"));
-            assert_eq!(script.contains("MISE_GLOBAL_CONFIG_FILE"), lists, "{api}");
-            assert_eq!(setup["tools"].is_array(), lists, "{api}");
-            assert_eq!(setup["packages"].is_array(), lists, "{api}");
+        for (api, main, lists) in [(9, true, true), (16, true, false), (17, false, false)] {
+            let sent: Value = serde_json::from_str(&copied.to_wire(api).unwrap()).unwrap();
+            let p = &sent["items"][0]["project"];
+            assert_eq!(p["allow_main"].is_boolean(), main, "{api}");
+            assert_eq!(p["packages"].is_array(), lists, "{api}");
         }
     }
 

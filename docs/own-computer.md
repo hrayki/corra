@@ -68,9 +68,9 @@ Pairing and running threads add these:
 
 In use, you'll also notice:
 
-- **Repos go through the hub.** A clone Corra makes has the hub as its `origin`, not GitHub. If the folder already holds
-  a clone, Corra uses it, and a GitHub `origin` stays as it is. Either way, Corra saves a token for the hub in the
-  clone's `.git/config`.
+- **Agents here use the hub's GitHub sign-in.** Once the hub is signed in to GitHub, `gh` and git use that account in
+  every thread and terminal Corra runs here. The sign-in is in `~/.corra/gh/`, readable only by you. Your own `gh` and
+  git keep their logins, and Corra doesn't change a clone you already had.
 - **Each turn leaves snapshots in git.** They are refs under `refs/corra/` in the thread's repo, or in every repo
   directly inside the thread's folder. Your branches and staged changes aren't touched, and Corra doesn't delete the
   refs.
@@ -129,10 +129,6 @@ to one hub at a time, so pairing with another hub moves the computer there.
 
    If `~/.local/bin/codex` or `~/.local/bin/opencode` links into `~/.corra/`, delete the link too.
 
-A clone Corra made can no longer fetch or push through the hub. Point it at GitHub:
-
-```bash
-git remote set-url origin https://github.com/OWNER/REPO.git
-```
+Clones Corra made stay, with GitHub as their `origin`, and use your own GitHub login from then on.
 
 If you pair the computer again after removing it, it comes back as a new one, without its old threads.

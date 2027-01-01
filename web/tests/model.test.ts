@@ -44,7 +44,6 @@ const project = (id: string, default_machine?: string): Project => ({
   rules: '',
   script: '',
   env: [],
-  allow_main: false,
   trusted: false,
   created_at: 1,
 })

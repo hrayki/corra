@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -15,7 +14,7 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 use super::access::is_access;
-use super::approvals::HeldUp;
+use super::approvals::holds_up_its_turn;
 use super::choices::Listed;
 use super::requests::RequestId;
 use super::{Hub, Outbound};
@@ -519,10 +518,7 @@ impl Hub {
             let Some(id) = RequestId::hub_id(&id) else {
                 continue;
             };
-            if of != turn
-                || HeldUp::by(&action) != HeldUp::Call
-                || !self.hub_request_pending(id).await
-            {
+            if of != turn || !holds_up_its_turn(&action) || !self.hub_request_pending(id).await {
                 continue;
             }
             self.cancel_hub_request(thread, id).await?;
@@ -1057,8 +1053,6 @@ impl Hub {
     pub async fn open_term(&self, thread: ThreadId, cols: u16, rows: u16) -> Result<String> {
         let (t, m) = self.machine_for_thread(thread).await?;
         self.used_beyond_compacting(m);
-        let manager = self.db.project(t.project).await?.is_some_and(|p| p.trusted);
-        self.github_recheck().await;
         let term = terminal_of(thread);
         self.runner_request(
             m,
@@ -1068,7 +1062,7 @@ impl Hub {
                 cols,
                 rows,
                 project: Some(t.project),
-                github_sign_in: manager,
+                github_sign_in: crate::github_auth::signed_in(self).await,
             },
         )
         .await?;
@@ -1307,8 +1301,7 @@ impl Hub {
         let _connecting = self.connecting.lock().await;
         let conn_id = self.next_id();
         let _handing = self.github_out.lock().await;
-        let standing = self.github_standing_or_none().await.get(&machine).copied();
-        let github = self.github_for(standing).await;
+        let github = self.github_sign_in().await;
         self.runners.lock().unwrap().insert(
             machine,
             RunnerConn {
@@ -1553,13 +1546,16 @@ impl Hub {
         self.restore_background(&threads).await;
         self.resume_calls(machine, waiting, tx).await?;
         let handing = self.github_out.lock().await;
-        let standing = self.github_standing_or_none().await.get(&machine).copied();
-        let github = self.github_for(standing).await;
+        let github = self.github_sign_in().await;
+        let git_token = match api {
+            REACHES_GITHUB.. => None,
+            _ => crate::older_git::token_of(self, machine).await,
+        };
         tx.send(HubMsg::Welcome {
             machine,
             acks,
             runner: crate::files::runner_build(),
-            git_token: self.git_token(machine).await,
+            git_token,
             managed: self.makes_machine(machine).await,
             api: Some(RUNNER_API),
             github: Some(github.clone()),
@@ -2062,16 +2058,6 @@ pub(crate) fn tell(tx: &mpsc::UnboundedSender<HubMsg>, msg: HubMsg) {
     }
 }
 
-const GITHUB_SHARED: &str = "gh has no GitHub sign-in here: this machine also runs threads of projects that aren't managers, and Corra gives the hub's GitHub sign-in only to a machine whose open threads are all manager threads. Settle those threads and let their turns end, or move them to another machine.";
-const GITHUB_NO_MANAGER: &str = "gh has no GitHub sign-in here: Corra gives the hub's GitHub sign-in only to a machine whose open threads are all manager threads, and no open manager thread runs on this machine.";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Standing {
-    Holds,
-    Shares,
-    Lacks,
-}
-
 const SAVES_WITHIN: Duration = Duration::from_secs(20);
 const SAVES_AT_MOST: Duration = Duration::from_secs(5 * 60);
 const SAVES_IN_ALL: Duration = Duration::from_secs(10 * 60);
@@ -2099,93 +2085,34 @@ impl Unsaved {
 }
 
 impl Hub {
-    async fn github_standing(&self) -> Result<HashMap<MachineId, Standing>> {
-        self.db
-            .read(|c| {
-                c.prepare(
-                    "SELECT t.machine, MAX(p.trusted), MIN(p.trusted) FROM threads t
-                       JOIN projects p ON p.id = t.project
-                      WHERE t.machine IS NOT NULL
-                        AND (t.settled_at IS NULL AND t.hidden_at IS NULL
-                             OR t.status IN ('starting', 'running', 'waiting'))
-                      GROUP BY t.machine",
-                )?
-                .query_map([], |r| {
-                    let standing = match (r.get(1)?, r.get(2)?) {
-                        (true, true) => Standing::Holds,
-                        (true, false) => Standing::Shares,
-                        (false, _) => Standing::Lacks,
-                    };
-                    Ok((uuid(r.get(0)?), standing))
-                })?
-                .collect()
-            })
-            .await
-    }
-
-    pub async fn holds_github(&self, machine: MachineId) -> Result<bool> {
-        Ok(self.github_standing().await?.get(&machine) == Some(&Standing::Holds))
-    }
-
-    async fn github_for(&self, standing: Option<Standing>) -> GhSignIn {
-        let why = match standing {
-            Some(Standing::Holds) => match crate::github_auth::current(self).await {
-                Some(t) => {
-                    return GhSignIn::Given(GithubAccount {
-                        login: t.login,
-                        token: t.access_token,
-                    });
-                }
-                None => crate::github_auth::SIGNED_OUT,
+    async fn github_sign_in(&self) -> GhSignIn {
+        match crate::github_auth::current(self).await {
+            Some(t) => GhSignIn::Given(GithubAccount {
+                login: t.login,
+                token: t.access_token,
+            }),
+            None => GhSignIn::Withheld {
+                why: crate::github_auth::SIGNED_OUT.into(),
             },
-            Some(Standing::Shares) => GITHUB_SHARED,
-            Some(Standing::Lacks) | None => GITHUB_NO_MANAGER,
-        };
-        GhSignIn::Withheld { why: why.into() }
-    }
-
-    async fn github_standing_or_none(&self) -> HashMap<MachineId, Standing> {
-        self.github_standing().await.unwrap_or_else(|e| {
-            tracing::warn!(
-                "couldn't tell which machines hold the hub's GitHub sign-in, so none does: {e:#}"
-            );
-            HashMap::new()
-        })
-    }
-
-    pub(crate) async fn github_recheck(&self) {
-        let mine = self.github_asked.fetch_add(1, Ordering::SeqCst) + 1;
-        let _one = self.github_out.lock().await;
-        if self.github_checked.load(Ordering::SeqCst) >= mine {
-            return;
         }
-        let covers = self.github_asked.load(Ordering::SeqCst);
-        let standing = self.github_standing_or_none().await;
-        let machines: Vec<MachineId> = self
-            .runners
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, c)| c.ready)
-            .map(|(m, _)| *m)
-            .collect();
-        for m in machines {
-            let sign_in = self.github_for(standing.get(&m).copied()).await;
-            if let Some(c) = self.runners.lock().unwrap().get_mut(&m)
-                && c.github.as_ref() != Some(&sign_in)
-            {
-                if c.send(HubMsg::Github {
-                    sign_in: sign_in.clone(),
-                })
-                .is_ok()
-                {
-                    c.github = Some(sign_in);
-                } else {
-                    tracing::debug!(machine = %m, "a runner left before it got the hub's GitHub sign-in");
-                }
+    }
+
+    pub(crate) async fn hand_out_github(&self) {
+        let _one = self.github_out.lock().await;
+        let sign_in = self.github_sign_in().await;
+        for (machine, c) in self.runners.lock().unwrap().iter_mut() {
+            if !c.ready || c.github.as_ref() == Some(&sign_in) {
+                continue;
+            }
+            let given = HubMsg::Github {
+                sign_in: sign_in.clone(),
+            };
+            if c.send(given).is_ok() {
+                c.github = Some(sign_in.clone());
+            } else {
+                tracing::debug!(%machine, "a runner left before it got the hub's GitHub sign-in");
             }
         }
-        self.github_checked.store(covers, Ordering::SeqCst);
     }
 
     async fn redeliver_if_current(self: &Arc<Self>, machine: MachineId) {

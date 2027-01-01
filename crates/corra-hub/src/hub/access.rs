@@ -53,8 +53,6 @@ const LOST_BY_PROJECT: &str = "g.always = 1 AND EXISTS (
    SELECT 1 FROM json_each(g.ask, '$.things') x JOIN projects p ON p.id = t.project
     WHERE CASE json_extract(x.value, '$.kind')
           WHEN 'env' THEN json_extract(x.value, '$.key') NOT IN (SELECT value FROM json_each(p.env))
-          WHEN 'repo' THEN NOT EXISTS (SELECT 1 FROM json_each(p.repos) r
-                            WHERE lower(json_extract(r.value, '$.github')) = lower(json_extract(x.value, '$.repo')))
           END)";
 
 const ALLOWED_IN: &str = "SELECT json_extract(q.data, '$.id') FROM events q INDEXED BY events_by_kind
@@ -206,7 +204,6 @@ fn end(
         if why != AccessEnd::Extended {
             Note::about_access(g.thread, told(&g.ask, Told::Ended(why))).keep(c, When::NextTurn)?;
             stop_hearing(c, g)?;
-            close_repo_cards(c, h, g)?;
         }
     }
     Ok(ending)
@@ -230,43 +227,6 @@ fn live_in(c: &Connection, thread: ThreadId) -> rusqlite::Result<Vec<Grant>> {
     ))?
     .query_map(params![now_ms(), thread.to_string()], row_grant)?
     .readable("a thread's access")
-}
-
-pub(super) fn repo_lent(c: &Connection, thread: ThreadId, repo: &str) -> rusqlite::Result<bool> {
-    let lends = |t: &AccessThing| matches!(t, AccessThing::Repo { repo: r, .. } if r.eq_ignore_ascii_case(repo));
-    Ok(live_in(c, thread)?
-        .iter()
-        .any(|g| !g.always && g.ask.things.iter().any(lends)))
-}
-
-fn close_repo_cards(c: &mut Transaction, h: &mut Happened, g: &Grant) -> Result<()> {
-    for thing in &g.ask.things {
-        let AccessThing::Repo { repo, .. } = thing else {
-            continue;
-        };
-        if repo_lent(c, g.thread, repo)? {
-            continue;
-        }
-        let pushes = lent_push(g.thread, &format!("{}|", repo.to_lowercase()));
-        c.execute(
-            "DELETE FROM push_grants WHERE substr(key, 1, length(?1)) = ?1",
-            [&pushes],
-        )?;
-        let cards: Vec<String> = c
-            .prepare(
-                "SELECT id FROM approvals WHERE thread = ?1 AND lower(json_extract(input, '$.lent')) = lower(?2)",
-            )?
-            .query_map([&g.thread.to_string(), repo], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for id in cards {
-            h.resolve(c, g.thread, &id, RequestResponse::CANCELLED)?;
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn lent_push(thread: ThreadId, key: &str) -> String {
-    format!("{thread}|{key}")
 }
 
 fn close_waiting(
@@ -366,7 +326,6 @@ fn changed_since(
                 [key, label, var],
                 |r| r.get(0),
             )?,
-            AccessThing::Repo { .. } => true,
             AccessThing::Computer { machine, name } => {
                 machine_by_id(c, *machine)?.is_some_and(|m| {
                     m.name == *name
@@ -406,22 +365,10 @@ fn join_project(c: &Transaction, mut p: Project, ask: &AccessAsk) -> Result<Proj
         );
     }
     for thing in &ask.things {
-        match thing {
-            AccessThing::Env { key, .. } if !p.env.contains(key) => p.env.push(key.clone()),
-            AccessThing::Repo { repo, .. } => {
-                let has = |r: &Repo| {
-                    r.github
-                        .as_deref()
-                        .is_some_and(|g| g.eq_ignore_ascii_case(repo))
-                };
-                if !p.repos.iter().any(has) {
-                    p.repos.push(Repo {
-                        name: repo.rsplit('/').next().unwrap_or(repo).to_string(),
-                        github: Some(repo.clone()),
-                    });
-                }
-            }
-            AccessThing::Env { .. } | AccessThing::Computer { .. } => {}
+        if let AccessThing::Env { key, .. } = thing
+            && !p.env.contains(key)
+        {
+            p.env.push(key.clone());
         }
     }
     save_project(c, &p)?;
@@ -527,18 +474,6 @@ impl Hub {
             .flat_map(|g| {
                 let request = g.request;
                 g.ask.things.into_iter().map(move |t| (request.clone(), t))
-            })
-            .collect())
-    }
-
-    pub async fn lent_repos(&self, thread: ThreadId) -> Result<Vec<(String, bool)>> {
-        Ok(self
-            .lent(thread)
-            .await?
-            .into_iter()
-            .filter_map(|(_, t)| match t {
-                AccessThing::Repo { repo, push } => Some((repo, push)),
-                AccessThing::Env { .. } | AccessThing::Computer { .. } => None,
             })
             .collect())
     }
@@ -875,7 +810,6 @@ impl Hub {
             "how": crate::access::how_to_use(
                 &g.ask,
                 g.file().as_deref(),
-                self.providers.hub_url.trim_end_matches('/'),
                 placed.as_ref().map(drop),
             ),
         }))
@@ -933,8 +867,10 @@ impl Hub {
             .filter_map(|(machine, file)| self.end_file(machine, file))
             .collect();
         for id in h.closed.iter().filter_map(|id| RequestId::hub_id(id)) {
-            if let Some(waiting) = self.requests.take(id) {
-                waiting.cancel();
+            if let Some(waiting) = self.requests.take(id)
+                && waiting.send(None).is_err()
+            {
+                tracing::debug!(%id, "nobody waited for a request that closed");
             }
         }
         for (thread, stored, followed) in h.events {
@@ -1134,8 +1070,7 @@ impl Hub {
     }
 
     fn words(&self, g: &Grant, placed: Result<(), &anyhow::Error>) -> String {
-        let hub_url = self.providers.hub_url.trim_end_matches('/');
-        crate::access::with_how(&g.ask, g.always, g.file().as_deref(), hub_url, placed)
+        crate::access::with_how(&g.ask, g.always, g.file().as_deref(), placed)
     }
 
     pub(super) async fn place_missed(self: &Arc<Self>, machine: MachineId) -> Result<()> {

@@ -105,15 +105,6 @@ pub(crate) fn db_file(data: &std::path::Path) -> rusqlite::Connection {
     c
 }
 
-pub(crate) fn seed_default_branch(data: &std::path::Path, repo: &str, branch: &str) {
-    db_file(data)
-        .execute(
-            "INSERT INTO default_branches (repo, branch, at) VALUES (?1, ?2, ?3)",
-            rusqlite::params![repo, branch, corra_proto::now_ms()],
-        )
-        .unwrap();
-}
-
 pub(crate) fn icon_png(rgba: [u8; 4]) -> Vec<u8> {
     use std::io::Write as _;
     fn crc32(parts: &[&[u8]]) -> u32 {
@@ -188,7 +179,6 @@ mod all {
     mod fresh_machines;
     mod github_signin;
     mod github_tools;
-    mod guarded_pushes;
     mod history;
     mod icons;
     mod import;
@@ -198,7 +188,7 @@ mod all {
     mod locking;
     mod machine_lifecycle;
     mod media;
-    mod merge;
+    mod older_git;
     mod outages;
     mod outdated;
     mod permissions;
@@ -206,7 +196,6 @@ mod all {
     mod phone_panel;
     mod private_files;
     mod projects;
-    mod push;
     mod queue;
     mod reminders;
     mod rentals;

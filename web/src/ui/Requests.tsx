@@ -1,8 +1,5 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, untrack, lazy } from 'solid-js'
 import KeyRound from '~glyph/key'
-import GitMerge from '~glyph/git-merge'
-import GitBranch from '~glyph/git-branch'
-import ShieldAlert from '~glyph/shield-warning'
 import { call } from '../lib/transport'
 import { state } from '../lib/state'
 import { accessAsk, askedBy, secretAnswer, type RequestView } from '../lib/timeline'
@@ -25,8 +22,6 @@ import { pushToast } from '../lib/toast'
 const SignInForm = lazy(lazyPart(() => import('./SignInForm').then((m) => ({ default: m.SignInForm }))))
 
 const SETTLED_MS = 1500
-
-const FIELD_ORDER = ['title', 'repo', 'number', 'push', 'head', 'base', 'sha', 'method']
 
 const OWNS_ESCAPE = [
   'input',
@@ -52,14 +47,6 @@ const OWNS_ENTER = [
   '[role="checkbox"]',
   '[role="switch"]',
 ].join(', ')
-
-function hubFields(input: unknown): [string, unknown][] {
-  const rank = (k: string) => {
-    const i = FIELD_ORDER.indexOf(k)
-    return i < 0 ? FIELD_ORDER.length : i
-  }
-  return Object.entries((input ?? {}) as Record<string, unknown>).sort(([a], [b]) => rank(a) - rank(b))
-}
 
 function resolvedLabel(r?: RequestResponse) {
   if (!r) return ''
@@ -167,16 +154,14 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
     const looks = setTimeout(tookThemeOff, SETTLED_MS)
     onCleanup(() => clearTimeout(looks))
   })
-  const allowEnter = () => pending() && req().type === 'tool_approval'
-  const allowEscape = () =>
-    pending() && (req().type === 'tool_approval' || (req().type === 'hub_action' && !isSecret() && !isSignIn() && !access()))
+  const byKey = () => pending() && req().type === 'tool_approval'
   useKeys(
     'approval',
     (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || sending()) return false
       if (card !== document.querySelector('[data-approval]')) return false
       const target = e.target instanceof Element ? e.target : null
-      const allows = e.key === 'Enter' && allowEnter() && !target?.closest(OWNS_ENTER)
+      const allows = e.key === 'Enter' && !target?.closest(OWNS_ENTER)
       const denies = e.key === 'Escape' && !target?.closest(OWNS_ESCAPE)
       if (!allows && !denies) return false
       if (denies) respond({ type: 'deny' })
@@ -184,7 +169,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
       else if (!still?.showNames()) card?.scrollIntoView({ block: 'nearest' })
       return true
     },
-    { when: allowEscape },
+    { when: byKey },
   )
   return (
     <Show
@@ -206,7 +191,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
         data-safe
         data-request={props.r.id}
         data-waiting=""
-        data-approval={allowEscape() ? '' : undefined}
+        data-approval={byKey() ? '' : undefined}
         class="rounded-2xl border border-warn/50 bg-[color-mix(in_oklab,var(--warn)_6%,var(--raised))] p-4"
       >
         <Switch>
@@ -336,12 +321,6 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
             }}
           </Match>
           <Match when={access()}>{(ask) => <AccessQuestion ask={ask()} sending={sending()} onRespond={respond} />}</Match>
-          <Match when={req().type === 'hub_action' && req()}>
-            {(r) => {
-              const x = r() as Extract<RequestView['request'], { type: 'hub_action' }>
-              return <HubActionCard action={x.action} input={x.input} sending={sending()} onRespond={respond} />
-            }}
-          </Match>
         </Switch>
         <Show when={error()}>
           <div class="mt-2 text-[12.5px] text-bad">{error()}</div>
@@ -365,143 +344,6 @@ export function RequestsOutOfView(props: { thread: string; requests: RequestView
         </Show>
       )}
     </For>
-  )
-}
-
-function HubActionCard(props: { action: string; input: unknown; sending: boolean; onRespond: (r: RequestResponse) => void }) {
-  const inp = () => (props.input && typeof props.input === 'object' ? props.input : {}) as Record<string, unknown>
-
-  if (props.action === 'github.pr.merge') {
-    const repo = String(inp().repo ?? '')
-    const num = inp().number != null ? `#${inp().number}` : ''
-    const title = String(inp().title ?? '')
-    const head = String(inp().head ?? '')
-    const base = String(inp().base ?? '')
-    const sha = String(inp().sha ?? '').slice(0, 7)
-    const method = String(inp().method ?? 'squash')
-    return (
-      <>
-        <div class="flex items-center gap-2 text-[14px] font-medium">
-          <GitMerge size={16} class="shrink-0 text-warn" />
-          <span>Merge pull request {num}?</span>
-        </div>
-        <div class="mt-2.5 space-y-2 rounded-xl border border-line bg-bg/70 px-3.5 py-2.5 text-[13px]">
-          <Show when={title}>
-            <div data-names="title" class="font-medium text-ink">
-              {title}
-            </div>
-          </Show>
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-mute">
-            <Show when={repo}>
-              <span data-names="repo" class="font-mono text-ink/85">
-                {repo}
-              </span>
-            </Show>
-            <Show when={head && base}>
-              <span data-names="branches" class="inline-flex items-center gap-1 font-mono">
-                <span class="rounded-sm bg-ink/[0.06] px-1.5 py-0.5 text-ink">{head}</span>
-                <span>→</span>
-                <span class="rounded-sm bg-ink/[0.06] px-1.5 py-0.5 text-ink">{base}</span>
-              </span>
-            </Show>
-            <span class="rounded-sm bg-ink/[0.06] px-1.5 py-0.5">{method}</span>
-            <Show when={sha}>
-              <span class="font-mono text-faint">{sha}</span>
-            </Show>
-          </div>
-        </div>
-        <div class="mt-3 flex flex-wrap items-center gap-2">
-          <Btn kind="primary" disabled={props.sending} onClick={() => props.onRespond({ type: 'allow', always: false })}>
-            Merge PR
-          </Btn>
-          <Btn free kind="ghost" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
-            Deny
-          </Btn>
-          <span class="text-[12px] text-mute max-md:hidden">Click to confirm · Enter disabled</span>
-        </div>
-      </>
-    )
-  }
-
-  if (props.action === 'git.push') {
-    const repo = String(inp().repo ?? '')
-    const rawPush = inp().push
-    const refs = Array.isArray(rawPush) ? rawPush.map((v) => String(v)) : []
-    const formatRef = (r: string) => {
-      if (r.startsWith('refs/heads/')) return { kind: 'branch', name: r.slice(11) }
-      if (r.startsWith('refs/tags/')) return { kind: 'tag', name: r.slice(10) }
-      return { kind: 'ref', name: r }
-    }
-    return (
-      <>
-        <div class="flex items-center gap-2 text-[14px] font-medium">
-          <ShieldAlert size={16} class="shrink-0 text-warn" />
-          <span>Push to protected branch or tag?</span>
-        </div>
-        <div class="mt-2.5 space-y-2 rounded-xl border border-line bg-bg/70 px-3.5 py-2.5 text-[13px]">
-          <Show when={repo}>
-            <div data-names="repo" class="font-mono text-[12.5px] font-medium text-ink">
-              {repo}
-            </div>
-          </Show>
-          <Show when={refs.length}>
-            <div class="flex flex-wrap gap-1.5">
-              <For each={refs}>
-                {(r) => {
-                  const info = formatRef(r)
-                  return (
-                    <span
-                      data-names={r}
-                      class="inline-flex items-center gap-1 rounded-md bg-ink/[0.06] px-2 py-0.5 font-mono text-[12px] text-ink"
-                    >
-                      <GitBranch size={11} class="text-mute" />
-                      <span class="text-faint">{info.kind}</span>
-                      <span>{info.name}</span>
-                    </span>
-                  )
-                }}
-              </For>
-            </div>
-          </Show>
-        </div>
-        <div class="mt-3 flex flex-wrap items-center gap-2">
-          <Btn kind="primary" disabled={props.sending} onClick={() => props.onRespond({ type: 'allow', always: false })}>
-            Allow push
-          </Btn>
-          <Btn free kind="ghost" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
-            Deny
-          </Btn>
-          <span class="text-[12px] text-mute max-md:hidden">Click to confirm · Enter disabled</span>
-        </div>
-      </>
-    )
-  }
-
-  return (
-    <>
-      <div class="text-[14px] font-medium">Allow {props.action.replace(/\./g, ' ')}?</div>
-      <div class="mt-2 max-h-80 overflow-auto rounded-lg bg-bg/70 px-3 py-2 font-mono text-[12px]">
-        <For each={hubFields(props.input)}>
-          {([k, v]) => (
-            <div class="flex gap-3">
-              <span class="w-16 shrink-0 text-mute">{k}</span>
-              <span class="min-w-0 break-words whitespace-pre-wrap">
-                {Array.isArray(v) ? v.join('\n') : typeof v === 'object' ? JSON.stringify(v) : String(v)}
-              </span>
-            </div>
-          )}
-        </For>
-      </div>
-      <div class="mt-3 flex flex-wrap items-center gap-2">
-        <Btn kind="primary" disabled={props.sending} onClick={() => props.onRespond({ type: 'allow', always: false })}>
-          Allow
-        </Btn>
-        <Btn free kind="ghost" disabled={props.sending} onClick={() => props.onRespond({ type: 'deny' })}>
-          Deny
-        </Btn>
-        <span class="text-[12px] text-mute max-md:hidden">Click to confirm · Enter disabled</span>
-      </div>
-    </>
   )
 }
 

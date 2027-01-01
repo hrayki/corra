@@ -57,7 +57,7 @@ async fn a_signed_out_antigravity_is_offered_a_sign_in_and_never_opens_a_browser
             },
             "",
             "",
-            "",
+            None,
         ),
     )
     .await
@@ -86,17 +86,19 @@ async fn signing_in_from_the_hub_hands_the_code_to_the_agent_and_reports_a_refus
         code: code.into(),
     };
 
-    let started = handle(start("one"), "", "", "").await.unwrap();
+    let started = handle(start("one"), "", "", None).await.unwrap();
     assert_eq!(started["url"], "https://example.test/sign-in?state=1");
-    handle(code("one", "good-code"), "", "", "").await.unwrap();
+    handle(code("one", "good-code"), "", "", None)
+        .await
+        .unwrap();
 
-    handle(start("two"), "", "", "").await.unwrap();
-    let refused = handle(code("two", "wrong"), "", "", "")
+    handle(start("two"), "", "", None).await.unwrap();
+    let refused = handle(code("two", "wrong"), "", "", None)
         .await
         .unwrap_err()
         .to_string();
     assert!(refused.contains("the code was refused"), "{refused}");
 
-    let again = handle(code("two", "good-code"), "", "", "").await;
+    let again = handle(code("two", "good-code"), "", "", None).await;
     assert!(again.is_err(), "a sign-in that ended took another code");
 }

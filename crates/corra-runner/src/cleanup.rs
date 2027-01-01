@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 const SKILL_FOLDERS: [&str; 5] = [
     ".claude/skills",
@@ -21,12 +21,13 @@ pub fn once(managed: bool) {
         return;
     }
     let mut removed = vec![];
-    let failed = old_kit(&home, managed, &mut removed);
+    let mut failed = old_kit(&home, managed, &mut removed);
+    failed.extend(old_git(&crate::paths::corra_dir_in(&home), &mut removed));
     for r in &removed {
-        tracing::info!("removed what corra's old setup kit left: {r}");
+        tracing::info!("removed what an older corra left: {r}");
     }
     for f in &failed {
-        tracing::warn!("couldn't remove what corra's old setup kit left: {f}");
+        tracing::warn!("couldn't remove what an older corra left: {f}");
     }
     if failed.is_empty() {
         record(&state);
@@ -50,8 +51,26 @@ fn record(state: &Path) {
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::write(state, VERSION.to_string()));
     if let Err(e) = written {
-        tracing::warn!("couldn't note the old kit's cleanup as done: {e}");
+        tracing::warn!("couldn't note the cleanup as done: {e}");
     }
+}
+
+fn old_git(corra: &Path, removed: &mut Vec<String>) -> Vec<String> {
+    let mut failed = vec![];
+    for left in ["gh/bin", "gh/withheld", "opencode/bin", "opencode/sessions"] {
+        let path = corra.join(left);
+        let gone = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        match gone {
+            Ok(()) => removed.push(path.display().to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => failed.push(format!("{}: {e}", path.display())),
+        }
+    }
+    failed
 }
 
 fn old_kit(home: &Path, managed: bool, removed: &mut Vec<String>) -> Vec<String> {

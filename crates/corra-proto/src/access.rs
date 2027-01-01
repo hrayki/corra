@@ -16,10 +16,6 @@ pub enum AccessThing {
         label: String,
         var: String,
     },
-    Repo {
-        repo: String,
-        push: bool,
-    },
     Computer {
         machine: MachineId,
         name: String,
@@ -30,7 +26,6 @@ impl AccessThing {
     pub fn named(&self) -> &str {
         match self {
             AccessThing::Env { label, .. } => label,
-            AccessThing::Repo { repo, .. } => repo,
             AccessThing::Computer { name, .. } => name,
         }
     }
@@ -38,7 +33,6 @@ impl AccessThing {
     pub fn id(&self) -> String {
         match self {
             AccessThing::Env { key, .. } => format!("env:{key}"),
-            AccessThing::Repo { repo, .. } => format!("repo:{}", repo.to_lowercase()),
             AccessThing::Computer { machine, .. } => format!("computer:{machine}"),
         }
     }

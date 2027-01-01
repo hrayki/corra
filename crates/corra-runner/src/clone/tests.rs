@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Semaphore, mpsc};
 
 use super::*;
-use crate::git::ensure_repos_with_proxy;
+use crate::git::fill;
 use crate::testing::exits;
 
 const HALF: usize = 300_000;
@@ -148,12 +148,16 @@ impl Hub {
         self.served.go_on.add_permits(1000);
     }
 
+    fn github(&self) -> String {
+        format!("{}/git", self.url)
+    }
+
     fn origin(&self) -> String {
-        format!("{}/git/acme/app.git", self.url)
+        format!("{}/acme/app.git", self.github())
     }
 
     async fn fill(&self, root: &Path, name: &str) -> Vec<String> {
-        ensure_repos_with_proxy(root, &self.url, "t", None, &repo(name)).await
+        fill(root, &self.github(), &repo(name), 1).await
     }
 }
 
@@ -210,16 +214,16 @@ async fn a_runner_that_only_clones() {
     let Ok(root) = std::env::var("CLONES_INTO") else {
         return;
     };
-    let hub = std::env::var("CLONES_FROM").unwrap();
+    let from = std::env::var("CLONES_FROM").unwrap();
     let name = std::env::var("CLONES_AS").unwrap();
-    ensure_repos_with_proxy(Path::new(&root), &hub, "t", None, &repo(&name)).await;
+    fill(Path::new(&root), &from, &repo(&name), 1).await;
 }
 
 fn another_runner(hub: &Hub, root: &Path, name: &str) -> std::process::Child {
     std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", RUNNER])
         .env("CLONES_INTO", root)
-        .env("CLONES_FROM", &hub.url)
+        .env("CLONES_FROM", hub.github())
         .env("CLONES_AS", name)
         .stdout(Stdio::null())
         .spawn()
@@ -275,9 +279,6 @@ async fn a_clone_killed_halfway_leaves_no_repo_and_the_next_start_clears_it_once
         assert_eq!(hub.fill(&root, name).await, Vec::<String>::new());
         assert_eq!(inside(&target), [".git", "0.bin", "1.bin", "2.bin"]);
         assert_eq!(run(&target, &["status", "--porcelain"]), "");
-        let header = format!("http.{}/.extraHeader", hub.url);
-        let header = run(&target, &["config", "--get", &header]);
-        assert_eq!(header, "Authorization: Bearer t");
         assert_eq!(hidden_in(&beside), Vec::<String>::new());
         if folder_there {
             let mode = std::fs::metadata(&target).unwrap().permissions().mode();
@@ -292,9 +293,8 @@ async fn files_put_in_the_folder_while_it_is_cloned_stay_and_are_told() {
     let root = tempfile::tempdir().unwrap();
     let target = root.path().join("app");
     let at = root.path().to_path_buf();
-    let (url, wanted) = (hub.url.clone(), repo("app"));
-    let filling =
-        tokio::spawn(async move { ensure_repos_with_proxy(&at, &url, "t", None, &wanted).await });
+    let (from, wanted) = (hub.github(), repo("app"));
+    let filling = tokio::spawn(async move { fill(&at, &from, &wanted, 1).await });
     hub.halfway.recv().await.unwrap();
     std::fs::create_dir(&target).unwrap();
     std::fs::write(target.join("mine"), "mine").unwrap();

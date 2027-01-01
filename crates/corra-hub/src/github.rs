@@ -3,9 +3,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use corra_proto::Project;
 use corra_proto::reply::{BranchPr, ChecksSummary, GithubRepo};
-use futures_util::StreamExt;
 use reqwest::header::{ETAG, IF_NONE_MATCH};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::hub::{Hub, HubRef};
@@ -14,14 +12,8 @@ use crate::providers::http::spelled;
 const ANSWERS_BYTES: usize = 4 << 20;
 const PER_PAGE: usize = 100;
 const MOST_PAGES: usize = 30;
-const LISTED: usize = 30;
-const COMMENTS: usize = 50;
-const LOG_LINES: usize = 300;
-const LOG_KEPT: usize = 1 << 20;
-const LOGS_AT_ONCE: usize = 4;
 const READS_WITHIN: Duration = Duration::from_secs(30);
 const CHANGES_WITHIN: Duration = Duration::from_secs(60);
-const LOG_WITHIN: Duration = Duration::from_secs(5 * 60);
 
 struct Answer {
     url: String,
@@ -157,19 +149,6 @@ impl<'a> Api<'a> {
         }
         Ok(v)
     }
-
-    async fn tail(&self, path: &str) -> Result<String> {
-        let get = reqwest::Method::GET;
-        let mut r = self.request(get, path, None, None, LOG_WITHIN).await?;
-        if !r.status().is_success() {
-            bail!("GitHub answered {}", r.status());
-        }
-        let mut tail = Tail::default();
-        while let Some(chunk) = r.chunk().await.map_err(|e| late(e, LOG_WITHIN))? {
-            tail.push(&chunk);
-        }
-        Ok(tail.lines())
-    }
 }
 
 fn late(e: reqwest::Error, within: Duration) -> anyhow::Error {
@@ -177,29 +156,6 @@ fn late(e: reqwest::Error, within: Duration) -> anyhow::Error {
         return anyhow!("GitHub didn't answer within {}", spelled(within));
     }
     e.into()
-}
-
-#[derive(Default)]
-struct Tail {
-    kept: Vec<u8>,
-    cut: bool,
-}
-
-impl Tail {
-    fn push(&mut self, chunk: &[u8]) {
-        self.kept.extend_from_slice(chunk);
-        if self.kept.len() > 2 * LOG_KEPT {
-            self.kept.drain(..self.kept.len() - LOG_KEPT);
-            self.cut = true;
-        }
-    }
-
-    fn lines(&self) -> String {
-        let text = String::from_utf8_lossy(&self.kept);
-        let lines: Vec<&str> = text.lines().skip(usize::from(self.cut)).collect();
-        let last = &lines[lines.len().saturating_sub(LOG_LINES)..];
-        last.iter().map(|l| plain(l)).collect::<Vec<_>>().join("\n")
-    }
 }
 
 pub struct Gh<'a> {
@@ -236,12 +192,13 @@ impl<'a> Gh<'a> {
         &self.repo
     }
 
-    pub async fn new(hub: &'a Hub, repos: &Repos<'_>, input: &Value) -> Result<Self> {
-        let repo = repos.pick(input)?.0;
-        Ok(Gh {
-            api: Api::new(hub).await?,
-            repo,
-        })
+    pub async fn of(hub: &'a Hub, repo: String) -> Result<Self> {
+        let api = Api::new(hub).await?;
+        Ok(Gh { api, repo })
+    }
+
+    pub async fn new(hub: &'a Hub, project: &Project, input: &Value) -> Result<Self> {
+        Self::of(hub, repo_of(project, input)?).await
     }
 
     fn path(&self, path: &str) -> String {
@@ -273,109 +230,49 @@ impl<'a> Gh<'a> {
         Ok(items)
     }
 
-    async fn first(
-        &self,
-        path: &str,
-        key: Option<&str>,
-        most: usize,
-        keep: impl Fn(&Value) -> bool,
-    ) -> Result<Vec<Value>> {
+    pub(crate) async fn all(&self, path: &str, key: Option<&str>) -> Result<Vec<Value>> {
         let mut out = vec![];
         for page in 1..=MOST_PAGES {
             let items = self.page(path, key, page).await?;
             let last = items.len() < PER_PAGE;
-            out.extend(items.into_iter().filter(&keep));
-            if last || out.len() >= most {
+            out.extend(items);
+            if last {
                 break;
             }
         }
         Ok(out)
     }
-
-    pub(crate) async fn all(&self, path: &str, key: Option<&str>) -> Result<Vec<Value>> {
-        self.first(path, key, usize::MAX, |_| true).await
-    }
-
-    async fn newest(&self, path: &str, total: usize) -> Result<Vec<Value>> {
-        let last = total.div_ceil(PER_PAGE).max(1);
-        let mut out = self.page(path, None, last).await?;
-        if out.len() < COMMENTS && last > 1 {
-            let mut before = self.page(path, None, last - 1).await?;
-            before.append(&mut out);
-            out = before;
-        }
-        Ok(out)
-    }
-
-    pub async fn post(&self, path: &str, body: Value) -> Result<Value> {
-        self.api
-            .call(reqwest::Method::POST, &self.path(path), Some(&body))
-            .await
-    }
-
-    pub async fn patch(&self, path: &str, body: Value) -> Result<Value> {
-        self.api
-            .call(reqwest::Method::PATCH, &self.path(path), Some(&body))
-            .await
-    }
-
-    pub async fn put(&self, path: &str, body: Value) -> Result<Value> {
-        self.api
-            .call(reqwest::Method::PUT, &self.path(path), Some(&body))
-            .await
-    }
-
-    async fn tail(&self, path: &str) -> Result<String> {
-        self.api.tail(&self.path(path)).await
-    }
 }
 
-pub struct Repos<'a> {
-    own: Vec<&'a str>,
-    lent: Vec<String>,
-}
-
-impl<'a> Repos<'a> {
-    pub fn of(project: &'a Project, lent: Vec<String>) -> Self {
-        Repos {
-            own: project
-                .repos
-                .iter()
-                .filter_map(|r| r.github.as_deref())
-                .collect(),
-            lent,
-        }
-    }
-
-    pub fn pick(&self, input: &Value) -> Result<(String, bool)> {
-        let lent = || self.lent.iter().map(String::as_str);
-        let all = || self.own.iter().copied().chain(lent());
-        let Some(want) = input["repo"].as_str() else {
-            let mut lent = lent();
-            return Ok(match (self.own.as_slice(), lent.next(), lent.next()) {
-                ([one], ..) => ((*one).to_string(), false),
-                ([], Some(one), None) => (one.to_string(), true),
-                ([], None, _) => bail!("this project has no GitHub repos"),
-                _ => bail!("say which repo: {}", all().collect::<Vec<_>>().join(", ")),
-            });
+fn repo_of(project: &Project, input: &Value) -> Result<String> {
+    let own: Vec<&str> = project
+        .repos
+        .iter()
+        .filter_map(|r| r.github.as_deref())
+        .collect();
+    let Some(want) = input["repo"].as_str() else {
+        return match own.as_slice() {
+            [one] => Ok((*one).to_string()),
+            [] => bail!("this project has no GitHub repos; say which one as owner/name"),
+            _ => bail!("say which repo: {}", own.join(", ")),
         };
-        let named = |r: &&str| {
-            r.eq_ignore_ascii_case(want)
-                || r.rsplit('/')
-                    .next()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(want))
-        };
-        if let Some(own) = self.own.iter().copied().find(named) {
-            return Ok((own.to_string(), false));
-        }
-        match lent().find(named) {
-            Some(lent) => Ok((lent.to_string(), true)),
-            None => bail!(
-                "{want} isn't one of this project's repos ({})",
-                all().collect::<Vec<_>>().join(", ")
-            ),
-        }
+    };
+    let named = |r: &&str| {
+        r.eq_ignore_ascii_case(want)
+            || r.rsplit('/')
+                .next()
+                .is_some_and(|n| n.eq_ignore_ascii_case(want))
+    };
+    if let Some(own) = own.iter().copied().find(named) {
+        return Ok(own.to_string());
     }
+    if full_name(want).is_none() {
+        bail!(
+            "{want} isn't one of this project's repos ({}); give another one as owner/name",
+            own.join(", ")
+        );
+    }
+    Ok(want.to_string())
 }
 
 pub fn full_name(given: &str) -> Option<&str> {
@@ -451,201 +348,6 @@ pub async fn create_repo(hub: &HubRef, project: &Project, input: &Value) -> Resu
     }))
 }
 
-fn short(sha: &str) -> &str {
-    &sha[..sha.len().min(12)]
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct MergeAsked {
-    repo: String,
-    number: u64,
-    title: String,
-    head: String,
-    sha: String,
-    base: String,
-    method: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    commit_title: Option<String>,
-}
-
-impl MergeAsked {
-    fn body(&self) -> Value {
-        let mut body = merge_body(&self.method, self.commit_title.as_deref());
-        body["sha"] = json!(self.sha);
-        body
-    }
-}
-
-fn merge_method(input: &Value) -> &str {
-    input["method"].as_str().unwrap_or("squash")
-}
-
-fn merge_body(method: &str, commit_title: Option<&str>) -> Value {
-    let mut body = json!({ "merge_method": method });
-    if let Some(t) = commit_title {
-        body["commit_title"] = json!(t);
-    }
-    body
-}
-
-fn merged(r: &Value) -> Value {
-    json!({ "merged": r["merged"], "sha": r["sha"], "message": r["message"] })
-}
-
-pub async fn merge_request(hub: &HubRef, repos: &Repos<'_>, input: &Value) -> Result<MergeAsked> {
-    let gh = Gh::new(hub, repos, input).await?;
-    let n = num(input, "number")?;
-    let pr = gh.get(&format!("/pulls/{n}")).await?;
-    if pr["merged_at"].is_string() {
-        bail!("pull request #{n} is already merged");
-    }
-    if pr["state"] != "open" {
-        bail!("pull request #{n} is closed");
-    }
-    let said = |v: &Value, what: &str| {
-        v.as_str()
-            .map(String::from)
-            .ok_or_else(|| anyhow!("GitHub didn't say {what} pull request #{n}"))
-    };
-    Ok(MergeAsked {
-        repo: gh.repo().to_string(),
-        number: n,
-        title: said(&pr["title"], "the title of")?,
-        head: said(&pr["head"]["ref"], "the branch of")?,
-        sha: said(&pr["head"]["sha"], "the newest commit of")?,
-        base: said(&pr["base"]["ref"], "the base branch of")?,
-        method: merge_method(input).to_string(),
-        commit_title: input["title"].as_str().map(String::from),
-    })
-}
-
-pub async fn merge_allowed(hub: &HubRef, repos: &Repos<'_>, asked: &MergeAsked) -> Result<Value> {
-    let gh = Gh::new(hub, repos, &json!({ "repo": asked.repo })).await?;
-    let n = asked.number;
-    let _bases = hub.bases_of(gh.repo()).await;
-    let pr = gh.get(&format!("/pulls/{n}")).await?;
-    let base = pr["base"]["ref"].as_str().unwrap_or_default();
-    if base != asked.base {
-        bail!(
-            "Not merged: the pull request goes into {base} now, and the user allowed merging it into {}. Ask again so they see where it would go.",
-            asked.base
-        );
-    }
-    match gh.put(&format!("/pulls/{n}/merge"), asked.body()).await {
-        Ok(r) => Ok(merged(&r)),
-        Err(e) if e.to_string().contains("answered 409") => bail!(
-            "Not merged: the pull request's branch has new commits since the user allowed the merge of {}. Ask again so they see what would merge now.",
-            short(&asked.sha)
-        ),
-        Err(e) => Err(e),
-    }
-}
-
-fn pr_brief(p: &Value) -> Value {
-    json!({
-        "number": p["number"],
-        "title": p["title"],
-        "state": if p["merged_at"].is_string() { json!("merged") } else { p["state"].clone() },
-        "draft": p["draft"],
-        "head": p["head"]["ref"],
-        "base": p["base"]["ref"],
-        "author": p["user"]["login"],
-        "url": p["html_url"],
-        "updated_at": p["updated_at"],
-    })
-}
-
-fn review_comment(c: &Value) -> Value {
-    let line = if c["line"].is_null() {
-        &c["original_line"]
-    } else {
-        &c["line"]
-    };
-    let mut out = json!({ "id": c["id"], "by": c["user"]["login"], "path": c["path"], "line": line, "body": c["body"] });
-    if !c["in_reply_to_id"].is_null() {
-        out["in_reply_to_id"] = c["in_reply_to_id"].clone();
-    }
-    out
-}
-
-fn num(input: &Value, key: &str) -> Result<u64> {
-    input[key]
-        .as_u64()
-        .ok_or_else(|| anyhow!("{key} is required"))
-}
-
-fn issue_brief(i: &Value) -> Value {
-    let labels: Vec<&Value> = i["labels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|l| &l["name"])
-        .collect();
-    json!({ "number": i["number"], "title": i["title"], "state": i["state"], "labels": labels, "url": i["html_url"] })
-}
-
-fn listed(key: &str, mut found: Vec<Value>, most: usize, brief: impl Fn(&Value) -> Value) -> Value {
-    let more = found.len() > most;
-    found.truncate(most);
-    let mut out = json!({ key: found.iter().map(brief).collect::<Vec<_>>() });
-    if more {
-        out["more"] = json!(true);
-    }
-    out
-}
-
-fn show(
-    out: &mut Value,
-    key: &str,
-    found: Result<Vec<Value>>,
-    total: Option<usize>,
-    brief: impl Fn(&Value) -> Value,
-) {
-    match found {
-        Ok(found) => {
-            let total = total.unwrap_or(found.len());
-            let shown = &found[found.len().saturating_sub(COMMENTS)..];
-            out[key] = shown.iter().map(brief).collect();
-            if total > shown.len() {
-                out[format!("{key}_left_out")] = json!(total - shown.len());
-            }
-        }
-        Err(e) => out[format!("{key}_error")] = json!(format!("{e:#}")),
-    }
-}
-
-fn comment(c: &Value) -> Value {
-    json!({ "by": c["user"]["login"], "body": c["body"], "at": c["created_at"] })
-}
-
-fn total(v: &Value, key: &str) -> usize {
-    v[key].as_u64().unwrap_or_default() as usize
-}
-
-fn plain(line: &str) -> String {
-    let stamped = line.split_once(' ');
-    let line = stamped
-        .filter(|(stamp, _)| crate::timestamps::parse_rfc3339_ms(stamp).is_some())
-        .map_or(line, |(_, rest)| rest);
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            out.push(c);
-        } else if chars.next() == Some('[') {
-            chars.find(|c| ('@'..='~').contains(c));
-        }
-    }
-    out
-}
-
-async fn tail_of(gh: &Gh<'_>, job: &Value) -> Value {
-    let id = job["id"].as_u64().unwrap_or(0);
-    let tail = gh.tail(&format!("/actions/jobs/{id}/logs")).await;
-    let tail = tail.unwrap_or_else(|e| format!("(no log: {e})"));
-    json!({ "job": job["name"], "conclusion": job["conclusion"], "log_tail": tail })
-}
-
 fn text(input: &Value, key: &str) -> Result<String> {
     input[key]
         .as_str()
@@ -653,205 +355,9 @@ fn text(input: &Value, key: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("{key} is required"))
 }
 
-pub async fn run(hub: &HubRef, repos: &Repos<'_>, action: &str, input: &Value) -> Result<Value> {
-    let gh = Gh::new(hub, repos, input).await?;
-    match action {
-        "github.list" => {
-            let state = input["state"].as_str().unwrap_or("open");
-            let most = match input["limit"].as_u64() {
-                None => LISTED,
-                Some(n) => n.clamp(1, PER_PAGE as u64) as usize,
-            };
-            if input["what"].as_str() == Some("issues") {
-                let is_issue = |i: &Value| i["pull_request"].is_null();
-                let path = format!("/issues?state={state}");
-                let found = gh.first(&path, None, most + 1, is_issue).await?;
-                return Ok(listed("issues", found, most, issue_brief));
-            }
-            let path = format!("/pulls?state={state}");
-            let found = gh.first(&path, None, most + 1, |_| true).await?;
-            Ok(listed("pulls", found, most, pr_brief))
-        }
-        "github.view" => {
-            let n = num(input, "number")?;
-            let i = gh.get(&format!("/issues/{n}")).await?;
-            let comments = total(&i, "comments");
-            let newest = gh.newest(&format!("/issues/{n}/comments"), comments).await;
-            if i["pull_request"].is_null() {
-                let mut out = json!({
-                    "number": i["number"], "title": i["title"], "state": i["state"], "body": i["body"], "author": i["user"]["login"], "url": i["html_url"],
-                });
-                show(&mut out, "comments", newest, Some(comments), comment);
-                return Ok(out);
-            }
-            let p = gh.get(&format!("/pulls/{n}")).await?;
-            let sha = p["head"]["sha"].as_str().unwrap_or_default().to_string();
-            let inline = total(&p, "review_comments");
-            let (checks, reviews, review_comments) = tokio::join!(
-                checks_summary(&gh, &sha),
-                async { gh.all(&format!("/pulls/{n}/reviews"), None).await },
-                async { gh.newest(&format!("/pulls/{n}/comments"), inline).await },
-            );
-            let mut out = pr_brief(&p);
-            for key in [
-                "body",
-                "mergeable",
-                "mergeable_state",
-                "additions",
-                "deletions",
-                "changed_files",
-            ] {
-                out[key] = p[key].clone();
-            }
-            out["head_sha"] = json!(sha);
-            match checks {
-                Ok(checks) => out["checks"] = checks,
-                Err(e) => out["checks_error"] = json!(format!("{e:#}")),
-            }
-            show(
-                &mut out,
-                "reviews",
-                reviews,
-                None,
-                |r| json!({ "by": r["user"]["login"], "state": r["state"], "body": r["body"] }),
-            );
-            show(&mut out, "comments", newest, Some(comments), comment);
-            show(
-                &mut out,
-                "review_comments",
-                review_comments,
-                Some(inline),
-                review_comment,
-            );
-            Ok(out)
-        }
-        "github.pr.create" => {
-            let base = match input["base"].as_str() {
-                Some(b) => b.to_string(),
-                None => gh.get("").await?["default_branch"]
-                    .as_str()
-                    .unwrap_or("main")
-                    .to_string(),
-            };
-            let p = gh
-                .post(
-                    "/pulls",
-                    json!({
-                        "title": text(input, "title")?,
-                        "head": text(input, "head")?,
-                        "base": base,
-                        "body": input["body"].as_str().unwrap_or_default(),
-                        "draft": input["draft"].as_bool().unwrap_or(false),
-                    }),
-                )
-                .await?;
-            Ok(pr_brief(&p))
-        }
-        "github.pr.update" => {
-            let n = num(input, "number")?;
-            let mut body = serde_json::Map::new();
-            for k in ["title", "body", "state", "base"] {
-                if let Some(v) = input[k].as_str() {
-                    body.insert(k.into(), json!(v));
-                }
-            }
-            if body.is_empty() {
-                bail!("nothing to change");
-            }
-            let _bases = hub.bases_of(gh.repo()).await;
-            Ok(pr_brief(
-                &gh.patch(&format!("/pulls/{n}"), Value::Object(body))
-                    .await?,
-            ))
-        }
-        "github.comment" => {
-            let n = num(input, "number")?;
-            let to = match input["reply_to"].as_u64() {
-                Some(comment) => format!("/pulls/{n}/comments/{comment}/replies"),
-                None => format!("/issues/{n}/comments"),
-            };
-            let c = gh
-                .post(&to, json!({ "body": text(input, "body")? }))
-                .await?;
-            Ok(json!({ "url": c["html_url"] }))
-        }
-        "github.pr.merge" => {
-            let n = num(input, "number")?;
-            let body = merge_body(merge_method(input), input["title"].as_str());
-            Ok(merged(&gh.put(&format!("/pulls/{n}/merge"), body).await?))
-        }
-        "github.checks" => {
-            let r = match input["ref"].as_str() {
-                Some(r) => r.to_string(),
-                None => bail!("ref is required (a branch, tag or commit)"),
-            };
-            checks_summary(&gh, &r).await
-        }
-        "github.run.logs" => {
-            let run = num(input, "run_id")?;
-            let jobs = gh
-                .all(&format!("/actions/runs/{run}/jobs"), Some("jobs"))
-                .await?;
-            let all = input["all"].as_bool().unwrap_or(false);
-            let failed =
-                |j: &&Value| all || j["conclusion"] == "failure" || j["conclusion"] == "timed_out";
-            let tails: Vec<_> = jobs
-                .iter()
-                .filter(failed)
-                .map(|j| tail_of(&gh, j))
-                .collect();
-            let out: Vec<Value> = futures_util::stream::iter(tails)
-                .buffered(LOGS_AT_ONCE)
-                .collect()
-                .await;
-            if out.is_empty() {
-                return Ok(
-                    json!({ "message": "no failed jobs in this run", "jobs": jobs.iter().map(|j| json!({"name": j["name"], "status": j["status"], "conclusion": j["conclusion"]})).collect::<Vec<_>>() }),
-                );
-            }
-            Ok(json!(out))
-        }
-        "github.run.rerun" => {
-            let run = num(input, "run_id")?;
-            let failed_only = input["failed_only"].as_bool().unwrap_or(true);
-            let what = if failed_only {
-                "rerun-failed-jobs"
-            } else {
-                "rerun"
-            };
-            gh.post(&format!("/actions/runs/{run}/{what}"), json!({}))
-                .await?;
-            Ok(json!({ "ok": true, "run_id": run, "failed_only": failed_only }))
-        }
-        "github.issue.create" => {
-            let i = gh
-                .post("/issues", json!({ "title": text(input, "title")?, "body": input["body"].as_str().unwrap_or_default() }))
-                .await?;
-            Ok(json!({ "number": i["number"], "url": i["html_url"] }))
-        }
-        "github.issue.update" => {
-            let n = num(input, "number")?;
-            let mut body = serde_json::Map::new();
-            for (field, key) in [
-                ("title", "title"),
-                ("body", "body"),
-                ("state", "state"),
-                ("reason", "state_reason"),
-            ] {
-                if let Some(v) = input[field].as_str() {
-                    body.insert(key.into(), json!(v));
-                }
-            }
-            if body.is_empty() {
-                bail!("nothing to change");
-            }
-            let i = gh
-                .patch(&format!("/issues/{n}"), Value::Object(body))
-                .await?;
-            Ok(issue_brief(&i))
-        }
-        _ => bail!("unknown tool {action}"),
-    }
+pub async fn checks(hub: &HubRef, project: &Project, input: &Value) -> Result<Value> {
+    let gh = Gh::new(hub, project, input).await?;
+    checks_summary(&gh, &text(input, "ref")?).await
 }
 
 pub(crate) fn path_part(s: &str) -> String {
@@ -925,8 +431,7 @@ pub async fn branch_pr(
         Some(r) => json!({ "repo": r }),
         None => json!({}),
     };
-    let repos = Repos::of(project, vec![]);
-    let Ok(gh) = Gh::new(hub, &repos, &input).await else {
+    let Ok(gh) = Gh::new(hub, project, &input).await else {
         return Ok(None);
     };
     let cache_key = (gh.repo().to_string(), branch.to_string());
@@ -977,44 +482,6 @@ async fn open_pr(gh: &Gh<'_>, p: &Value) -> Result<BranchPr> {
         base: text(&p["base"]["ref"]),
         checks,
     })
-}
-
-pub struct Reachable {
-    pub repo: String,
-    pub push: bool,
-}
-
-pub async fn reachable(hub: &HubRef, name: &str) -> Result<Option<Reachable>> {
-    let name = name.trim_end_matches(".git");
-    if full_name(name).is_none() {
-        return Ok(None);
-    }
-    let r = Api::new(hub)
-        .await?
-        .request(
-            reqwest::Method::GET,
-            &format!("/repos/{name}"),
-            None,
-            None,
-            READS_WITHIN,
-        )
-        .await?;
-    if matches!(
-        r.status(),
-        reqwest::StatusCode::NOT_FOUND
-            | reqwest::StatusCode::FORBIDDEN
-            | reqwest::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
-    ) {
-        return Ok(None);
-    }
-    if !r.status().is_success() {
-        bail!("GitHub answered {}", r.status());
-    }
-    let found: Value = r.json().await?;
-    Ok(found["full_name"].as_str().map(|repo| Reachable {
-        repo: repo.to_string(),
-        push: found["permissions"]["push"] == true,
-    }))
 }
 
 pub async fn list_repos(hub: &HubRef) -> Result<Vec<GithubRepo>> {

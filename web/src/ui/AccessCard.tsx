@@ -1,5 +1,4 @@
 import { For, Show, createSignal, onCleanup, onMount, type JSX } from 'solid-js'
-import GitBranch from '~glyph/git-branch'
 import KeyRound from '~glyph/key'
 import Laptop from '~glyph/laptop'
 import { accessState, holdsFile, hoursText, nameOf, type AccessState } from '../lib/access'
@@ -14,26 +13,20 @@ import type { AccessThing } from '../proto/AccessThing'
 import type { RequestResponse } from '../proto/RequestResponse'
 import { Btn } from './controls'
 
-const ICONS = { env: KeyRound, repo: GitBranch, computer: Laptop }
-
-const REPO_READS = 'Fetch, and work with issues, pull requests and workflow runs.'
+const ICONS = { env: KeyRound, computer: Laptop }
 
 function lets(things: AccessThing[]): JSX.Element {
   const [first] = things
   if (first.kind === 'env') return things.length === 1 ? 'Use its value in commands' : 'Use their values in commands'
-  if (first.kind === 'computer')
-    return (
-      <>
-        <p class="text-ink">Agents there can read every file you can, without asking, and send what they find to this thread.</p>
-        <p class="mt-1">
-          They start in an empty folder of their own and ask before they change anything. This thread can message, stop and read only those
-          agents, and only until the access ends. They stay after that.
-        </p>
-      </>
-    )
-  return first.push
-    ? `${REPO_READS} Push branches, which can run workflows with repo secrets. The default branch, tags and merges still ask you.`
-    : `${REPO_READS} Corra's GitHub account can't push.`
+  return (
+    <>
+      <p class="text-ink">Agents there can read every file you can, without asking, and send what they find to this thread.</p>
+      <p class="mt-1">
+        They start in an empty folder of their own and ask before they change anything. This thread can message, stop and read only those
+        agents, and only until the access ends. They stay after that.
+      </p>
+    </>
+  )
 }
 
 const BECAUSE: Record<AccessEnd, string> = {
@@ -63,7 +56,7 @@ function Variable(props: { name: string }) {
   )
 }
 
-const idOf = (t: AccessThing) => `${t.kind} ${t.kind === 'env' ? t.key : t.kind === 'repo' ? t.repo : t.machine}`
+const idOf = (t: AccessThing) => `${t.kind} ${t.kind === 'env' ? t.key : t.machine}`
 
 function Name(props: { thing: AccessThing; past?: boolean }) {
   return (
@@ -95,8 +88,7 @@ export function Things(props: { things: AccessThing[]; past?: boolean }) {
 }
 
 function grouped(things: AccessThing[]): AccessThing[][] {
-  const kind = (t: AccessThing) => (t.kind === 'repo' ? `repo ${t.push}` : t.kind)
-  return [...new Set(things.map(kind))].map((k) => things.filter((t) => kind(t) === k))
+  return [...new Set(things.map((t) => t.kind))].map((k) => things.filter((t) => t.kind === k))
 }
 
 const SHORT = 3

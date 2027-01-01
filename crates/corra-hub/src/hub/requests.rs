@@ -7,7 +7,7 @@ use anyhow::Result;
 use corra_proto::runner::HubMsg;
 use corra_proto::*;
 use serde_json::Value;
-use tokio::sync::{Notify, mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 const SIGN_IN: &str = "signin-";
 
@@ -94,35 +94,14 @@ impl CallRoute {
     }
 }
 
-pub enum Waiter {
-    Answer(oneshot::Receiver<RequestResponse>),
-    Secret(oneshot::Receiver<Option<String>>),
-}
-
-pub(super) enum Answerer {
-    Answer(oneshot::Sender<RequestResponse>),
-    Secret(oneshot::Sender<Option<String>>),
-}
-
-impl Answerer {
-    pub(super) fn cancel(self) {
-        let gone = match self {
-            Answerer::Answer(tx) => tx.send(RequestResponse::CANCELLED).is_err(),
-            Answerer::Secret(tx) => tx.send(None).is_err(),
-        };
-        if gone {
-            tracing::debug!("a cancelled request had nobody waiting on it");
-        }
-    }
-}
+pub type Waiter = oneshot::Receiver<Option<String>>;
+type Answerer = oneshot::Sender<Option<String>>;
 
 #[derive(Default)]
 struct Open {
     answer: Option<Answerer>,
     route: Option<CallRef>,
 }
-
-pub type PushAnswer = watch::Receiver<Option<Result<(), String>>>;
 
 type RunnerReply = oneshot::Sender<Result<Value, String>>;
 
@@ -140,20 +119,13 @@ pub(super) struct Requests {
     open: Mutex<HashMap<uuid::Uuid, Open>>,
     attached: Notify,
     answered: Mutex<HashMap<String, Answered>>,
-    pushes: tokio::sync::Mutex<HashMap<String, PushAnswer>>,
     pub(super) access: tokio::sync::Mutex<()>,
     runner: Mutex<HashMap<u64, (MachineId, RunnerReply)>>,
 }
 
 impl Requests {
-    pub(super) fn wait(&self, id: uuid::Uuid, secret: bool) -> Waiter {
-        let (answer, waiter) = if secret {
-            let (tx, rx) = oneshot::channel();
-            (Answerer::Secret(tx), Waiter::Secret(rx))
-        } else {
-            let (tx, rx) = oneshot::channel();
-            (Answerer::Answer(tx), Waiter::Answer(rx))
-        };
+    pub(super) fn wait(&self, id: uuid::Uuid) -> Waiter {
+        let (answer, waiter) = oneshot::channel();
         self.open.lock().unwrap().entry(id).or_default().answer = Some(answer);
         self.attached.notify_waiters();
         waiter
@@ -177,21 +149,8 @@ impl Requests {
         answer
     }
 
-    pub(super) fn take_secret(&self, id: uuid::Uuid) -> Option<oneshot::Sender<Option<String>>> {
-        let mut open = self.open.lock().unwrap();
-        let entry = open.get_mut(&id)?;
-        let Some(Answerer::Secret(tx)) = entry.answer.take_if(|a| matches!(a, Answerer::Secret(_)))
-        else {
-            return None;
-        };
-        if entry.route.is_none() {
-            open.remove(&id);
-        }
-        Some(tx)
-    }
-
-    pub(super) fn take_all(&self, id: uuid::Uuid) -> Option<Answerer> {
-        self.open.lock().unwrap().remove(&id).and_then(|o| o.answer)
+    pub(super) fn drop_all(&self, id: uuid::Uuid) {
+        self.open.lock().unwrap().remove(&id);
     }
 
     pub(super) fn set_route(&self, id: uuid::Uuid, route: CallRef) {
@@ -283,26 +242,6 @@ impl Requests {
                 (request.clone(), a.response.clone())
             })
             .collect()
-    }
-
-    pub(super) async fn push(
-        &self,
-        key: &str,
-        ask: impl std::future::Future<Output = Result<Option<PushAnswer>>>,
-    ) -> Result<Option<PushAnswer>> {
-        let mut pushes = self.pushes.lock().await;
-        if let Some(rx) = pushes.get(key) {
-            return Ok(Some(rx.clone()));
-        }
-        let asked = ask.await?;
-        if let Some(rx) = &asked {
-            pushes.insert(key.to_string(), rx.clone());
-        }
-        Ok(asked)
-    }
-
-    pub(super) async fn pushed(&self, key: &str) {
-        self.pushes.lock().await.remove(key);
     }
 
     pub(super) fn send_runner(

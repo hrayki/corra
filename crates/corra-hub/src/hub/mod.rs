@@ -43,7 +43,7 @@ pub use corra_core::ThreadChange;
 pub use env::{EnvChange, env_named, no_env};
 pub use projects::MAX_PROJECT_ICON_BYTES;
 pub(crate) use projects::check_project_icon;
-pub use requests::{CallRef, CallRoute, PushAnswer, RequestId, Waiter};
+pub use requests::{CallRef, CallRoute, RequestId, Waiter};
 pub use runner::LocalThreadSync;
 pub(crate) use runner::tell;
 pub(crate) use runner::{KNOCK_ANSWERED_WITHIN, Knock};
@@ -134,14 +134,11 @@ pub struct Hub {
     changes_lock: tokio::sync::Mutex<()>,
     changes_seen: Mutex<Option<i64>>,
     github_out: tokio::sync::Mutex<()>,
-    github_asked: std::sync::atomic::AtomicU64,
-    github_checked: std::sync::atomic::AtomicU64,
     apps: broadcast::Sender<Arc<Outbound>>,
     publishing: tokio::sync::Mutex<()>,
     providers: Providers,
     secrets: crate::secrets::Secrets,
     http: reqwest::Client,
-    git_http: reqwest::Client,
     provider_http: reqwest::Client,
     live_status: Mutex<HashMap<ThreadId, serde_json::Map<String, Value>>>,
     status_paces: Mutex<HashMap<ThreadId, StatusPace>>,
@@ -184,7 +181,6 @@ pub struct Hub {
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
     github_answers: crate::github::Answers,
-    base_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     project_stages: Mutex<HashMap<ProjectId, String>>,
     project_icons: tokio::sync::Mutex<()>,
     machine_log: machine_log::MachineLogs,
@@ -222,7 +218,6 @@ pub struct NewProject {
     pub script: String,
     pub env: Vec<String>,
     pub permission_mode: Option<String>,
-    pub allow_main: bool,
     pub trusted: bool,
 }
 
@@ -240,7 +235,6 @@ pub struct ProjectChange {
     pub script: Option<String>,
     pub env: Option<EnvChange>,
     pub by_agent_on: Option<MachineId>,
-    pub allow_main: Option<bool>,
     pub trusted: Option<bool>,
 }
 
@@ -291,8 +285,6 @@ impl Hub {
             changes_lock: tokio::sync::Mutex::new(()),
             changes_seen: Mutex::new(None),
             github_out: tokio::sync::Mutex::new(()),
-            github_asked: Default::default(),
-            github_checked: Default::default(),
             delivering: Mutex::new(HashMap::new()),
             draining_for_turn: Mutex::default(),
             stopping: Mutex::new(HashMap::new()),
@@ -311,7 +303,6 @@ impl Hub {
             usage: crate::usage::UsageTracker::default(),
             pr_cache: crate::github::PrCache::default(),
             github_answers: crate::github::Answers::default(),
-            base_locks: Mutex::default(),
             project_stages: Mutex::new(HashMap::new()),
             project_icons: tokio::sync::Mutex::new(()),
             machine_log: machine_log::MachineLogs::default(),
@@ -347,10 +338,6 @@ impl Hub {
                 .timeout(Duration::from_secs(600))
                 .build()
                 .expect("http client"),
-            git_http: reqwest::Client::builder()
-                .connect_timeout(crate::providers::http::CONNECTS_WITHIN)
-                .build()
-                .expect("git http client"),
             provider_http: reqwest::Client::builder()
                 .connect_timeout(crate::providers::http::CONNECTS_WITHIN)
                 .timeout(Duration::from_secs(600))
@@ -467,44 +454,6 @@ impl Hub {
         self.auth_machine_token(token).await.ok()?.map(|a| a.id)
     }
 
-    pub async fn git_token(&self, machine: MachineId) -> Option<String> {
-        let (status, token_hash) = self.db.machine_auth(machine).await.ok()??;
-        if matches!(status, MachineStatus::Destroyed | MachineStatus::Destroying) {
-            return None;
-        }
-        let sig = self.secrets.derive_hex(
-            "corra-git-token-v1",
-            format!("{machine}:{token_hash}").as_bytes(),
-        );
-        Some(format!("cg_{machine}_{sig}"))
-    }
-
-    pub async fn verify_git_token(&self, token: &str) -> Result<Option<MachineAuth>> {
-        let Some(rest) = token.strip_prefix("cg_") else {
-            return Ok(None);
-        };
-        let Some((id_str, sig)) = rest.split_once('_') else {
-            return Ok(None);
-        };
-        let Ok(id) = id_str.parse::<MachineId>() else {
-            return Ok(None);
-        };
-        let Some((status, token_hash)) = self.db.machine_auth(id).await? else {
-            return Ok(None);
-        };
-        if matches!(status, MachineStatus::Destroyed | MachineStatus::Destroying) {
-            return Ok(None);
-        }
-        let expected = self.secrets.derive_hex(
-            "corra-git-token-v1",
-            format!("{id}:{token_hash}").as_bytes(),
-        );
-        if !const_eq(sig.as_bytes(), expected.as_bytes()) {
-            return Ok(None);
-        }
-        Ok(Some(MachineAuth { id, status }))
-    }
-
     pub fn next_id(&self) -> u64 {
         self.next_id.fetch_add(1, Ordering::Relaxed)
     }
@@ -524,22 +473,11 @@ impl Hub {
             Ok(None) => {}
             Err(e) => tracing::warn!(thread = %id, "couldn't tell apps about a thread: {e:#}"),
         }
-        self.github_soon();
     }
 
     pub(crate) async fn publish_gone(&self, gone: HubToApp) {
         let _newest_last = self.publishing.lock().await;
         self.publish(Outbound::All(gone));
-    }
-
-    fn github_soon(&self) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let Some(hub) = self.me() else {
-            return;
-        };
-        runtime.spawn(async move { hub.github_recheck().await });
     }
 
     pub fn machine_update_pending(m: &Machine, want: Option<&str>) -> bool {
@@ -635,10 +573,6 @@ impl Hub {
         &self.secrets
     }
 
-    pub(crate) fn git_http(&self) -> &reqwest::Client {
-        &self.git_http
-    }
-
     pub fn http(&self) -> &reqwest::Client {
         &self.http
     }
@@ -665,10 +599,6 @@ impl Hub {
 
     pub(crate) fn uploads(&self) -> &crate::uploads::Uploads {
         &self.uploads
-    }
-
-    pub(crate) async fn bases_of(&self, repo: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        moving::lock_of(&self.base_locks, repo.to_lowercase()).await
     }
 
     pub fn github_api(&self) -> String {
@@ -2086,14 +2016,6 @@ pub fn hash_token(token: &str) -> String {
     use sha2::{Digest, Sha256};
     let d = Sha256::digest(token.as_bytes());
     d.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn const_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .zip(b.iter())
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-            == 0
 }
 
 pub fn new_token(prefix: &str) -> String {

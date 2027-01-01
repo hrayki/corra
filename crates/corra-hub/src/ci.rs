@@ -51,7 +51,7 @@ fn off_limits(error: &str) -> bool {
         || error.contains("answered 403") && !error.to_lowercase().contains("rate limit")
 }
 
-fn verdict(place: &str, checks: &Value) -> String {
+fn verdict(repo: &str, place: &str, checks: &Value) -> String {
     let runs = checks["runs"].as_array().cloned().unwrap_or_default();
     let with = |of: &[&str]| -> Vec<&Value> {
         runs.iter()
@@ -73,7 +73,7 @@ fn verdict(place: &str, checks: &Value) -> String {
     let mut ids: Vec<u64> = failed.iter().filter_map(|r| r["run_id"].as_u64()).collect();
     ids.dedup();
     let logs = match ids.first() {
-        Some(id) => format!(" github.run.logs with run_id {id} shows why."),
+        Some(id) => format!(" `gh run view {id} -R {repo} --log-failed` shows why."),
         None => String::new(),
     };
     format!("CI failed on {place}: {}.{logs}", names.join(", "))
@@ -161,7 +161,7 @@ impl Looked {
         if self.busy {
             None
         } else if self.checks["total"].as_u64().unwrap_or(0) > 0 {
-            Some(verdict(&place, &self.checks))
+            Some(verdict(&w.repo, &place, &self.checks))
         } else if now - w.since > STARTS_WITHIN_MS {
             Some(format!("No CI checks started on {place} within 3 minutes."))
         } else {
@@ -174,12 +174,7 @@ async fn look_at(hub: &HubRef, waits: Vec<Wait>, now: i64) {
     let mut looked: Option<Looked> = None;
     for w in waits {
         let result = async {
-            let Some(t) = hub.db().thread(w.thread).await? else {
-                return Ok(None);
-            };
-            let p = hub.project_of(&t).await?;
-            let repos = crate::tools::repos_of(hub, &t, &p).await?;
-            let gh = Gh::new(hub, &repos, &json!({ "repo": w.repo })).await?;
+            let gh = Gh::of(hub, w.repo.clone()).await?;
             let seen = match looked.take() {
                 Some(seen) => seen,
                 None => Looked::at(&gh, &w.sha).await?,

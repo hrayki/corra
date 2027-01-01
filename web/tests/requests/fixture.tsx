@@ -51,7 +51,6 @@ const hub = (id: string, action: string, input: JsonValue): RequestView => ({ id
 const ONE_BY_ONE: Record<string, RequestView> = {
   command: { id: 'r1', request: { type: 'tool_approval', tool: 'Bash', input: { command: 'rm -rf build' }, for_session: true } },
   plan: { id: 'p1', request: { type: 'plan_approval', plan: 'Sort the shelves, then label them.' } },
-  merge: hub('m1', 'github.pr.merge', { repo: 'acme/shop', number: 12, title: 'Sort the shelves', head: 'sort', base: 'main' }),
   secret: hub('s1', 'secret.request', { name: 'SHOP_KEY', why: 'To deploy the shop' }),
   sign: hub('g1', 'agent.sign_in', { agent: 'Antigravity', url: 'https://sign.test/in' }),
 }

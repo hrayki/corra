@@ -1,8 +1,3 @@
-use std::sync::{Arc, Mutex};
-
-use axum::Router;
-use axum::body::Bytes;
-use axum::routing::post;
 use corra_hub::calls::exec_call;
 use corra_hub::hub::HubRef;
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
@@ -72,7 +67,7 @@ async fn a_machine_cannot_draw_on_the_card_or_on_what_else_the_hub_keeps() {
     let request = ask(&r, json!({ "env": ["CLOUD_TOKEN"], "hours": 24 })).await;
     let harmless = json!({
         "project": "demo", "why": "x", "hours": 1, "always": false,
-        "things": [{ "kind": "repo", "repo": "demo/docs", "push": false }]
+        "things": [{ "kind": "env", "key": "k", "label": "demo/docs", "var": "DOCS" }]
     });
     let mut news = r.hub.subscribe();
     let (tx, _acks) = mpsc::unbounded_channel();
@@ -127,21 +122,6 @@ async fn a_machine_cannot_draw_on_the_card_or_on_what_else_the_hub_keeps() {
         .unwrap();
 }
 
-#[tokio::test]
-async fn a_repo_is_not_offered_for_good_where_the_default_branch_never_asks() {
-    let r = rig_with(true).await;
-    let request = ask(&r, json!({ "repos": ["acme/api"] })).await;
-    assert_eq!(shown(&r.hub, r.asker.id, &request).await["always"], false);
-    let forever = RequestResponse::Allow { always: true };
-    assert!(
-        respond(&r.hub, r.asker.id, &request, forever)
-            .await
-            .is_err()
-    );
-    let p = r.hub.db().project(r.project.id).await.unwrap().unwrap();
-    assert_eq!(p.repos.len(), 1);
-}
-
 pub(super) async fn raw(r: &mut Rig) -> HubMsg {
     tokio::time::timeout(std::time::Duration::from_secs(5), r.runner.recv())
         .await
@@ -184,116 +164,6 @@ async fn access_that_ends_while_files_are_placed_leaves_no_file() {
     }
     assert!(ended);
     assert_eq!(files, [], "left on the machine");
-}
-
-pub(super) type Pushed = Arc<Mutex<usize>>;
-
-pub(super) async fn fake_git(hub: &HubRef) -> Pushed {
-    let pushed = Pushed::default();
-    let count = pushed.clone();
-    let app = Router::new().route(
-        "/{owner}/{repo}/git-receive-pack",
-        post(move |_: Bytes| async move {
-            *count.lock().unwrap() += 1;
-            "0000"
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    *hub.github_auth.web.lock().unwrap() = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    pushed
-}
-
-pub(super) fn recorded(name: &str) -> Vec<u8> {
-    std::fs::read(format!(
-        "{}/tests/pushes/{name}.bin",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap()
-}
-
-pub(super) struct SlowPush(tokio::net::TcpStream);
-
-pub(super) async fn slow_push(r: &Rig, body: &[u8]) -> SlowPush {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let at = r.url.strip_prefix("http://").unwrap();
-    let mut tcp = tokio::net::TcpStream::connect(at).await.unwrap();
-    let head = format!(
-        "POST /git/acme/api.git/git-receive-pack HTTP/1.1\r\nhost: {at}\r\nauthorization: Bearer {}\r\nx-corra-thread: {}\r\ncontent-length: {}\r\nexpect: 100-continue\r\nconnection: close\r\n\r\n",
-        r.hub.git_token(r.cloud).await.unwrap(),
-        r.asker.id,
-        body.len()
-    );
-    tcp.write_all(head.as_bytes()).await.unwrap();
-    let mut hub_reads = [0; 25];
-    tcp.read_exact(&mut hub_reads).await.unwrap();
-    assert_eq!(&hub_reads[..12], b"HTTP/1.1 100");
-    SlowPush(tcp)
-}
-
-impl SlowPush {
-    pub(super) async fn finish(mut self, body: &[u8]) -> String {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        self.0.write_all(body).await.unwrap();
-        let mut said = vec![];
-        self.0.read_to_end(&mut said).await.unwrap();
-        String::from_utf8_lossy(&said).to_string()
-    }
-}
-
-#[tokio::test]
-async fn a_push_that_began_before_the_end_goes_nowhere_after_it() {
-    let r = rig().await;
-    let pushed = fake_git(&r.hub).await;
-    crate::seed_default_branch(r.dir.path(), "acme/api", "main");
-    let request = lend(&r, json!({ "repos": ["acme/api"] })).await;
-    let (branch, main) = (recorded("branch"), recorded("main"));
-
-    slow_push(&r, &branch).await.finish(&branch).await;
-    assert_eq!(*pushed.lock().unwrap(), 1);
-    let asking = slow_push(&r, &main).await;
-    let answer = tokio::spawn({
-        let main = main.clone();
-        async move { asking.finish(&main).await }
-    });
-    let asked = card(&r.hub, r.asker.id, "git.push").await;
-    respond(&r.hub, r.asker.id, &asked, yes()).await.unwrap();
-    answer.await.unwrap();
-    assert_eq!(*pushed.lock().unwrap(), 2);
-
-    let late = [
-        (slow_push(&r, &branch).await, &branch),
-        (slow_push(&r, &main).await, &main),
-    ];
-    end_now(&r, &request).await.unwrap();
-    for (push, body) in late {
-        push.finish(body).await;
-    }
-    assert_eq!(*pushed.lock().unwrap(), 2);
-}
-
-#[tokio::test]
-async fn a_lent_repos_default_branch_asks_beside_a_project_that_never_does() {
-    let r = rig().await;
-    let pushed = fake_git(&r.hub).await;
-    let beside = corra_hub::hub::NewProject {
-        name: "api".into(),
-        repos: vec!["acme/api".into()],
-        machine: Some(r.cloud),
-        allow_main: true,
-        ..Default::default()
-    };
-    r.hub.create_project(beside).await.unwrap();
-    crate::seed_default_branch(r.dir.path(), "acme/api", "main");
-    lend(&r, json!({ "repos": ["acme/api"] })).await;
-    let main = recorded("main");
-    let push = slow_push(&r, &main).await;
-    let answer = tokio::spawn(async move { push.finish(&main).await });
-    let asked = card(&r.hub, r.asker.id, "git.push").await;
-    assert_eq!(*pushed.lock().unwrap(), 0);
-    respond(&r.hub, r.asker.id, &asked, no()).await.unwrap();
-    assert!(answer.await.unwrap().contains("ng refs/heads/main"));
-    assert_eq!(*pushed.lock().unwrap(), 0);
 }
 
 #[tokio::test]
@@ -368,7 +238,7 @@ async fn after_a_crash(
         respond(&r.hub, r.asker.id, request, answer)
     );
     answered.unwrap();
-    let (hub, _) = serve(copy.path()).await;
+    let hub = serve(copy.path()).await;
     let runner = attach(&hub, r.cloud).await;
     hub.end_due_access(now_ms()).await.unwrap();
     hub.redeliver_left().await;
@@ -405,12 +275,12 @@ async fn a_crash_right_after_the_answer_loses_neither_it_nor_the_word_to_the_age
 #[tokio::test]
 async fn a_crash_during_always_leaves_the_project_and_the_card_agreeing() {
     let r = rig().await;
-    let request = ask(&r, json!({ "repos": ["acme/api"], "env": ["CLOUD_TOKEN"] })).await;
+    let request = ask(&r, json!({ "env": ["CLOUD_ACCOUNT", "CLOUD_TOKEN"] })).await;
     let forever = RequestResponse::Allow { always: true };
-    let changed = |m: &Value| m["t"] == "project" && m["project"]["repos"][1].is_object();
+    let changed = |m: &Value| m["t"] == "project" && m["project"]["env"][1].is_string();
     let (hub, _dir, _runner) = after_a_crash(&r, forever, &request, changed).await;
     let p = hub.db().project(r.project.id).await.unwrap().unwrap();
-    assert_eq!((p.repos.len(), p.env.len()), (2, 1));
+    assert_eq!(p.env.len(), 2);
     assert_eq!(
         answers(&hub, r.asker.id, &request).await,
         [json!({ "type": "allow", "always": true })]
@@ -834,35 +704,6 @@ async fn removing_a_computer_ends_what_was_allowed_on_it() {
 }
 
 #[tokio::test]
-async fn a_near_miss_never_names_a_private_repo() {
-    let r = rig().await;
-    let what = json!({ "repos": ["acme/apj"], "why": "deploy" });
-    let refused = reads(call(&r.hub, &r.asker, "access.request", what).await);
-    assert!(!refused.contains("acme/api"), "{refused}");
-}
-
-#[tokio::test]
-async fn a_repo_the_hub_cannot_push_to_is_lent_to_read() {
-    let r = rig().await;
-    let pushed = fake_git(&r.hub).await;
-    crate::seed_default_branch(r.dir.path(), "acme/docs", "main");
-    let request = ask(&r, json!({ "repos": ["acme/docs"] })).await;
-    let shown = shown(&r.hub, r.asker.id, &request).await;
-    assert_eq!(shown["things"][0]["push"], false);
-    respond(&r.hub, r.asker.id, &request, yes()).await.unwrap();
-    let token = r.hub.git_token(r.cloud).await.unwrap();
-    reqwest::Client::new()
-        .post(format!("{}/git/acme/docs.git/git-receive-pack", r.url))
-        .bearer_auth(token)
-        .header("x-corra-thread", r.asker.id.to_string())
-        .body(recorded("branch"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(*pushed.lock().unwrap(), 0);
-}
-
-#[tokio::test]
 async fn a_database_from_before_an_end_brings_no_access_back() {
     let r = rig().await;
     let request = lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
@@ -879,7 +720,7 @@ async fn a_database_from_before_an_end_brings_no_access_back() {
     end_now(&r, &request).await.unwrap();
     let ends = r.hub.access_ends().await.unwrap();
 
-    let (hub, _) = serve(old.path()).await;
+    let hub = serve(old.path()).await;
     assert_eq!(hub.live_access(r.asker.id).await.unwrap().len(), 1);
     assert!(hub.end_all_if_behind(ends).await.unwrap());
     assert!(hub.live_access(r.asker.id).await.unwrap().is_empty());

@@ -186,8 +186,6 @@ pub fn key(agent: AgentKind, ctx: &SessionCtx) -> String {
             &ctx.spec.rules,
             &ctx.spec.shared,
             ctx.spec.github_sign_in,
-            &ctx.hub_url,
-            &ctx.git_proxy,
         ))
         .unwrap_or_default(),
     );

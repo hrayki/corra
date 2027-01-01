@@ -149,21 +149,8 @@ fn asks(request: &AgentRequest) -> String {
                 input["name"].as_str().unwrap_or("unnamed")
             )
         }
-        AgentRequest::HubAction { action, input } if action == "git.push" => {
-            format!(
-                "Wants to push to {}",
-                input["repo"].as_str().unwrap_or("a repo")
-            )
-        }
         AgentRequest::HubAction { action, input } if action == ACCESS_REQUEST => {
             format!("Asks for access to {}", crate::access::names_of(input))
-        }
-        AgentRequest::HubAction { action, input } if action == "github.pr.merge" => {
-            let repo = input["repo"].as_str().unwrap_or("a repo");
-            match input["number"].as_u64() {
-                Some(n) => format!("Wants to merge #{n} in {repo}"),
-                None => format!("Wants to merge a pull request in {repo}"),
-            }
         }
         AgentRequest::HubAction { action, input } if action == "agent.sign_in" => {
             format!(

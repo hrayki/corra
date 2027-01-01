@@ -431,7 +431,6 @@ async fn pairing_the_same_computer_again_reuses_its_machine_project_and_threads(
     let thread = start(&hub, project.id, None).await;
     prompt_on(&hub, machine, &mut rx).await;
     drop(rx);
-    let old_git = hub.git_token(machine).await.unwrap();
     assert_eq!(
         hub.auth_machine_token(&token).await.unwrap().map(|a| a.id),
         Some(machine)
@@ -447,13 +446,6 @@ async fn pairing_the_same_computer_again_reuses_its_machine_project_and_threads(
             .await
             .unwrap()
             .map(|a| a.id),
-        Some(machine)
-    );
-    assert!(hub.verify_git_token(&old_git).await.unwrap().is_none());
-    let new_git = hub.git_token(machine).await.unwrap();
-    assert_ne!(new_git, old_git);
-    assert_eq!(
-        hub.verify_git_token(&new_git).await.unwrap().map(|a| a.id),
         Some(machine)
     );
     let kept = hub.db().machine(machine).await.unwrap().unwrap();

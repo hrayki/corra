@@ -1,60 +1,62 @@
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
+use std::process::Stdio;
 
 use corra_proto::runner::{GhSignIn, GithubAccount};
-use corra_runner::gh;
+use corra_runner::{gh, git};
 
-fn run_gh(path: &std::ffi::OsStr) -> std::process::Output {
-    std::process::Command::new("gh")
-        .args(["pr", "list"])
-        .env("PATH", path)
-        .output()
-        .unwrap()
+fn login_for(host: &str) -> String {
+    let mut ask = std::process::Command::new("git")
+        .args(["credential", "fill"])
+        .envs(git::with_github(std::env::var_os("PATH")))
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = ask.stdin.take().unwrap();
+    write!(stdin, "protocol=https\nhost={host}\n\n").unwrap();
+    drop(stdin);
+    let said = ask.wait_with_output().unwrap().stdout;
+    String::from_utf8(said).unwrap()
 }
 
 #[tokio::test]
-async fn gh_says_why_it_has_no_sign_in_and_runs_the_real_gh_once_given_one() {
+async fn git_and_gh_use_the_hubs_sign_in_for_github_and_nothing_else() {
     let mut env = crate::EnvGuard::lock().await;
     let home = tempfile::tempdir().unwrap();
-    env.set("HOME", home.path());
-    let real = home.path().join("real");
-    std::fs::create_dir_all(&real).unwrap();
-    std::fs::write(real.join("gh"), "#!/bin/sh\necho \"real gh $*\"\n").unwrap();
-    std::fs::set_permissions(real.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let base =
-        std::env::join_paths([real.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap();
-    let path = gh::with_wrapper(Some(base)).unwrap();
+    let home = home.path().join("it's a home");
+    std::fs::create_dir(&home).unwrap();
+    env.set("HOME", &home);
     let config = corra_runner::paths::gh_config();
 
-    gh::apply(&GhSignIn::Withheld {
-        why: "this machine also runs other projects' threads".into(),
-    })
-    .unwrap();
-    let out = run_gh(&path);
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
-        "this machine also runs other projects' threads\n"
-    );
-    assert!(!config.join("hosts.yml").exists());
-
-    gh::apply(&GhSignIn::Given(GithubAccount {
+    let given = GhSignIn::Given(GithubAccount {
         login: "octocat".into(),
-        token: "ghu_1".into(),
-    }))
-    .unwrap();
-    let hosts = std::fs::metadata(config.join("hosts.yml")).unwrap();
-    assert_eq!(hosts.permissions().mode() & 0o777, 0o600);
-    let out = run_gh(&path);
-    assert!(out.status.success(), "{out:?}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "real gh pr list\n");
+        token: "gho_1".into(),
+    });
+    gh::apply(&given).unwrap();
+    assert!(gh::signed_in());
+    for file in ["hosts.yml", "git-login"] {
+        let mode = std::fs::metadata(config.join(file)).unwrap().permissions();
+        assert_eq!(mode.mode() & 0o777, 0o600, "{file}");
+    }
+    for host in ["github.com", "gist.github.com"] {
+        let said = login_for(host);
+        assert!(
+            said.contains("username=octocat\npassword=gho_1\n"),
+            "{host}: {said}"
+        );
+    }
+    assert!(!login_for("gitlab.example").contains("gho_1"));
 
     gh::apply(&GhSignIn::Withheld {
-        why: "taken back".into(),
+        why: "signed out".into(),
     })
     .unwrap();
+    assert!(!gh::signed_in());
     assert!(!config.join("hosts.yml").exists());
-    assert_eq!(
-        String::from_utf8_lossy(&run_gh(&path).stderr),
-        "taken back\n"
-    );
+    assert!(!login_for("github.com").contains("gho_1"));
 }

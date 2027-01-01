@@ -19,12 +19,7 @@ fn fake_mise(bin: &Path, log: &Path) {
 }
 
 fn hub() -> HubAuth<'static> {
-    HubAuth {
-        url: "",
-        token: "",
-        git_token: "",
-        git_proxy: None,
-    }
+    HubAuth { url: "", token: "" }
 }
 
 fn app(project: ProjectId, script: &str) -> MachineSetup {

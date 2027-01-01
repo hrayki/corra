@@ -12,17 +12,6 @@ pub async fn handle(
     req: RunnerRequest,
     hub_url: &str,
     token: &str,
-    git_token: &str,
-) -> Result<Value> {
-    handle_with_git_proxy(req, hub_url, token, git_token, None, None).await
-}
-
-pub async fn handle_with_git_proxy(
-    req: RunnerRequest,
-    hub_url: &str,
-    token: &str,
-    git_token: &str,
-    git_proxy: Option<&str>,
     tokens: Option<crate::agent_token::Client>,
 ) -> Result<Value> {
     match req {
@@ -49,8 +38,6 @@ pub async fn handle_with_git_proxy(
                 crate::setup::HubAuth {
                     url: hub_url,
                     token,
-                    git_token,
-                    git_proxy,
                 },
                 force,
             )

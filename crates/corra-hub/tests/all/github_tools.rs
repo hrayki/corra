@@ -21,34 +21,6 @@ fn paged(all: Vec<Value>, asked: &Asked) -> Value {
     all.into_iter().skip(from).take(per_page).collect()
 }
 
-async fn pull() -> Json<Value> {
-    Json(json!({
-        "number": 7,
-        "state": "open",
-        "merged_at": null,
-        "title": "Add the thing",
-        "body": "What it does",
-        "user": { "login": "author" },
-        "head": { "ref": "feature", "sha": "a".repeat(40) },
-        "base": { "ref": "main" }
-    }))
-}
-
-async fn issue(Path(n): Path<u64>) -> Json<Value> {
-    let mut i = json!({
-        "number": n,
-        "state": "open",
-        "title": if n == 7 { "Add the thing" } else { "It breaks" },
-        "body": "What happens",
-        "user": { "login": "author" },
-        "comments": if n == 9 { 130 } else { 1 },
-    });
-    if n == 7 {
-        i["pull_request"] = json!({ "url": "https://api.github.com/repos/o/r/pulls/7" });
-    }
-    Json(i)
-}
-
 #[derive(Default)]
 enum Runs {
     #[default]
@@ -106,26 +78,6 @@ async fn statuses(Path(sha): Path<String>) -> Json<Value> {
     Json(json!({ "statuses": if sha == "older-ci" { failed } else { none } }))
 }
 
-async fn issues(asked: axum::extract::RawQuery) -> Json<Value> {
-    let asked = asked.0.unwrap_or_default();
-    let number = |key: &str| {
-        let value = asked.split('&').find_map(|kv| kv.strip_prefix(key));
-        value.and_then(|v| v.parse().ok()).unwrap()
-    };
-    let asked = [("per_page", number("per_page=")), ("page", number("page="))];
-    let all = (0..170)
-        .map(|n| {
-            let mut i = json!({ "number": 200 - n, "title": "t", "state": "open" });
-            if n < 120 {
-                i["pull_request"] = json!({});
-            }
-            i
-        })
-        .collect();
-    let asked = asked.map(|(k, v): (&str, usize)| (k.to_string(), v)).into();
-    Json(paged(all, &axum::extract::Query(asked)))
-}
-
 async fn workflow_runs(State(ci): State<Ci>) -> (StatusCode, Json<Value>) {
     let status = match ci.lock().unwrap().1 {
         Runs::Done => "completed",
@@ -143,60 +95,10 @@ async fn commit() -> Json<Value> {
     Json(json!({ "sha": "b".repeat(40) }))
 }
 
-async fn reviews() -> Json<Value> {
-    Json(json!([
-        { "user": { "login": "reviewer" }, "state": "CHANGES_REQUESTED", "body": "See the inline notes." }
-    ]))
-}
-
-async fn issue_comments(Path(n): Path<u64>, asked: Asked) -> Json<Value> {
-    if n == 9 {
-        let all = (1..=130).map(|n| json!({ "user": { "login": "watcher" }, "body": n }));
-        return Json(paged(all.collect(), &asked));
-    }
-    Json(json!([
-        { "user": { "login": "watcher" }, "body": "Looks close.", "created_at": "2026-12-01T10:00:00Z" }
-    ]))
-}
-
-async fn review_comments() -> Json<Value> {
-    Json(json!([
-        {
-            "id": 11,
-            "user": { "login": "reviewer" },
-            "path": "src/lib.rs",
-            "line": 12,
-            "original_line": 10,
-            "body": "Off by one here.",
-            "diff_hunk": "@@ -8,4 +8,6 @@"
-        },
-        {
-            "id": 12,
-            "user": { "login": "author" },
-            "path": "src/lib.rs",
-            "line": null,
-            "original_line": 10,
-            "body": "Fixed.",
-            "in_reply_to_id": 11
-        }
-    ]))
-}
-
-async fn setup() -> (tempfile::TempDir, HubRef, Thread) {
-    let (dir, hub, t, ..) = setup_with_ci().await;
-    (dir, hub, t)
-}
-
 async fn setup_with_ci() -> (tempfile::TempDir, HubRef, Thread, Ci, Counted) {
     let ci = Ci::default();
     let counted = Counted::default();
     let app = Router::new()
-        .route("/repos/o/r/pulls/7", get(pull))
-        .route("/repos/o/r/pulls/7/reviews", get(reviews))
-        .route("/repos/o/r/pulls/7/comments", get(review_comments))
-        .route("/repos/o/r/issues", get(issues))
-        .route("/repos/o/r/issues/{n}", get(issue))
-        .route("/repos/o/r/issues/{n}/comments", get(issue_comments))
         .route("/repos/o/r/commits/{sha}/check-runs", get(check_runs))
         .route("/repos/o/r/commits/{sha}/status", get(statuses))
         .route("/repos/o/r/commits/{sha}", get(commit))
@@ -265,69 +167,6 @@ async fn with_github(app: Router) -> (tempfile::TempDir, HubRef, Thread) {
 
 async fn call(hub: &HubRef, t: &Thread, action: &str, input: Value) -> anyhow::Result<Value> {
     corra_hub::tools::call(hub, new_id(), t.id, "turn", action, input).await
-}
-
-#[tokio::test]
-async fn a_pull_request_shows_inline_review_comments_beside_reviews_and_comments() {
-    let (_dir, hub, t) = setup().await;
-    let pr = call(&hub, &t, "github.view", json!({ "number": 7 }))
-        .await
-        .unwrap();
-    assert_eq!(pr["title"], "Add the thing");
-    assert_eq!(pr["reviews"][0]["by"], "reviewer");
-    assert_eq!(pr["reviews"][0]["state"], "CHANGES_REQUESTED");
-    assert_eq!(pr["comments"][0]["by"], "watcher");
-    assert_eq!(
-        pr["review_comments"],
-        json!([
-            { "id": 11, "by": "reviewer", "path": "src/lib.rs", "line": 12, "body": "Off by one here." },
-            { "id": 12, "by": "author", "path": "src/lib.rs", "line": 10, "body": "Fixed.", "in_reply_to_id": 11 }
-        ])
-    );
-}
-
-#[tokio::test]
-async fn viewing_a_number_shows_an_issue_as_an_issue_and_a_pull_request_with_its_reviews() {
-    let (_dir, hub, t) = setup().await;
-    let issue = call(&hub, &t, "github.view", json!({ "number": 8 }))
-        .await
-        .unwrap();
-    assert_eq!(issue["title"], "It breaks");
-    assert_eq!(issue["comments"][0]["by"], "watcher");
-    assert!(issue.get("reviews").is_none());
-    let pr = call(&hub, &t, "github.view", json!({ "number": "#7" }))
-        .await
-        .unwrap();
-    assert_eq!(pr["head_sha"], "a".repeat(40));
-}
-
-#[tokio::test]
-async fn issues_behind_a_page_of_pull_requests_are_listed_and_more_is_said() {
-    let (_dir, hub, t) = setup().await;
-    let ask = json!({ "what": "issues" });
-    let found = call(&hub, &t, "github.list", ask).await.unwrap();
-    let issues = found["issues"].as_array().unwrap();
-    assert_eq!((issues.len(), &found["more"]), (30, &json!(true)));
-    assert_eq!(issues[0]["number"], 80);
-    let ask = json!({ "what": "issues", "limit": 100 });
-    let found = call(&hub, &t, "github.list", ask).await.unwrap();
-    assert_eq!(found["issues"].as_array().unwrap().len(), 50);
-    assert!(found.get("more").is_none());
-}
-
-#[tokio::test]
-async fn a_long_issue_shows_its_newest_comments_and_counts_the_rest() {
-    let (_dir, hub, t) = setup().await;
-    let issue = call(&hub, &t, "github.view", json!({ "number": 9 }))
-        .await
-        .unwrap();
-    let shown = issue["comments"].as_array().unwrap();
-    assert_eq!(shown.len(), 50);
-    assert_eq!(
-        (&shown[0]["body"], &shown[49]["body"]),
-        (&json!(81), &json!(130))
-    );
-    assert_eq!(issue["comments_left_out"], 80);
 }
 
 #[tokio::test]
@@ -532,36 +371,4 @@ async fn a_github_that_never_answers_holds_up_no_reminder() {
         left.iter().all(|left| left.id != r.id)
     })
     .await;
-}
-
-#[tokio::test]
-async fn the_end_of_each_failed_jobs_log_comes_in_the_jobs_order_however_long_it_is() {
-    let jobs = || async {
-        let job = |id: u64, conclusion| json!({ "id": id, "name": id.to_string(), "conclusion": conclusion });
-        Json(json!({ "jobs": [job(1, "failure"), job(2, "success"), job(3, "failure")] }))
-    };
-    let log = |Path(id): Path<u64>| async move {
-        (0..60_000 * id)
-            .map(|n| format!("2026-12-01T00:00:00.0000000Z job {id} said line {n} of its log\n"))
-            .collect::<String>()
-    };
-    let app = Router::new()
-        .route("/repos/o/r/actions/runs/5/jobs", get(jobs))
-        .route("/repos/o/r/actions/jobs/{id}/logs", get(log));
-    let (_dir, hub, t) = with_github(app).await;
-    let logs = call(&hub, &t, "github.run.logs", json!({ "run_id": 5 }))
-        .await
-        .unwrap();
-    let logs = logs.as_array().unwrap();
-    assert_eq!(logs.len(), 2);
-    for (log, job, first, last) in [
-        (&logs[0], "1", 59_700, 59_999),
-        (&logs[1], "3", 179_700, 179_999),
-    ] {
-        assert_eq!(log["job"], job);
-        let tail: Vec<&str> = log["log_tail"].as_str().unwrap().lines().collect();
-        assert_eq!(tail.len(), 300);
-        assert_eq!(tail[0], format!("job {job} said line {first} of its log"));
-        assert_eq!(tail[299], format!("job {job} said line {last} of its log"));
-    }
 }

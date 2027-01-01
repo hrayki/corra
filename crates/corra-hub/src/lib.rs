@@ -16,7 +16,6 @@ pub mod find;
 pub mod follow;
 pub mod github;
 pub mod github_auth;
-pub mod gitproxy;
 mod held_images;
 pub mod hub;
 pub mod import;
@@ -26,6 +25,7 @@ pub mod machine_usage;
 pub mod manage;
 pub mod model_prices;
 pub mod notify;
+pub mod older_git;
 pub mod own;
 pub mod phone;
 pub mod pricing;
@@ -155,7 +155,7 @@ fn routes() -> Router<AppState> {
             "/runner/blob/{thread}/{sha256}",
             axum::routing::put(files::put_image),
         )
-        .route("/git/{*path}", get(gitproxy::proxy).post(gitproxy::proxy))
+        .route("/git/{*path}", get(older_git::relay).post(older_git::relay))
         .layer(axum::extract::DefaultBodyLimit::max(256 << 20));
     let streams = Router::new()
         .route(

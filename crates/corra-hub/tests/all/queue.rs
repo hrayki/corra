@@ -869,13 +869,13 @@ async fn a_long_turn_is_closed_and_its_old_request_answered_however_many_events_
     let asking = {
         let hub = hub.clone();
         tokio::spawn(async move {
-            hub.ask(thread, "a", "github.pr_merge", &serde_json::json!({}))
+            hub.ask_secret(thread, "a", "API_KEY", "to deploy")
                 .await
                 .unwrap()
         })
     };
     let h = &hub;
-    crate::until(&hub, "the merge asking", move || async move {
+    crate::until(&hub, "the secret asking", move || async move {
         !h.db().open_requests(thread).await.unwrap().is_empty()
     })
     .await;
@@ -900,13 +900,10 @@ async fn a_long_turn_is_closed_and_its_old_request_answered_however_many_events_
         .await
         .unwrap();
     }
-    hub.respond(thread, id.clone(), RequestResponse::Allow { always: false })
+    hub.respond(thread, id.clone(), RequestResponse::Deny { message: None })
         .await
         .unwrap();
-    assert!(matches!(
-        asking.await.unwrap(),
-        RequestResponse::Allow { .. }
-    ));
+    assert_eq!(asking.await.unwrap(), None);
     assert!(
         hub.close_open_turn(thread).await.unwrap(),
         "the turn was left open"

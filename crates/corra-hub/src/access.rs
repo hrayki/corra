@@ -18,12 +18,11 @@ pub fn def() -> ToolDef {
         |what: &str| json!({ "type": "array", "items": { "type": "string" }, "description": what });
     ToolDef {
         action: ACCESS_REQUEST.into(),
-        description: "Ask the user to let this thread use something for a while: an env var saved in Corra, a GitHub repo, or a paired computer. Try it before secret.request, since Corra may already keep the key. One card covers everything named, so ask at once for what belongs together, at most 5 things. Returns at once: carry on, and a message tells you the answer and how to use it, and another when it has ended. A wrong name is refused with close matches, if any. A no, or the user ending it early, holds for the whole project and every thread this one started or was started by: don't ask for the same thing again unless the user writes to you.".into(),
+        description: "Ask the user to let this thread use something for a while: an env var saved in Corra, or a paired computer. Try it before secret.request, since Corra may already keep the key. One card covers everything named, so ask at once for what belongs together, at most 5 things. Returns at once: carry on, and a message tells you the answer and how to use it, and another when it has ended. A wrong name is refused with close matches, if any. A no, or the user ending it early, holds for the whole project and every thread this one started or was started by: don't ask for the same thing again unless the user writes to you.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "env": names("Saved env vars, each by its label or its variable, like CLOUD_API_TOKEN."),
-                "repos": names("GitHub repos as exact owner/name, to fetch, push branches to where the hub's account can, and use with the github tools."),
                 "computers": names("Paired computers by name, to start threads on and to message, stop and read those threads, and no others there. They start in an empty folder, read files without asking and ask before they change anything. Once the access ends you can't read them."),
                 "why": { "type": "string", "description": "One line the user sees as your words: what you'll do with it." },
                 "hours": { "type": "integer", "description": "How long you need it, 1 to 24. Defaults to 2." }
@@ -231,72 +230,6 @@ async fn env_named(hub: &HubRef, p: &Project, name: &str) -> Result<AccessThing>
     })
 }
 
-const NOT_ALL: &str = "At least one of these repos can't be asked for: the hub's GitHub sign-in doesn't reach it under that name, the project has it, or the user said no to it. Give each exactly, as owner/name.";
-
-async fn repos_named(
-    hub: &HubRef,
-    t: &Thread,
-    p: &Project,
-    names: &[String],
-) -> Result<Vec<AccessThing>> {
-    let mut found = vec![];
-    let mut failed = false;
-    for name in names {
-        match crate::github::reachable(hub, name).await {
-            Ok(repo) => found.extend(repo),
-            Err(e) => {
-                tracing::warn!("couldn't ask GitHub about a repo: {e:#}");
-                failed = true;
-            }
-        }
-    }
-    if failed {
-        bail!("GitHub can't say right now which repos the hub reaches. Try again in a moment.");
-    }
-    if found.len() < names.len() {
-        let [name] = names else {
-            bail!(NOT_ALL);
-        };
-        let repos = crate::github::list_repos(hub).await?;
-        let public = repos.into_iter().filter(|r| !r.private);
-        let near = close_to(
-            name,
-            public.map(|r| (r.full_name.clone(), vec![r.full_name])),
-        );
-        bail!(
-            "The hub's GitHub sign-in reaches no repo called {name}; give it exactly, as owner/name.{near}"
-        );
-    }
-    let found: Vec<AccessThing> = found
-        .into_iter()
-        .map(|r| AccessThing::Repo {
-            repo: r.repo,
-            push: r.push,
-        })
-        .collect();
-    let mut free = found.iter().try_for_each(|r| not_own(p, r.named()));
-    if free.is_ok() {
-        free = hub.may_ask_for(t.id, &found).await;
-    }
-    match free {
-        Err(_) if names.len() > 1 => bail!(NOT_ALL),
-        Err(e) => Err(e),
-        Ok(()) => Ok(found),
-    }
-}
-
-fn not_own(p: &Project, repo: &str) -> Result<()> {
-    let has = |r: &Repo| {
-        r.github
-            .as_deref()
-            .is_some_and(|g| g.eq_ignore_ascii_case(repo))
-    };
-    if p.repos.iter().any(has) {
-        bail!("{repo} is one of this project's repos already");
-    }
-    Ok(())
-}
-
 async fn computer_named(hub: &HubRef, t: &Thread, name: &str) -> Result<AccessThing> {
     let computers = hub.computers().await?;
     let mut named = computers
@@ -331,33 +264,17 @@ async fn computer_named(hub: &HubRef, t: &Thread, name: &str) -> Result<AccessTh
 fn var_of(things: &[AccessThing]) -> impl Iterator<Item = &str> {
     things.iter().filter_map(|t| match t {
         AccessThing::Env { var, .. } => Some(var.as_str()),
-        AccessThing::Repo { .. } | AccessThing::Computer { .. } => None,
+        AccessThing::Computer { .. } => None,
     })
 }
 
 pub fn can_be_always(p: &Project, things: &[AccessThing], saved: &[EnvSecret]) -> bool {
-    let short = |full: &str| full.rsplit('/').next().unwrap_or(full).to_lowercase();
-    let mut names: Vec<String> = vec![];
     things.iter().all(|t| match t {
         AccessThing::Computer { .. } => false,
         AccessThing::Env { key, var, .. } => !p
             .env
             .iter()
             .any(|k| k != key && saved.iter().any(|e| e.key == *k && e.var == *var)),
-        AccessThing::Repo { repo, .. } => {
-            let name = short(repo);
-            let taken = p.allow_main
-                || names.contains(&name)
-                || p.repos.iter().any(|r| {
-                    r.name.to_lowercase() == name
-                        && !r
-                            .github
-                            .as_deref()
-                            .is_some_and(|g| g.eq_ignore_ascii_case(repo))
-                });
-            names.push(name);
-            !taken
-        }
     })
 }
 
@@ -368,14 +285,10 @@ pub async fn request(
     turn: &str,
     input: &Value,
 ) -> Result<Value> {
-    let (env, repos, computers) = (
-        names_in(input, "env")?,
-        names_in(input, "repos")?,
-        names_in(input, "computers")?,
-    );
-    let count = env.len() + repos.len() + computers.len();
+    let (env, computers) = (names_in(input, "env")?, names_in(input, "computers")?);
+    let count = env.len() + computers.len();
     if count == 0 {
-        bail!("name what you need in env, repos or computers");
+        bail!("name what you need in env or computers");
     }
     if count > MAX_THINGS {
         bail!("one request holds at most {MAX_THINGS} things");
@@ -406,18 +319,7 @@ pub async fn request(
     if let Some(twice) = vars.windows(2).find(|w| w[0] == w[1]) {
         bail!("two of these set {}; ask for one", twice[0]);
     }
-    let mut known = things.clone();
-    for name in &repos {
-        let repo = name.trim_end_matches(".git").to_string();
-        not_own(p, &repo)?;
-        known.push(AccessThing::Repo { repo, push: false });
-    }
-    hub.may_ask_for(t.id, &known).await?;
-    for repo in repos_named(hub, t, p, &repos).await? {
-        if !things.contains(&repo) {
-            things.push(repo);
-        }
-    }
+    hub.may_ask_for(t.id, &things).await?;
     let always = can_be_always(p, &things, &hub.env_secrets().await?);
     let ask = AccessAsk {
         project: p.name.clone(),
@@ -478,15 +380,9 @@ fn missing_line(vars: &[&str], why: &anyhow::Error) -> String {
     )
 }
 
-fn other_lines(ask: &AccessAsk, hub_url: &str) -> Vec<String> {
+fn other_lines(ask: &AccessAsk) -> Vec<String> {
     let line = |t: &AccessThing| match t {
         AccessThing::Env { .. } => None,
-        AccessThing::Repo { repo, push: true } => Some(format!(
-            "{repo}: clone it from {hub_url}/git/{repo}.git, push branches, and name it as repo in the github tools. Its default branch, tags and merges wait for the user's yes."
-        )),
-        AccessThing::Repo { repo, push: false } => Some(format!(
-            "{repo}: clone it from {hub_url}/git/{repo}.git and name it as repo in the github tools. The hub's GitHub account can't push to it."
-        )),
         AccessThing::Computer { name, .. } => Some(format!(
             "{name}: threads.start with on: \"{name}\", and threads.send, threads.stop and threads.read on the threads you start there, no others. They start in an empty folder and ask before they change anything. Once this ends you can't read them."
         )),
@@ -497,7 +393,6 @@ fn other_lines(ask: &AccessAsk, hub_url: &str) -> Vec<String> {
 pub fn how_to_use(
     ask: &AccessAsk,
     file: Option<&str>,
-    hub_url: &str,
     placed: Result<(), &anyhow::Error>,
 ) -> Vec<String> {
     let vars: Vec<&str> = var_of(&ask.things).collect();
@@ -506,7 +401,7 @@ pub fn how_to_use(
         (Some(_), Err(why)) => vec![missing_line(&vars, why)],
         (None, _) => vec![],
     };
-    lines.extend(other_lines(ask, hub_url));
+    lines.extend(other_lines(ask));
     lines
 }
 
@@ -514,7 +409,6 @@ pub fn with_how(
     ask: &AccessAsk,
     always: bool,
     file: Option<&str>,
-    hub_url: &str,
     placed: Result<(), &anyhow::Error>,
 ) -> String {
     let vars: Vec<&str> = var_of(&ask.things).collect();
@@ -535,22 +429,10 @@ pub fn with_how(
         (Some(_), Err(why)) => lines.push(missing_line(&vars, why)),
         (None, _) => {}
     }
-    lines.extend(if always {
-        joined_lines(ask)
-    } else {
-        other_lines(ask, hub_url)
-    });
+    if !always {
+        lines.extend(other_lines(ask));
+    }
     listed(&heading(ask, always), &lines)
-}
-
-fn joined_lines(ask: &AccessAsk) -> Vec<String> {
-    let line = |t: &AccessThing| match t {
-        AccessThing::Repo { repo, .. } => Some(format!(
-            "{repo} is one of the project's repos, and Corra clones it into the project folder."
-        )),
-        AccessThing::Env { .. } | AccessThing::Computer { .. } => None,
-    };
-    ask.things.iter().filter_map(line).collect()
 }
 
 fn heading(ask: &AccessAsk, always: bool) -> String {
@@ -616,7 +498,6 @@ pub fn told(ask: &AccessAsk, what: Told) -> String {
                 let are = if vars.len() == 1 { "is" } else { "are" };
                 lines.push(format!("{} {are} in your environment.", vars.join(", ")));
             }
-            lines.extend(joined_lines(ask));
             listed(&heading(ask, true), &lines)
         }
         Told::Refused => format!("[corra] The user said no to {names}. {NOT_AGAIN}"),

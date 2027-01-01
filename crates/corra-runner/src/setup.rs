@@ -11,8 +11,6 @@ use crate::paths::expand;
 pub struct HubAuth<'a> {
     pub url: &'a str,
     pub token: &'a str,
-    pub git_token: &'a str,
-    pub git_proxy: Option<&'a str>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -35,17 +33,10 @@ pub async fn prepare(setup: &MachineSetup, hub: HubAuth<'_>, force: bool) -> Res
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    let env = setup_env(setup, &root, &hub);
+    let env = setup_env(setup, &root);
     let mut log = String::new();
     let work = async {
-        let problems = crate::git::ensure_repos_with_proxy(
-            &root,
-            hub.url,
-            hub.git_token,
-            hub.git_proxy,
-            &setup.repos,
-        )
-        .await;
+        let problems = crate::git::ensure_repos(&root, &setup.repos).await;
         for p in &problems {
             line(&mut log, p);
         }
@@ -92,9 +83,8 @@ fn line(log: &mut String, text: &str) {
     log.push('\n');
 }
 
-fn setup_env(setup: &MachineSetup, root: &Path, hub: &HubAuth<'_>) -> Vec<(String, String)> {
+fn setup_env(setup: &MachineSetup, root: &Path) -> Vec<(String, String)> {
     let mut env = setup.env.clone();
-    env.extend(crate::git::proxy_env_pairs(hub.url, hub.git_proxy, None));
     env.push(("CORRA_PROJECT".into(), setup.name.clone()));
     env.push((
         "CORRA_PROJECT_DIR".into(),
@@ -102,7 +92,10 @@ fn setup_env(setup: &MachineSetup, root: &Path, hub: &HubAuth<'_>) -> Vec<(Strin
     ));
     env.push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
     env.push(("MISE_YES".into(), "1".into()));
-    if let Some(path) = crate::paths::with_mise_shims(std::env::var_os("PATH")) {
+    let path = crate::paths::with_mise_shims(std::env::var_os("PATH"));
+    if crate::gh::signed_in() {
+        env.extend(crate::git::with_github(path));
+    } else if let Some(path) = path {
         env.push(("PATH".into(), path.to_string_lossy().to_string()));
     }
     env

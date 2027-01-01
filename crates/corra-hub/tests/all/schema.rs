@@ -127,6 +127,12 @@ async fn computers_without_a_project(path: &Path) -> i64 {
     .unwrap()
 }
 
+fn github_approvals(path: &Path) -> i64 {
+    let asked = "SELECT count(*) FROM approvals WHERE action IN ('git.push', 'github.pr.merge')";
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.query_row(asked, [], |r| r.get(0)).unwrap()
+}
+
 fn seeded_prices(path: &Path) -> i64 {
     rusqlite::Connection::open(path)
         .unwrap()
@@ -217,6 +223,11 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         before.remove("swarms");
         before.remove("limit_readings");
         before.remove("base_images");
+        before.remove("push_grants");
+        before.remove("default_branches");
+        if let Some(approvals) = before.get_mut("approvals") {
+            *approvals -= github_approvals(&path);
+        }
         let workers = before.remove("swarm_workers");
         let seeds = match before.contains_key("model_prices") {
             true => seeded_prices(&path),
@@ -322,7 +333,7 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     assert_eq!((p.kind.as_deref(), p.size.as_str()), (Some("vm"), "4x8"));
     assert_eq!(p.repos[0].github.as_deref(), Some("o/r"));
     assert_eq!(p.env, ["FOO"]);
-    assert!(p.allow_main && p.trusted);
+    assert!(p.trusted);
     assert_eq!(p.settings.permission_mode.as_deref(), Some("acceptEdits"));
 
     let machines = hub.db().machines().await.unwrap();
@@ -371,7 +382,7 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
             }
         })
         .unwrap();
-    assert_eq!(hub.approval(&asked).await.unwrap().action, "git.push");
+    assert!(hub.approval(&asked).await.is_none());
     assert!(events.iter().any(|e| matches!(
         &e.event,
         Event::Notice { text, .. } if text == "started a swarm"
@@ -859,7 +870,7 @@ fn put_thread_records_in_kv(path: &Path) -> (ThreadId, ThreadId, ThreadId) {
         ),
         (
             "approval:a-old".into(),
-            json!({ "thread": lead, "turn": "t1", "action": "git.push" }).to_string(),
+            json!({ "thread": lead, "turn": "t1", "action": "secret.request" }).to_string(),
         ),
     ];
     for (key, value) in rows {
@@ -886,7 +897,7 @@ async fn thread_records_kept_beside_their_threads_move_into_them() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(approval, ("git.push".to_string(), "null".to_string()));
+    assert_eq!(approval, ("secret.request".to_string(), "null".to_string()));
     let inputs: Vec<String> = c
         .prepare("SELECT input FROM queue ORDER BY seq")
         .unwrap()
@@ -1258,11 +1269,6 @@ async fn the_last_kv_records_move_into_tables_and_the_rest_is_dropped() {
     assert_eq!(reading.windows[0].used_pct, Some(40.0));
     assert!(!hub.first_send("fresh").await);
     assert!(hub.first_send("stale").await);
-    assert_eq!(strings("SELECT key FROM push_grants"), ["fresh"]);
-    assert_eq!(
-        strings("SELECT branch FROM default_branches WHERE repo = 'o/r'"),
-        ["trunk"]
-    );
 }
 
 #[tokio::test]
@@ -1971,6 +1977,80 @@ async fn a_merge_asked_before_the_yes_covered_its_base_has_to_be_asked_again() {
     drop(c);
     let hub = migrate(dir.path()).await;
     assert!(hub.approval(&id).await.is_none());
+}
+
+#[tokio::test]
+async fn what_waited_on_a_yes_for_github_goes_and_other_access_stays() {
+    let dir = fixture_of("corra-v87.db");
+    let path = dir.path().join("corra.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let thread: String = c
+        .query_row(
+            "SELECT id FROM threads WHERE settled_at IS NULL AND hidden_at IS NULL LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let repo = json!({ "kind": "repo", "repo": "o/r", "push": true });
+    let env = json!({ "kind": "env", "key": "k", "label": "Stripe", "var": "STRIPE_KEY" });
+    let ask = |things: &[&Value]| json!({ "project": "p", "things": things, "why": "w", "hours": 2, "always": false });
+    for (id, action, input) in [
+        ("push", "git.push", json!({})),
+        ("merge", "github.pr.merge", json!({})),
+        ("secret", "secret.request", json!({})),
+        ("repo", "access.request", ask(&[&env, &repo])),
+        ("env", "access.request", ask(&[&env])),
+    ] {
+        c.execute(
+            "INSERT INTO approvals (id, thread, turn, action, input) VALUES (?1, ?2, 't', ?3, ?4)",
+            rusqlite::params![format!("mine-{id}"), thread, action, input.to_string()],
+        )
+        .unwrap();
+    }
+    for (id, things) in [("both", vec![&env, &repo]), ("repo", vec![&repo])] {
+        c.execute(
+            "INSERT INTO access_grants (request, thread, ask, always, at, until) VALUES (?1, ?2, ?3, 0, 1, ?4)",
+            rusqlite::params![format!("mine-{id}"), thread, ask(&things).to_string(), i64::MAX],
+        )
+        .unwrap();
+    }
+    let asked = json!({ "id": "x", "turn": "t", "request": { "type": "hub_action", "action": "access.request", "input": ask(&[&repo, &env]) } });
+    c.execute(
+        "INSERT INTO events (thread, seq, ts, kind, data) SELECT ?1, last_seq + 1, 1, 'request', ?2 FROM threads WHERE id = ?1",
+        [&thread, &asked.to_string()],
+    )
+    .unwrap();
+    drop(Db::open(&path, corra_hub::db::Checkpoints::Sqlite, || {}).unwrap());
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let strings = |q: &str| -> Vec<String> {
+        let mut found = c.prepare(q).unwrap();
+        let found = found.query_map([], |r| r.get(0)).unwrap();
+        found.map(Result::unwrap).collect()
+    };
+    assert_eq!(
+        strings("SELECT id FROM approvals WHERE id LIKE 'mine-%' ORDER BY id"),
+        ["mine-env", "mine-secret"]
+    );
+    assert_eq!(
+        strings("SELECT request FROM access_grants WHERE request LIKE 'mine-%'"),
+        ["mine-both"]
+    );
+    let kept = strings("SELECT ask ->> '$.things' FROM access_grants WHERE request = 'mine-both'");
+    assert_eq!(
+        serde_json::from_str::<Value>(&kept[0]).unwrap(),
+        json!([env])
+    );
+    let shown =
+        strings("SELECT data ->> '$.request.input' FROM events WHERE data ->> '$.id' = 'x'");
+    let shown: AccessAsk = serde_json::from_str(&shown[0]).unwrap();
+    assert_eq!(
+        shown
+            .things
+            .iter()
+            .map(AccessThing::named)
+            .collect::<Vec<_>>(),
+        ["o/r", "Stripe"]
+    );
 }
 
 #[tokio::test]

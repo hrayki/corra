@@ -169,7 +169,6 @@ impl Runner {
             script: String::new(),
             script_by: Default::default(),
             env: vec![],
-            allow_main: false,
             trusted: false,
             created_at: 0,
         }
@@ -529,9 +528,8 @@ impl Runner {
     pub(super) fn spawn_local_request(&self, client: Client, req: RunnerRequest) {
         let hub_url = self.hub_url.clone();
         let token = self.hub_token.clone();
-        let git_token = self.git_token();
         tokio::spawn(async move {
-            client.answer(files::handle(req, &hub_url, &token, &git_token).await);
+            client.answer(files::handle(req, &hub_url, &token, None).await);
         });
     }
 }

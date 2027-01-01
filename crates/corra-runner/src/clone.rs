@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Result;
 use tokio::process::Command;
 
-use crate::git::{EMPTY_TREE, STALLED_FOR_A_MINUTE, apply_git_env, git, hub_remote_base};
+use crate::git::{EMPTY_TREE, STALLED_FOR_A_MINUTE, git, through_a_hub, with_github};
 
 const HIDDEN: &str = ".corra-clone-";
 
@@ -15,10 +15,6 @@ const TRIES: u64 = 3;
 pub struct Wanted<'a> {
     pub gh: &'a str,
     pub url: &'a str,
-    pub hub: &'a str,
-    pub key: &'a str,
-    pub header: &'a str,
-    pub git_proxy: Option<&'a str>,
 }
 
 struct Hidden {
@@ -97,7 +93,7 @@ pub async fn clone(dir: &Path, want: &Wanted<'_>) -> Option<String> {
     };
     let repo = hidden.repo();
     if let Err(why) = tried(&repo, want, Some(&hidden)).await {
-        return Some(format!("couldn't clone {}: {why}", want.gh));
+        return Some(not_cloned(want, &why));
     }
     let to = dir.clone();
     let named = tokio::task::spawn_blocking(move || give_name(&hidden, &to)).await;
@@ -144,7 +140,16 @@ fn give_name(hidden: &Hidden, dir: &Path) -> std::io::Result<()> {
 
 async fn clone_in_place(dir: &Path, want: &Wanted<'_>) -> Option<String> {
     let why = tried(dir, want, None).await.err()?;
-    Some(format!("couldn't clone {}: {why}", want.gh))
+    Some(not_cloned(want, &why))
+}
+
+fn not_cloned(want: &Wanted<'_>, why: &str) -> String {
+    let hint = if crate::gh::signed_in() {
+        ""
+    } else {
+        "\nThe hub isn't signed in to GitHub. If the repo is private, sign in under Settings › Accounts."
+    };
+    format!("couldn't clone {}: {why}{hint}", want.gh)
 }
 
 async fn tried(to: &Path, want: &Wanted<'_>, hidden: Option<&Hidden>) -> Result<(), String> {
@@ -156,15 +161,16 @@ async fn tried(to: &Path, want: &Wanted<'_>, hidden: Option<&Hidden>) -> Result<
             tokio::time::sleep(Duration::from_secs(2 * attempt)).await;
         }
         let mut cmd = Command::new("git");
-        cmd.arg("-c")
-            .arg(format!("{}={}", want.key, want.header))
-            .args(STALLED_FOR_A_MINUTE)
+        cmd.args(STALLED_FOR_A_MINUTE)
             .arg("clone")
             .arg("--quiet")
             .arg(want.url)
             .arg(to)
+            .env("GIT_TERMINAL_PROMPT", "0")
             .kill_on_drop(true);
-        apply_git_env(&mut cmd, want.hub, want.git_proxy, None);
+        if crate::gh::signed_in() {
+            cmd.envs(with_github(std::env::var_os("PATH")));
+        }
         if let Some(held) = hidden.map(|h| h.held.as_raw_fd()) {
             unsafe {
                 cmd.pre_exec(move || match libc::fcntl(held, libc::F_SETFD, 0) {
@@ -174,12 +180,7 @@ async fn tried(to: &Path, want: &Wanted<'_>, hidden: Option<&Hidden>) -> Result<
             }
         }
         match cmd.output().await {
-            Ok(o) if o.status.success() => {
-                if let Err(e) = git(to, &["config", want.key, want.header], &[]).await {
-                    tracing::warn!("couldn't set {} in {}: {e:#}", want.key, to.display());
-                }
-                return Ok(());
-            }
+            Ok(o) if o.status.success() => return Ok(()),
             Ok(o) => last = String::from_utf8_lossy(&o.stderr).trim().to_string(),
             Err(e) => {
                 last = format!("couldn't run git: {e}");
@@ -281,9 +282,8 @@ impl Half<'_> {
         let origin = config
             .lines()
             .find_map(|l| l.strip_prefix("remote.origin.url="));
-        let ours = origin.is_some_and(|origin| {
-            origin == self.want.url || hub_remote_base(origin, self.want.gh).is_some()
-        });
+        let ours = origin
+            .is_some_and(|origin| origin == self.want.url || through_a_hub(origin, self.want.gh));
         if !ours {
             return false;
         }

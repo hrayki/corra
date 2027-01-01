@@ -201,7 +201,7 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
     );
     let auth = super::auth::auth_for(&ctx.spec.agent_env, ctx.tokens.clone())?;
     let mut cmd = client::command(&bin, &ctx.cwd, &ctx.spec.agent_env, &auth, telemetry_off);
-    crate::agents::session_env_with_thread(&mut cmd, ctx, Some(ctx.spec.thread));
+    crate::agents::session_env(&mut cmd, ctx);
     let rec = crate::agents::record::Recorder::open(
         ctx.spec.thread,
         json!({ "agent": "codex", "settings": ctx.spec.settings }),

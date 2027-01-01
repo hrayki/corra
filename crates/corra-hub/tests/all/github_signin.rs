@@ -13,7 +13,7 @@ use corra_hub::hub::{Hub, HubRef, NewProject, Outbound};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
 use corra_proto::app::{AppCall, HubToApp};
-use corra_proto::runner::{GhSignIn, HubMsg, RunnerRequest};
+use corra_proto::runner::{GhSignIn, HubMsg};
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -736,98 +736,6 @@ async fn machine(
         .id
 }
 
-async fn idle_thread(hub: &HubRef, project: ProjectId, name: &str) -> Thread {
-    let m = machine(hub, name, "modal", Some(project)).await;
-    let t = thread_on_machine(project, m);
-    hub.db().insert_thread(&t).await.unwrap();
-    t
-}
-
-async fn ops_and_web(hub: &HubRef) -> (Project, Project) {
-    let new = |name: &str, trusted: bool| NewProject {
-        name: name.into(),
-        provider: Some("modal".into()),
-        trusted,
-        ..Default::default()
-    };
-    (
-        hub.create_project(new("ops", true)).await.unwrap(),
-        hub.create_project(new("web", false)).await.unwrap(),
-    )
-}
-
-async fn settle(hub: &HubRef, t: &Thread, settled: bool) {
-    hub.change_thread(
-        t.id,
-        corra_hub::hub::ThreadChange {
-            settled: Some(settled),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-}
-
-fn thread_on_machine(project: ProjectId, machine: MachineId) -> Thread {
-    let now = now_ms();
-    Thread {
-        id: new_id(),
-        project,
-        title: "t".into(),
-        agent: AgentKind::Claude,
-        machine: Some(machine),
-        session_id: None,
-        cwd: "~".into(),
-        settings: AgentSettings::default(),
-        status: ThreadStatus::Idle,
-        last_seq: 0,
-        last_reply_seq: 0,
-        seen_seq: 0,
-        created_at: now,
-        updated_at: now,
-        pinned_at: None,
-        settled_at: None,
-        hidden_at: None,
-        started_by: None,
-        started_in: None,
-        nested: false,
-        worktree: None,
-    }
-}
-
-async fn runner(hub: &HubRef, t: &Thread) -> tokio::sync::mpsc::UnboundedReceiver<HubMsg> {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    hub.attach_runner(t.machine.unwrap(), tx, std::collections::HashSet::new())
-        .await;
-    rx
-}
-
-async fn until_prompt(
-    hub: &HubRef,
-    t: &Thread,
-    rx: &mut tokio::sync::mpsc::UnboundedReceiver<HubMsg>,
-) -> (Vec<String>, StartSpec) {
-    let mut github = vec![];
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
-            .await
-            .expect("the prompt arrives")
-            .unwrap();
-        if let HubMsg::Github { sign_in } = msg {
-            github.push(held(sign_in));
-        } else if let HubMsg::Prompt { spec, .. } = msg {
-            return (github, *spec);
-        } else if let HubMsg::Request { id, body } = msg {
-            let answer = if matches!(body, RunnerRequest::Title { .. }) {
-                json!({ "title": "" })
-            } else {
-                json!({ "ok": true, "log": "" })
-            };
-            hub.resolve_pending(t.machine.unwrap(), id, Ok(answer));
-        }
-    }
-}
-
 const WITHHELD: &str = "withheld";
 
 fn held(sign_in: GhSignIn) -> String {
@@ -840,7 +748,12 @@ fn held(sign_in: GhSignIn) -> String {
 fn github_sent(rx: &mut tokio::sync::mpsc::UnboundedReceiver<HubMsg>) -> Vec<String> {
     let mut seen = vec![];
     while let Ok(m) = rx.try_recv() {
-        if let HubMsg::Github { sign_in } = m {
+        if let HubMsg::Github { sign_in }
+        | HubMsg::Welcome {
+            github: Some(sign_in),
+            ..
+        } = m
+        {
             seen.push(held(sign_in));
         }
     }
@@ -848,136 +761,24 @@ fn github_sent(rx: &mut tokio::sync::mpsc::UnboundedReceiver<HubMsg>) -> Vec<Str
 }
 
 #[tokio::test]
-async fn a_machine_holds_the_github_sign_in_only_while_its_open_threads_are_all_managers() {
+async fn every_machine_gets_the_github_sign_in_and_hears_when_it_changes() {
     let (_dir, hub, fake) = rig().await;
     store(&hub, &fake, 60_000, 86_400_000).await;
-    let (ops, web) = ops_and_web(&hub).await;
-    let laptop = machine(&hub, "laptop", EXISTING_PROVIDER, None).await;
-    let manager = thread_on_machine(ops.id, laptop);
-    let neighbour = thread_on_machine(web.id, laptop);
-    for t in [&manager, &neighbour] {
-        hub.db().insert_thread(t).await.unwrap();
-    }
-    let elsewhere = idle_thread(&hub, web.id, "web-m").await;
-    let mut shared = runner(&hub, &manager).await;
-    let mut other = runner(&hub, &elsewhere).await;
+    let (tx, mut cloud) = tokio::sync::mpsc::unbounded_channel();
+    let m = machine(&hub, "cloud", "modal", None).await;
+    hub.runner_hello(m, 1, &tx, super::access::hello())
+        .await
+        .unwrap();
+    let welcome = github_sent(&mut cloud);
+    assert_eq!(welcome, ["octocat ghu_1"]);
 
-    hub.send(
-        manager.id,
-        vec![InputPart::Text { text: "hi".into() }],
-        None,
-        false,
-    )
-    .await
-    .unwrap();
-    let (github, spec) = until_prompt(&hub, &manager, &mut shared).await;
-    assert!(spec.github_sign_in);
-    assert!(github.is_empty(), "a normal thread is open on the machine");
-    assert!(!hub.holds_github(manager.machine.unwrap()).await.unwrap());
-
-    settle(&hub, &neighbour, true).await;
-    assert_eq!(github_sent(&mut shared), ["octocat ghu_1"]);
     assert_eq!(github_auth::token(&hub).await.unwrap(), "ghu_2");
-    assert_eq!(github_sent(&mut shared), ["octocat ghu_2"]);
+    assert_eq!(github_sent(&mut cloud), ["octocat ghu_2"]);
+    assert_eq!(github_auth::token(&hub).await.unwrap(), "ghu_2");
+    assert!(github_sent(&mut cloud).is_empty());
 
-    settle(&hub, &neighbour, false).await;
-    assert_eq!(github_sent(&mut shared), [WITHHELD]);
-    settle(&hub, &neighbour, true).await;
-    assert_eq!(github_sent(&mut shared), ["octocat ghu_2"]);
-    settle(&hub, &manager, true).await;
-    assert_eq!(github_sent(&mut shared), [WITHHELD]);
-    settle(&hub, &manager, false).await;
-    assert_eq!(github_sent(&mut shared), ["octocat ghu_2"]);
     corra_hub::calls::exec_call(&hub, AppCall::GithubSignOut)
         .await
         .unwrap();
-    assert_eq!(github_sent(&mut shared), [WITHHELD]);
-
-    hub.change_project(
-        ops.id,
-        corra_hub::hub::ProjectChange {
-            trusted: Some(false),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(github_sent(&mut shared), [WITHHELD]);
-    assert!(
-        github_sent(&mut other).iter().all(|h| h == WITHHELD),
-        "a machine with no manager thread never gets the sign-in"
-    );
-}
-
-#[tokio::test]
-async fn a_settled_thread_mid_turn_keeps_the_github_sign_in_away() {
-    let (_dir, hub, fake) = rig().await;
-    store(&hub, &fake, 60_000, 86_400_000).await;
-    let (ops, web) = ops_and_web(&hub).await;
-    let laptop = machine(&hub, "laptop", EXISTING_PROVIDER, None).await;
-    let manager = thread_on_machine(ops.id, laptop);
-    let mut busy = thread_on_machine(web.id, laptop);
-    busy.status = ThreadStatus::Running;
-    for t in [&manager, &busy] {
-        hub.db().insert_thread(t).await.unwrap();
-    }
-    let mut rx = runner(&hub, &manager).await;
-
-    settle(&hub, &busy, true).await;
-    assert!(github_sent(&mut rx).is_empty());
-    assert!(
-        !hub.holds_github(laptop).await.unwrap(),
-        "its turn still runs"
-    );
-
-    hub.append(
-        busy.id,
-        None,
-        now_ms(),
-        Event::TurnCompleted {
-            turn: "t1".into(),
-            outcome: TurnOutcome::Completed,
-            usage: None,
-            error: None,
-            anchor: None,
-            resets_at: None,
-            summary: None,
-            session_lost: false,
-        },
-    )
-    .await
-    .unwrap();
-    let given = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let Some(HubMsg::Github { sign_in }) = rx.recv().await {
-                return held(sign_in);
-            }
-        }
-    })
-    .await
-    .expect("the sign-in arrives once the turn ends");
-    assert_eq!(given, "octocat ghu_1");
-}
-
-#[tokio::test]
-async fn a_machine_has_the_github_sign_in_by_the_time_its_other_threads_were_settled_together() {
-    let (_dir, hub, fake) = rig().await;
-    store(&hub, &fake, 60_000, 86_400_000).await;
-    let (ops, web) = ops_and_web(&hub).await;
-    let laptop = machine(&hub, "laptop", EXISTING_PROVIDER, None).await;
-    let manager = thread_on_machine(ops.id, laptop);
-    let others: Vec<Thread> = (0..5).map(|_| thread_on_machine(web.id, laptop)).collect();
-    for t in others.iter().chain([&manager]) {
-        hub.db().insert_thread(t).await.unwrap();
-    }
-    let mut rx = runner(&hub, &manager).await;
-    let ids: Vec<String> = others.iter().map(|t| t.id.to_string()).collect();
-    let input = json!({ "threads": ids, "settled": true });
-    let done = corra_hub::tools::call(&hub, laptop, manager.id, "turn", "threads.change", input)
-        .await
-        .unwrap();
-    assert_eq!(done["changed"], 5);
-    let sent = github_sent(&mut rx);
-    assert_eq!(sent.len(), 1);
-    assert_ne!(sent[0], WITHHELD);
+    assert_eq!(github_sent(&mut cloud), [WITHHELD]);
 }

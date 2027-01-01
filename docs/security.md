@@ -50,7 +50,7 @@ neither has OpenCode.
 | Device sign-ins | hashed on the hub; cookie or unencrypted app storage on the device | on a computer with Desktop | **Settings › Hub** |
 | Agent logins | encrypted | cloud machines; paired computers if you allow it | **Settings › Accounts** |
 | ChatGPT sign-in | encrypted | same, but never the refresh token | **Settings › Accounts** |
-| GitHub sign-in | encrypted | manager machines, without the refresh token | **Settings › Accounts** |
+| GitHub sign-in | encrypted | every machine, in `~/.corra/gh`, without the refresh token | **Settings › Accounts** |
 | Cloud and Exa keys | encrypted | no, except Sail's while it builds an image | **Settings › Accounts** |
 | Env vars | encrypted | wherever their project runs, and for up to 24 hours where you allowed a thread one, in `~/.corra/access` | **Settings › Accounts**; **End now** in the thread |
 | Server token | hashed | `/etc/corra-server`, on the server and not in its machines | **Settings › Machines** |
@@ -89,26 +89,28 @@ You can't pick fewer scopes, and `repo` covers every repo your account can reach
 | --- | --- |
 | `repo` | cloning, pushing, pull requests, issues, Actions, new repos |
 | `workflow` | pushing changes to workflow files |
-| `read:org`, `gist`, `delete_repo`, `write:packages`, `admin:org` | only `gh` in manager projects |
+| `read:org`, `gist`, `delete_repo`, `write:packages`, `admin:org` | the rest of what `gh` can do, like gists, packages, and deleting repos |
 
-Outside manager projects, a cloud machine's git goes through the hub, which allows only the repos of that machine's
-projects, and one you allowed a thread for a while. Pushing to the default branch or a tag, and merging, wait for your
-yes unless the project's **Push to main** setting allows them. Other branches, pull requests and new repos don't ask.
-Protect the branch on GitHub too, because this guard has a gap: an agent can push a workflow to another branch, and
-GitHub Actions may run it with the repo's secrets or let it write to main.
+Every machine gets this sign-in, paired computers too. So every agent can use all of it in every repo your account
+reaches, without asking: push to any branch, merge, and delete a repo. Say in **Settings › Agents** or in a project's
+rules what an agent should ask about first. Those are instructions, not a lock. Protect what must not change on GitHub,
+with branch rules there. If you sign in with an account of its own for Corra, agents reach only what that account does.
+
+Signing out takes the sign-in off every connected machine at once, and off the others when they connect. To cancel it
+for good, also remove Corra under **Settings › Applications** on GitHub.
 
 ## What an agent can reach
 
-- **Cloud machine:** everything on it, the internet, and every thread in every project. Without asking you, it can also
-  start agents in other projects, except managers, and copy files from their cloud machines. Projects don't isolate
-  agents from each other.
+- **Cloud machine:** everything on it, the internet, your GitHub account, and every thread in every project. Without
+  asking you, it can also start agents in other projects, except managers, and copy files from their cloud machines.
+  Projects don't isolate agents from each other.
 - **Its own project:** it can change the setup script, and save, change or delete env vars that no other project uses, so
   a hijacked agent can leave something behind for the project's next threads and machines. A changed script waits for you
   on your own computers.
-- **What you allow it for a while:** an agent can ask for an env var, a repo or a paired computer. The card is about
-  what no project the agent can reach has. It isn't a wall between projects: without a card, an agent can still start a
-  thread in another ordinary project, which has that project's keys. Any agent on the same machine can read an env var
-  you allowed, and one that was hijacked can keep a copy after the access ends. On a paired computer it can start agents
+- **What you allow it for a while:** an agent can ask for an env var or a paired computer. The card is about what no
+  project the agent can reach has. It isn't a wall between projects: without a card, an agent can still start a thread
+  in another ordinary project, which has that project's keys. Any agent on the same machine can read an env var you
+  allowed, and one that was hijacked can keep a copy after the access ends. On a paired computer it can start agents
   that read every file you can, without asking, and tell it what they find. They ask before they change anything, and it
   can message, stop and read only those, until the access ends. A no, or **End now**, holds for the whole project and
   for the threads that one started or was started by, until you write in it or in the one that asks.
@@ -116,9 +118,8 @@ GitHub Actions may run it with the repo's secrets or let it write to main.
   the other projects' machines, but they share one Linux kernel, so a hole in it could let an agent out. Use a server
   that holds nothing you couldn't lose.
 - **Paired computer:** everything your user can, including SSH keys and Desktop's sign-in, which opens the whole hub.
-  The push guard doesn't cover your own credentials.
-- **Manager project:** every repo without the guard, your GitHub account, and every project, machine and thread. It
-  can't read a saved env var directly, but it can attach one to a project and read it there.
+- **Manager project:** the same, and every project, machine and thread. It can't read a saved env var directly, but it
+  can attach one to a project and read it there.
 
 Permission modes decide what an agent asks first. New threads start in their agent's mode that never asks, also on a
 paired computer, so pick a stricter one before the first message of a thread that should ask. Only a thread started on a

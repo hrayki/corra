@@ -288,15 +288,13 @@ async fn a_normal_thread_starts_no_thread_of_any_kind_on_another_paired_computer
 }
 
 #[tokio::test]
-async fn a_normal_thread_controls_nothing_on_a_paired_computer_or_a_machine_holding_the_github_sign_in()
- {
+async fn a_normal_thread_controls_nothing_on_a_paired_computer_or_a_managers_machine() {
     let (_dir, hub) = test_hub().await;
     let (alpha, m_alpha) = cloud_project(&hub, "alpha", false).await;
-    let (beta, m_beta) = cloud_project(&hub, "beta", false).await;
-    let (ops, _) = cloud_project(&hub, "ops", true).await;
+    let (beta, _) = cloud_project(&hub, "beta", false).await;
+    let (_, m_ops) = cloud_project(&hub, "ops", true).await;
     let caller = add_thread(&hub, alpha.id, m_alpha, "alpha caller").await;
-    add_thread(&hub, ops.id, m_beta, "ops lead").await;
-    let parked = add_thread(&hub, beta.id, m_beta, "beta parked").await;
+    let parked = add_thread(&hub, beta.id, m_ops, "beta parked").await;
     hub.change_thread(
         parked.id,
         corra_hub::hub::ThreadChange {
@@ -306,7 +304,6 @@ async fn a_normal_thread_controls_nothing_on_a_paired_computer_or_a_machine_hold
     )
     .await
     .unwrap();
-    assert!(hub.holds_github(m_beta).await.unwrap());
 
     let (laptop, home) = paired_laptop(&hub).await;
     let local = add_thread(&hub, home.id, laptop.id, "on the laptop").await;
@@ -510,7 +507,6 @@ async fn a_manager_creates_a_project_and_changes_it_with_one_tool() {
         json!({ "env": ["NOPE"] }),
         json!({ "repos": ["website"] }),
         json!({ "repos": ["one/web", "two/web"] }),
-        json!({ "allow_main": "sure" }),
         json!({ "repo": ["o/r"] }),
     ] {
         let mut new = wrong.clone();

@@ -202,6 +202,7 @@ const MIGRATIONS: &[Migration] = &[
     no_base_images_and_gpt_prices,
     dictated_words_left_alone,
     modes_stay_in_their_thread,
+    github_without_asking,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2778,6 +2779,30 @@ fn turns_threads_started_in(tx: &Transaction) -> Result<()> {
             )?;
         }
     }
+    Ok(())
+}
+
+fn github_without_asking(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE projects DROP COLUMN allow_main;
+         DROP TABLE push_grants;
+         DROP TABLE default_branches;
+         DELETE FROM access_refusals WHERE thing LIKE 'repo:%';
+         DELETE FROM approvals WHERE action NOT IN ('secret.request', 'access.request')
+            OR action = 'access.request' AND EXISTS (SELECT 1 FROM json_each(input, '$.things') WHERE value ->> 'kind' = 'repo');
+         UPDATE access_grants SET ask = json_set(ask, '$.things', json((
+             SELECT json_group_array(json(value)) FROM json_each(ask, '$.things') WHERE value ->> 'kind' != 'repo')));
+         DELETE FROM access_grants WHERE json_array_length(ask, '$.things') = 0;
+         UPDATE events SET data = json_set(data, '$.request.input.things', json((
+             SELECT json_group_array(json(CASE value ->> 'kind' WHEN 'repo'
+                 THEN json_object('kind', 'env', 'key', 'repo:' || (value ->> 'repo'), 'label', value ->> 'repo', 'var', '')
+                 ELSE value END)) FROM json_each(data, '$.request.input.things'))))
+          WHERE (thread, seq) IN (
+             SELECT e.thread, e.seq FROM threads t CROSS JOIN events e INDEXED BY events_by_kind
+               ON e.thread = t.id AND e.kind = 'request'
+              WHERE json_valid(e.data) AND e.data ->> '$.request.action' = 'access.request'
+                AND EXISTS (SELECT 1 FROM json_each(e.data, '$.request.input.things') WHERE value ->> 'kind' = 'repo'));",
+    )?;
     Ok(())
 }
 

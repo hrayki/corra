@@ -317,9 +317,9 @@ impl Runner {
                     if let Some(files) = access {
                         crate::access::keep_only(&crate::access::dir(), files);
                     }
-                    apply_gh(github.clone().unwrap_or(GhSignIn::Withheld {
-                        why: crate::gh::NOT_GIVEN.into(),
-                    }));
+                    if let Some(sign_in) = github {
+                        apply_gh(sign_in);
+                    }
                 }
                 self.on_welcome(msg, out);
                 Frame::Welcomed
@@ -374,7 +374,6 @@ impl Runner {
             machine,
             acks,
             runner: build,
-            git_token,
             managed,
             api,
             ..
@@ -385,8 +384,6 @@ impl Runner {
         self.hub_counts_saves
             .store(api.is_some(), std::sync::atomic::Ordering::Relaxed);
         let hub_api = api.unwrap_or(RELEASED_RUNNER_API);
-        self.git_token = git_token;
-        *self.git_cred.write().unwrap() = self.git_token();
         self.agents.welcomed(managed);
         if managed && agents::came_with::note() && self.agents.keeps() {
             self.update_agents(Ask::Hourly);
@@ -583,7 +580,7 @@ impl Runner {
                 account_id,
                 plan_type,
             } => self.on_agent_token(id, token, error, account_id, plan_type),
-            HubMsg::Github { sign_in } => apply_gh(sign_in),
+            HubMsg::Github { sign_in } => apply_gh(&sign_in),
             HubMsg::Pulled { items, last, more } => self.on_pulled(items, last, more, out),
             HubMsg::Fetched {
                 thread,
@@ -704,13 +701,7 @@ impl Runner {
                 project,
                 github_sign_in,
             } => {
-                let extra_env = agents::session_vars(
-                    &self.hub_url,
-                    self.git_proxy_url(),
-                    None,
-                    project,
-                    github_sign_in,
-                );
+                let extra_env = agents::session_vars(project, github_sign_in);
                 let r = self.terms.open(
                     term.clone(),
                     &files::expand(&cwd),
@@ -869,30 +860,17 @@ impl Runner {
 
     fn handle_in_background(&self, id: u64, body: RunnerRequest, out: &OutTx) {
         let out = out.clone();
-        let (hub_url, token, git_token, git_proxy) = (
-            self.hub_url.clone(),
-            self.hub_token.clone(),
-            self.git_token(),
-            self.git_proxy_url().map(str::to_string),
-        );
+        let (hub_url, token) = (self.hub_url.clone(), self.hub_token.clone());
         let self_token_client = self.token_client.clone();
         tokio::spawn(async move {
-            let r = files::handle_with_git_proxy(
-                body,
-                &hub_url,
-                &token,
-                &git_token,
-                git_proxy.as_deref(),
-                Some(self_token_client),
-            )
-            .await;
+            let r = files::handle(body, &hub_url, &token, Some(self_token_client)).await;
             reply(&out, id, r.map_err(|e| format!("{e:#}")));
         });
     }
 }
 
-fn apply_gh(sign_in: GhSignIn) {
-    if let Err(e) = crate::gh::apply(&sign_in) {
+fn apply_gh(sign_in: &GhSignIn) {
+    if let Err(e) = crate::gh::apply(sign_in) {
         tracing::warn!("couldn't write the hub's GitHub sign-in for gh: {e:#}");
     }
 }

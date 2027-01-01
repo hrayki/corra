@@ -6,10 +6,10 @@ use corra_proto::runner::{HubMsg, WaitingCall};
 use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 
 use super::Hub;
-use super::requests::{Answerer, CallRef, CallRoute, PushAnswer, RequestId, Waiter};
+use super::requests::{CallRef, CallRoute, RequestId};
 use corra_core::{Readable, from_json, json, opt_uuid, uuid};
 
 const RESTARTED: &str = "The hub restarted while this waited for a yes, so the request was cancelled. Ask the agent to try again.";
@@ -26,21 +26,8 @@ pub struct Approval {
     pub call: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum HeldUp {
-    Call,
-    Push,
-    Nothing,
-}
-
-impl HeldUp {
-    pub(super) fn by(action: &str) -> HeldUp {
-        match action {
-            "git.push" => HeldUp::Push,
-            ACCESS_REQUEST => HeldUp::Nothing,
-            _ => HeldUp::Call,
-        }
-    }
+pub(super) fn holds_up_its_turn(action: &str) -> bool {
+    action != ACCESS_REQUEST
 }
 
 fn row_approval(r: &rusqlite::Row) -> rusqlite::Result<(String, Approval)> {
@@ -136,11 +123,6 @@ impl Hub {
         };
         let key = wire.clone();
         self.db.write(move |c| {
-            if let Some(repo) = a.input["lent"].as_str()
-                && !super::access::repo_lent(c, a.thread, repo)?
-            {
-                bail!("this thread's access to {repo} has ended");
-            }
             c.execute(
                 "INSERT INTO approvals (id, thread, machine, turn, action, input, call) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
@@ -152,8 +134,7 @@ impl Hub {
                     json(&a.input),
                     a.call.map(|c| c as i64)
                 ],
-            )?;
-            Ok(())
+            )
         }).await?;
         if let Some(r) = route {
             self.requests.set_route(id, r.clone());
@@ -186,40 +167,6 @@ impl Hub {
         Ok(())
     }
 
-    pub async fn ask(
-        &self,
-        thread: ThreadId,
-        turn: &str,
-        action: &str,
-        input: &Value,
-    ) -> Result<RequestResponse> {
-        self.ask_with(thread, turn, action, input, input.clone(), None)
-            .await
-    }
-
-    pub async fn ask_with(
-        &self,
-        thread: ThreadId,
-        turn: &str,
-        action: &str,
-        shown: &Value,
-        input: Value,
-        route: Option<&CallRef>,
-    ) -> Result<RequestResponse> {
-        let id = new_id();
-        let Waiter::Answer(rx) = self.requests.wait(id, false) else {
-            bail!("the request was dropped");
-        };
-        if let Err(e) = self
-            .open_approval(id, thread, turn, action, shown.clone(), input, route)
-            .await
-        {
-            self.requests.take_all(id);
-            return Err(e);
-        }
-        rx.await.map_err(|_| anyhow!("the request was dropped"))
-    }
-
     pub async fn ask_secret(
         &self,
         thread: ThreadId,
@@ -239,9 +186,7 @@ impl Hub {
         route: Option<&CallRef>,
     ) -> Result<Option<String>> {
         let id = new_id();
-        let Waiter::Secret(rx) = self.requests.wait(id, true) else {
-            bail!("the request was dropped");
-        };
+        let value = self.requests.wait(id);
         let shown = json!({ "name": name, "why": why });
         if let Err(e) = self
             .open_approval(
@@ -255,93 +200,10 @@ impl Hub {
             )
             .await
         {
-            self.requests.take_all(id);
+            self.requests.drop_all(id);
             return Err(e);
         }
-        rx.await.map_err(|_| anyhow!("the request was dropped"))
-    }
-
-    pub async fn push_answer(
-        self: &Arc<Self>,
-        key: &str,
-        branch: &str,
-        lent: Option<&str>,
-        asker: impl std::future::Future<Output = Option<(ThreadId, String, Value)>>,
-    ) -> Result<Option<PushAnswer>> {
-        self.requests
-            .push(key, async {
-                let Some((thread, turn, shown)) = asker.await else {
-                    return Ok(None);
-                };
-                let id = new_id();
-                let lender = lent.map(|repo| (thread, repo.to_string()));
-                let answer = self.push_waiter(id, key, branch, lender);
-                let input = json!({ "key": key, "branch": branch, "lent": lent });
-                if let Err(e) = self
-                    .open_approval(id, thread, &turn, "git.push", shown, input, None)
-                    .await
-                {
-                    if let Some(waiting) = self.requests.take_all(id) {
-                        waiting.cancel();
-                    }
-                    return Err(e);
-                }
-                Ok(Some(answer))
-            })
-            .await
-    }
-
-    fn push_waiter(
-        self: &Arc<Self>,
-        id: uuid::Uuid,
-        key: &str,
-        branch: &str,
-        lent: Option<(ThreadId, String)>,
-    ) -> PushAnswer {
-        let answer = self.requests.wait(id, false);
-        let (tx, rx) = watch::channel(None);
-        let hub = self.clone();
-        let (key, branch) = (key.to_string(), branch.to_string());
-        tokio::spawn(async move {
-            let said = match answer {
-                Waiter::Answer(rx) => rx.await.ok(),
-                Waiter::Secret(_) => None,
-            };
-            let result = match said {
-                Some(RequestResponse::Allow { .. }) => {
-                    let granted = key.clone();
-                    let lender = lent.clone();
-                    let kept = hub.db.write(move |c| {
-                        if let Some((thread, repo)) = &lender
-                            && !super::access::repo_lent(c, *thread, repo)?
-                        {
-                            return Ok(false);
-                        }
-                        c.execute(
-                            "INSERT INTO push_grants (key, at) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET at = excluded.at",
-                            params![granted, now_ms()],
-                        )?;
-                        Ok::<_, rusqlite::Error>(true)
-                    }).await;
-                    match (kept, lent) {
-                        (Ok(false), Some((_, repo))) => {
-                            Err(format!("this thread's access to {repo} has ended"))
-                        }
-                        (Ok(_), _) => Ok(()),
-                        (Err(e), _) => {
-                            tracing::warn!("couldn't record a push that was allowed: {e:#}");
-                            Ok(())
-                        }
-                    }
-                }
-                Some(RequestResponse::Deny { message }) => Err(message
-                    .unwrap_or_else(|| format!("the push to {branch} or a tag was declined"))),
-                _ => Err("the push was cancelled".to_string()),
-            };
-            let _ = tx.send(Some(result));
-            hub.requests.pushed(&key).await;
-        });
-        rx
+        value.await.map_err(|_| anyhow!("the request was dropped"))
     }
 
     pub(crate) async fn cancel_hub_request(&self, thread: ThreadId, id: uuid::Uuid) -> Result<()> {
@@ -359,7 +221,7 @@ impl Hub {
         ))
         .await?;
         if let Some(w) = waiting {
-            w.cancel();
+            let _ = w.send(None);
         }
         Ok(())
     }
@@ -384,7 +246,7 @@ impl Hub {
             if a.thread != thread {
                 bail!("That request is no longer waiting.");
             }
-            if HeldUp::by(&a.action) == HeldUp::Nothing
+            if !holds_up_its_turn(&a.action)
                 && let Some(hub) = self.me()
             {
                 return Box::pin(hub.answer_access(thread, request, response, shown)).await;
@@ -394,35 +256,18 @@ impl Hub {
             return self.not_waiting(thread, &wire).await;
         };
         self.forget_approval(&wire).await;
-        match answer {
-            Answerer::Secret(tx) => {
-                let response = match response {
-                    RequestResponse::Allow { .. } => RequestResponse::CANCELLED,
-                    other => other,
-                };
-                self.append(
-                    thread,
-                    None,
-                    now_ms(),
-                    Event::RequestResolved { id: wire, response },
-                )
-                .await?;
-                let _ = tx.send(None);
-            }
-            Answerer::Answer(tx) => {
-                self.append(
-                    thread,
-                    None,
-                    now_ms(),
-                    Event::RequestResolved {
-                        id: wire,
-                        response: response.clone(),
-                    },
-                )
-                .await?;
-                let _ = tx.send(response);
-            }
-        }
+        let response = match response {
+            RequestResponse::Allow { .. } => RequestResponse::CANCELLED,
+            other => other,
+        };
+        self.append(
+            thread,
+            None,
+            now_ms(),
+            Event::RequestResolved { id: wire, response },
+        )
+        .await?;
+        let _ = answer.send(None);
         Ok(())
     }
 
@@ -440,7 +285,7 @@ impl Hub {
         {
             bail!("that request is no longer waiting");
         }
-        let Some(tx) = self.requests.take_secret(request) else {
+        let Some(tx) = self.requests.take(request) else {
             return self.not_waiting(thread, &wire).await;
         };
         self.forget_approval(&wire).await;
@@ -473,7 +318,7 @@ impl Hub {
             .until_waiting(id, || async move {
                 self.approval(request)
                     .await
-                    .is_none_or(|a| HeldUp::by(&a.action) == HeldUp::Nothing)
+                    .is_none_or(|a| !holds_up_its_turn(&a.action))
             })
             .await;
     }
@@ -492,24 +337,10 @@ impl Hub {
             };
             let a = self.approval(&wire).await.filter(|a| a.thread == thread);
             if let Some(a) = &a {
-                let holds_up = HeldUp::by(&a.action);
-                if holds_up == HeldUp::Nothing {
+                if !holds_up_its_turn(&a.action) {
                     continue;
                 }
-                if holds_up == HeldUp::Push
-                    && let (Some(key), Some(branch)) =
-                        (a.input["key"].as_str(), a.input["branch"].as_str())
-                {
-                    let lent = a.input["lent"].as_str().map(|r| (thread, r.to_string()));
-                    self.requests
-                        .push(key, async {
-                            Ok(Some(self.push_waiter(id, key, branch, lent.clone())))
-                        })
-                        .await?;
-                    continue;
-                }
-                if holds_up == HeldUp::Call
-                    && a.call.is_some()
+                if a.call.is_some()
                     && a.machine.is_some()
                     && a.machine == self.machine_of(thread).await
                 {
@@ -550,7 +381,7 @@ impl Hub {
         }
         for (id, a) in self.approvals().await? {
             if a.machine == Some(machine)
-                && HeldUp::by(&a.action) == HeldUp::Call
+                && holds_up_its_turn(&a.action)
                 && !declared.contains(&id)
                 && self.request_open(a.thread, &id).await?
                 && let Some(u) = RequestId::hub_id(&id)
@@ -594,11 +425,10 @@ impl Hub {
         {
             return false;
         }
-        let waiter = match a.action.as_str() {
-            "secret.request" => self.requests.wait(id, true),
-            action if crate::tools::asks(action) => self.requests.wait(id, false),
-            _ => return false,
-        };
+        if a.action != "secret.request" {
+            return false;
+        }
+        let waiter = self.requests.wait(id);
         let route = CallRoute::new(machine, w.id, tx.clone());
         self.requests.set_route(id, route.clone());
         let hub = self.clone();

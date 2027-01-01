@@ -31,7 +31,7 @@ import { NameField } from './NameField'
 import { PlaceAndKindPicker, SizePicker, projectPlaces, type ProjectPlace } from './ProjectForm'
 import { RepoPicker } from './RepoPicker'
 import { counted, listed as together } from './settings/shared'
-import { MainLine, SetupLines } from './SetupLines'
+import { SetupLines } from './SetupLines'
 import { Dot } from './status'
 import { families } from '../lib/lists'
 import { ThreadLine } from './ThreadLine'
@@ -128,7 +128,7 @@ export function ProjectPage(props: { id: string }) {
                 <Show when={project().trusted}>
                   <span
                     class="inline-flex shrink-0 items-center gap-1 rounded-md bg-warn/10 px-1.5 py-0.5 text-[12px] font-medium text-warn"
-                    title="Manager: every repo, gh as the hub's GitHub account, and the tools that manage Corra"
+                    title="Manager: its agents have the tools that manage Corra"
                   >
                     <KeyRound size={12} />
                     <span class="max-sm:sr-only">Manager</span>
@@ -222,7 +222,6 @@ export function ProjectPage(props: { id: string }) {
                         busy={busy()}
                         onRun={() => run(() => call({ op: 'rerun_setup', project: props.id }))}
                       />
-                      <MainLine value={project().allow_main} onChange={(allow_main) => update({ allow_main })} />
                       <Manager p={project()} busy={busy()} set={(trusted) => update({ trusted })} />
                     </SetupLines>
                   </Card>
@@ -692,10 +691,7 @@ function Manager(props: { p: Project; busy: boolean; set: (trusted: boolean) => 
   return (
     <Fold name="Can manage Corra" value={props.p.trusted ? 'On' : 'Off'} open={open()} onToggle={() => setOpen(!open())}>
       <div class="px-4 py-3 text-[12.5px] text-mute">
-        <p>
-          Makes this a manager project. Its agents push to every repo without asking, get gh signed in as the hub's GitHub account on
-          machines running only manager threads, and control projects, machines, env vars, every agent's settings and every thread.
-        </p>
+        <p>Makes this a manager project. Its agents control projects, machines, env vars, every agent's settings and every thread.</p>
         <div class="mt-2.5">
           <Show
             when={props.p.trusted}

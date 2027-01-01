@@ -351,12 +351,11 @@ async fn connect(ctx: &SessionCtx, st: &mut State) -> Result<()> {
         bail!("{NAME} opened a conversation without an id");
     }
     st.link.own(&st.session);
-    super::remember_session(ctx, &st.session);
     st.model = model_id(&info["model"]).or_else(|| st.lists.default.clone());
     st.effort = info["model"]["variant"].as_str().map(String::from);
     st.mode = info["agent"].as_str().unwrap_or(BUILD).to_string();
     clear_inbox(st).await;
-    known_kids(ctx, st).await;
+    known_kids(st).await;
     st.marker = past::marker(st).await;
     let s = ctx.spec.settings.clone();
     apply(ctx, st, s, true).await?;
@@ -475,14 +474,13 @@ async fn clear_inbox(st: &State) {
     }
 }
 
-async fn known_kids(ctx: &SessionCtx, st: &mut State) {
+async fn known_kids(st: &mut State) {
     let query = [("parentID", st.session.as_str()), ("limit", "100")];
     match st.link.server.get("/api/session", &query).await {
         Ok(kids) => {
             for k in kids["data"].as_array().into_iter().flatten() {
                 if let Some(id) = k["id"].as_str() {
                     st.link.own(id);
-                    super::remember_session(ctx, id);
                     st.kids.insert(id.to_string(), Kid::from_session(k));
                 }
             }

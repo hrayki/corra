@@ -10,7 +10,7 @@ import { Card, Problem } from './kit'
 import { isPhone, machineLook, projectMachine } from '../lib/machines'
 import { toneText } from '../lib/status'
 import { PlaceAndKindPicker, SizePicker, projectPlaces } from './ProjectForm'
-import { MainLine, SetupLines, type Setup } from './SetupLines'
+import { SetupLines, type Setup } from './SetupLines'
 import { RepoPicker } from './RepoPicker'
 import { ProjectIcon, ProviderIcon } from './icons'
 import { href } from '../lib/route'
@@ -61,12 +61,11 @@ const draft = createRoot(() => {
   const [kindName, setKindName] = createSignal('')
   const [chosenSize, setChosenSize] = createSignal<string>()
   const [chosenDisk, setChosenDisk] = createSignal<number>()
-  const [allowMain, setAllowMain] = createSignal(false)
   const [name, setName] = createSignal<string | null>(null)
   const [setup, setSetup] = createSignal<Setup>(NO_SETUP)
   const started = () => {
     const s = setup()
-    return repos().length > 0 || !!name() || !!where() || allowMain() || !!s.rules || !!s.script || s.env.length > 0
+    return repos().length > 0 || !!name() || !!where() || !!s.rules || !!s.script || s.env.length > 0
   }
   const clear = () =>
     batch(() => {
@@ -75,7 +74,6 @@ const draft = createRoot(() => {
       setKindName('')
       setChosenSize(undefined)
       setChosenDisk(undefined)
-      setAllowMain(false)
       setName(null)
       setSetup(NO_SETUP)
     })
@@ -90,8 +88,6 @@ const draft = createRoot(() => {
     setChosenSize,
     chosenDisk,
     setChosenDisk,
-    allowMain,
-    setAllowMain,
     name,
     setName,
     setup,
@@ -103,7 +99,7 @@ const draft = createRoot(() => {
 
 export function NewProject() {
   const { repos, setRepos, where, setWhere, kindName, setKindName, chosenSize, setChosenSize, chosenDisk, setChosenDisk } = draft
-  const { allowMain, setAllowMain, name, setName, setup, setSetup, started, clear } = draft
+  const { name, setName, setup, setSetup, started, clear } = draft
   const existing = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
   const { run, busy, error } = useAction()
 
@@ -165,7 +161,6 @@ export function NewProject() {
         disk_gb: onComputer() ? undefined : diskGb(),
         machine: onComputer() ? p.key.slice(8) : undefined,
         ...setup(),
-        allow_main: allowMain(),
       })
       clear()
       replaceRoute({ kind: 'project', id: made.id })
@@ -294,9 +289,7 @@ export function NewProject() {
               </div>
             </div>
 
-            <SetupLines setup={setup()} onChange={(change) => setSetup({ ...setup(), ...change })}>
-              <MainLine value={allowMain()} onChange={async (v) => setAllowMain(v)} />
-            </SetupLines>
+            <SetupLines setup={setup()} onChange={(change) => setSetup({ ...setup(), ...change })} />
           </Card>
 
           <div class="mt-4 flex flex-wrap items-center gap-3">

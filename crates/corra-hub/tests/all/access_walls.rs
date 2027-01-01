@@ -80,15 +80,16 @@ async fn a_lent_computer_reaches_only_the_threads_started_there_under_that_grant
 #[tokio::test]
 async fn a_no_closes_every_card_with_the_refused_thing() {
     let r = rig().await;
+    r.hub
+        .save_env(None, "Search key", "SEARCH_KEY", Some("search-1"))
+        .await
+        .unwrap();
     let token = ask(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
     let both = ask(&r, json!({ "env": ["CLOUD_ACCOUNT", "CLOUD_TOKEN"] })).await;
-    let apart = ask(&r, json!({ "repos": ["acme/api"] })).await;
-    let mixed = ask(&r, json!({ "env": ["CLOUD_TOKEN"], "repos": ["acme/api"] })).await;
+    let apart = ask(&r, json!({ "env": ["SEARCH_KEY"] })).await;
     respond(&r.hub, r.asker.id, &token, no()).await.unwrap();
-    for request in [&both, &mixed] {
-        assert!(!request_waits(&r.hub, r.asker.id, request).await);
-        assert!(respond(&r.hub, r.asker.id, request, yes()).await.is_err());
-    }
+    assert!(!request_waits(&r.hub, r.asker.id, &both).await);
+    assert!(respond(&r.hub, r.asker.id, &both, yes()).await.is_err());
     assert!(request_waits(&r.hub, r.asker.id, &apart).await);
     assert!(r.hub.live_access(r.asker.id).await.unwrap().is_empty());
 }
@@ -274,44 +275,6 @@ async fn what_was_allowed_for_good_ends_when_the_project_loses_it() {
     assert!(r.hub.live_access(r.asker.id).await.unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn an_error_about_several_guesses_never_says_which_was_right() {
-    let r = rig().await;
-    let refused = ask(&r, json!({ "repos": ["acme/api"] })).await;
-    respond(&r.hub, r.asker.id, &refused, no()).await.unwrap();
-    let guess = async |what: Value| tries(&r, &r.asker, what).await.unwrap_err();
-    let (right, wrong) = ("other/site", "acme/ghost");
-    let ghosts = guess(json!({ "repos": [wrong, "acme/ghost-2"] })).await;
-    assert_eq!(guess(json!({ "repos": [right, wrong] })).await, ghosts);
-    assert_eq!(guess(json!({ "repos": [wrong, right] })).await, ghosts);
-    assert_eq!(
-        guess(json!({ "repos": [right, "acme/blocked"] })).await,
-        ghosts
-    );
-    assert!(
-        !ghosts.contains("ghost") && !ghosts.contains("site"),
-        "{ghosts}"
-    );
-    for renamed in ["acme/old-site", "acme/old-api"] {
-        assert_eq!(guess(json!({ "repos": [renamed, right] })).await, ghosts);
-        assert_eq!(guess(json!({ "repos": [renamed, wrong] })).await, ghosts);
-    }
-    for beside in [
-        json!({ "computers": ["nowhere"] }),
-        json!({ "env": ["NOTHING_LIKE_IT"] }),
-        json!({ "repos": ["acme/site"] }),
-    ] {
-        let with = |repo: &str| {
-            let mut what = beside.clone();
-            let mut repos = beside["repos"].as_array().cloned().unwrap_or_default();
-            repos.insert(0, json!(repo));
-            what["repos"] = json!(repos);
-            what
-        };
-        assert_eq!(guess(with(right)).await, guess(with(wrong)).await);
-    }
-}
-
 async fn notices(hub: &HubRef, thread: ThreadId) -> String {
     let events = hub.db().events_after(thread, 0, 1000).await.unwrap();
     let said: Vec<String> = events
@@ -344,30 +307,6 @@ async fn a_removed_computer_hands_back_the_users_words() {
         .unwrap();
     let said = notices(&r.hub, local.id).await;
     assert!(said.contains("my own words"), "{said}");
-}
-
-#[tokio::test]
-async fn a_yes_to_a_push_ends_with_the_access_it_was_given_under() {
-    let r = rig().await;
-    fake_git(&r.hub).await;
-    crate::seed_default_branch(r.dir.path(), "acme/api", "main");
-    let request = lend(&r, json!({ "repos": ["acme/api"] })).await;
-    let main = recorded("main");
-    let push = slow_push(&r, &main).await;
-    let pushing = tokio::spawn(async move { push.finish(&main).await });
-    let push_card = card(&r.hub, r.asker.id, "git.push").await;
-    respond(&r.hub, r.asker.id, &push_card, yes())
-        .await
-        .unwrap();
-    pushing.await.unwrap();
-    let kept = || -> i64 {
-        crate::db_file(r.dir.path())
-            .query_row("SELECT COUNT(*) FROM push_grants", [], |r| r.get(0))
-            .unwrap()
-    };
-    assert_eq!(kept(), 1);
-    end_now(&r, &request).await.unwrap();
-    assert_eq!(kept(), 0);
 }
 
 #[tokio::test]

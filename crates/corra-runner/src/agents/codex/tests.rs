@@ -307,9 +307,6 @@ fn start(
     let ctx = crate::agents::SessionCtx {
         baseline: Default::default(),
         tokens,
-        hub_url: String::new(),
-        git_token: String::new(),
-        git_proxy: None,
         managed: false,
         hub: hub_tx,
         sync: None,

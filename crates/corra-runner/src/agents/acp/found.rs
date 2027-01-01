@@ -24,9 +24,6 @@ pub fn detached(
     let ctx = SessionCtx {
         baseline: Default::default(),
         tokens: None,
-        hub_url: String::new(),
-        git_token: String::new(),
-        git_proxy: None,
         managed: false,
         hub,
         sync: None,

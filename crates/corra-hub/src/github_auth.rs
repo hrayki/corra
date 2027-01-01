@@ -165,7 +165,7 @@ async fn save(hub: &Hub, t: &Tokens) -> Result<()> {
     hub.secrets()
         .set(crate::keys::GITHUB_SIGN_IN, &serde_json::to_string(t)?)
         .await?;
-    hub.github_recheck().await;
+    hub.hand_out_github().await;
     Ok(())
 }
 
@@ -190,6 +190,10 @@ fn retryable(error: &str) -> bool {
         error,
         "temporarily_unavailable" | "server_error" | "slow_down"
     )
+}
+
+pub async fn signed_in(hub: &Hub) -> bool {
+    stored(hub).await.is_some_and(|t| !t.needs_sign_in)
 }
 
 pub async fn current(hub: &Hub) -> Option<Tokens> {
@@ -421,7 +425,7 @@ pub async fn sign_out(hub: &Hub) -> Result<()> {
         hub.secrets().delete(crate::keys::GITHUB_SIGN_IN).await?;
     }
     hub.github_answers().forget();
-    hub.github_recheck().await;
+    hub.hand_out_github().await;
     cancel(hub).await;
     Ok(())
 }

@@ -1,10 +1,10 @@
 import { For, Show, createSignal, untrack, type JSX } from 'solid-js'
 import X from 'lucide-solid/icons/x'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
-import { AddLabel, Pick, addRowClass } from './controls'
-import { Fold, Setting } from './kit'
+import { AddLabel, addRowClass } from './controls'
+import { Fold } from './kit'
 import { Menu } from './menus'
-import { MAIN_POLICY, formPill } from './ProjectForm'
+import { formPill } from './ProjectForm'
 import { NewEnv } from './settings/EnvVars'
 import { Told } from './Told'
 import { SETUP_HINTS, TextBox, hasUnsaved } from './SetupFields'
@@ -209,20 +209,5 @@ function EnvField(props: { env: string[]; onChange: (env: string[]) => void }) {
         </div>
       </Show>
     </>
-  )
-}
-
-export function MainLine(props: { value: boolean; onChange: (allowMain: boolean) => Promise<unknown> }) {
-  const policy = () => MAIN_POLICY.find((m) => m.value === props.value)!
-  return (
-    <Setting name="Push to main" about={policy().hint}>
-      <Pick<boolean>
-        label="Push to main"
-        shown={policy().label}
-        choices={MAIN_POLICY.map((m) => ({ label: m.label, detail: m.hint, value: m.value }))}
-        save={props.onChange}
-        onError={() => undefined}
-      />
-    </Setting>
   )
 }

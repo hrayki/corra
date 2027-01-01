@@ -50,7 +50,7 @@ const TOOL_GROUPS: &[(&[&str], &str)] = &[
     ),
     (
         &["github."],
-        "GitHub, and waking this thread when CI is done",
+        "CI checks, waking this thread when they are done, and new GitHub repos",
     ),
     (
         &["secret.", "access."],
@@ -86,7 +86,13 @@ fn tools_line(tools: &[ToolDef]) -> String {
     out
 }
 
-fn render(p: &Project, here: Option<&Here>, env_names: &[&str], tools: &[ToolDef]) -> String {
+fn render(
+    p: &Project,
+    here: Option<&Here>,
+    github: bool,
+    env_names: &[&str],
+    tools: &[ToolDef],
+) -> String {
     let mut names: Vec<&str> = vec![];
     for n in env_names {
         if !names.contains(n) {
@@ -94,23 +100,14 @@ fn render(p: &Project, here: Option<&Here>, env_names: &[&str], tools: &[ToolDef
         }
     }
     let role = if p.trusted {
-        "It is a manager project: you have the tools that manage Corra (projects, machines, env vars, the settings every agent gets, and threads in every project), and gh and git on github.com use the hub's GitHub sign-in while every open thread on this machine is a manager thread."
+        "It is a manager project: you have the tools that manage Corra (projects, machines, env vars, the settings every agent gets, and threads in every project)."
     } else {
-        "It is not a manager project: this machine reaches only this project's repos and holds none of the hub's keys, and its threads can read every thread but can't control a manager project's threads or threads on a paired computer or a manager machine other than this one, unless the user allows more when you call access.request."
+        "It is not a manager project: its threads can read every thread but can't control a manager project's threads or threads on a paired computer or a manager machine other than this one, unless the user allows more when you call access.request."
     };
-    let (allow, main) = match (p.trusted, p.allow_main) {
-        (true, _) => (
-            "on",
-            "Corra doesn't block it, in any repo; whether to ask first is up to the rules below",
-        ),
-        (false, true) => (
-            "on",
-            "Corra doesn't block it, in this project's repos; whether to ask first is up to the rules below",
-        ),
-        (false, false) => (
-            "off",
-            "each waits for the user's yes in this thread; other branches push without asking",
-        ),
+    let github = if github {
+        "gh and git are signed in with the user's own account, in every repo it reaches and with everything it may do. Corra asks nobody before a push, a merge or a delete; whether to ask first is up to the rules below."
+    } else {
+        "Corra has no GitHub sign-in to give this machine; the user can add one under Settings › Accounts."
     };
     let env = if names.is_empty() {
         "none".to_string()
@@ -120,7 +117,7 @@ fn render(p: &Project, here: Option<&Here>, env_names: &[&str], tools: &[ToolDef
     let mut out = format!(
         "Corra runtime for this thread:\n\
          - Project: {name}. {role}\n\
-         - Pushing to the default branch or a tag, and merging pull requests (allow_main is {allow}): {main}.\n\
+         - GitHub: {github}\n\
          - Env vars Corra sets for you, by name only; read their values from the environment: {env}.\n",
         name = p.name,
     );
@@ -179,6 +176,8 @@ impl Hub {
         tools: &[ToolDef],
     ) -> Result<String> {
         let names: Vec<&str> = given.iter().map(|(k, _)| k.as_str()).collect();
-        Ok(render(p, self.here(machine).await?.as_ref(), &names, tools))
+        let here = self.here(machine).await?;
+        let github = crate::github_auth::signed_in(self).await;
+        Ok(render(p, here.as_ref(), github, &names, tools))
     }
 }

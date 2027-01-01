@@ -1,11 +1,6 @@
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::routing::{get, put};
-use axum::{Json, Router};
 use corra_hub::calls::exec_call;
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, NewProject, ProjectChange, ThreadChange};
@@ -17,83 +12,21 @@ use tokio::sync::mpsc;
 
 pub(super) const VALUE: &str = "cloud-value-7f3a9c";
 
-type Merged = Arc<Mutex<Vec<String>>>;
-
-async fn repo(Path((owner, name)): Path<(String, String)>) -> Result<Json<Value>, StatusCode> {
-    let full = format!("{owner}/{name}")
-        .to_lowercase()
-        .replace("/old-", "/");
-    if ["acme/api", "acme/site", "acme/docs", "other/site"].contains(&full.as_str()) {
-        Ok(Json(json!({
-            "full_name": full,
-            "default_branch": "main",
-            "private": full != "acme/docs",
-            "permissions": { "pull": true, "push": full != "acme/docs" }
-        })))
-    } else if full == "acme/blocked" {
-        Err(StatusCode::FORBIDDEN)
-    } else {
-        Err(StatusCode::NOT_FOUND)
-    }
-}
-
-async fn merge(
-    State(merged): State<Merged>,
-    Path((owner, name)): Path<(String, String)>,
-) -> Json<Value> {
-    merged.lock().unwrap().push(format!("{owner}/{name}"));
-    Json(json!({ "merged": true }))
-}
-
-async fn fake_github() -> (String, Merged) {
-    let merged = Merged::default();
-    let app = Router::new()
-        .route("/repos/{owner}/{name}", get(repo))
-        .route(
-            "/user/repos",
-            get(|| async {
-                Json(json!([
-                    { "full_name": "acme/api", "private": true },
-                    { "full_name": "acme/site", "private": true },
-                    { "full_name": "acme/docs", "private": false },
-                    { "full_name": "acme/handbook", "private": false }
-                ]))
-            }),
-        )
-        .route(
-            "/repos/{owner}/{name}/pulls/7",
-            get(|| async {
-                Json(json!({
-                    "number": 7, "state": "open", "merged_at": null, "title": "Add it",
-                    "head": { "ref": "feature", "sha": "a".repeat(40) }, "base": { "ref": "main" }
-                }))
-            }),
-        )
-        .route("/repos/{owner}/{name}/pulls/7/merge", put(merge))
-        .with_state(merged.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (url, merged)
-}
-
 pub(super) struct Rig {
     pub(super) dir: tempfile::TempDir,
     pub(super) hub: HubRef,
-    pub(super) url: String,
-    pub(super) merged: Merged,
     pub(super) project: Project,
     pub(super) cloud: MachineId,
     pub(super) runner: mpsc::UnboundedReceiver<HubMsg>,
     pub(super) asker: Thread,
 }
 
-pub(super) async fn serve(dir: &std::path::Path) -> (HubRef, String) {
+pub(super) async fn serve(dir: &std::path::Path) -> HubRef {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let built = corra_hub::build(corra_hub::Options {
         data: dir.to_path_buf(),
-        public_url: url.clone(),
+        public_url: url,
         dev_no_auth: true,
         storage: None,
     })
@@ -101,7 +34,7 @@ pub(super) async fn serve(dir: &std::path::Path) -> (HubRef, String) {
     .unwrap();
     let hub = built.state.hub.clone();
     tokio::spawn(async move { axum::serve(listener, built.router).await.unwrap() });
-    (hub, url)
+    hub
 }
 
 pub(super) async fn machine(
@@ -201,12 +134,9 @@ pub(super) async fn attach(hub: &HubRef, machine: MachineId) -> mpsc::UnboundedR
     rx
 }
 
-pub(super) async fn rig_with(allow_main: bool) -> Rig {
+pub(super) async fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let (hub, url) = serve(dir.path()).await;
-    let (github, merged) = fake_github().await;
-    hub.set_github_api(github);
-    crate::sign_in_to_github(&hub, "fake").await;
+    let hub = serve(dir.path()).await;
     hub.save_env(None, "Cloud token", "CLOUD_TOKEN", Some(VALUE))
         .await
         .unwrap();
@@ -219,7 +149,6 @@ pub(super) async fn rig_with(allow_main: bool) -> Rig {
             repos: vec!["acme/site".into()],
             provider: Some("modal".into()),
             kind: Some("vm".into()),
-            allow_main,
             ..Default::default()
         })
         .await
@@ -231,17 +160,11 @@ pub(super) async fn rig_with(allow_main: bool) -> Rig {
     Rig {
         dir,
         hub,
-        url,
-        merged,
         project,
         cloud,
         runner,
         asker,
     }
-}
-
-pub(super) async fn rig() -> Rig {
-    rig_with(false).await
 }
 
 pub(super) async fn call(
@@ -428,10 +351,6 @@ async fn given(r: &mut Rig) -> (String, Vec<(String, String)>) {
     (file, env)
 }
 
-pub(super) fn reads(v: anyhow::Result<Value>) -> String {
-    v.map_or_else(|e| format!("{e:#}"), |v| panic!("went through: {v}"))
-}
-
 #[tokio::test]
 async fn allowed_env_vars_reach_the_running_turn_and_go_when_the_user_ends_them() {
     let mut r = rig().await;
@@ -543,7 +462,7 @@ async fn a_request_survives_a_restart_and_a_runner_that_comes_back() {
     let Rig { dir, hub, .. } = r;
     hub.begin_shutdown();
     drop(hub);
-    let (hub, _) = serve(dir.path()).await;
+    let hub = serve(dir.path()).await;
     let (tx, mut runner) = mpsc::unbounded_channel();
     hub.runner_hello(r.cloud, 1, &tx, hello()).await.unwrap();
     assert!(request_waits(&hub, r.asker.id, &request).await);
@@ -732,164 +651,6 @@ async fn what_changed_since_the_card_was_shown_is_not_allowed() {
     assert!(r.hub.live_access(r.asker.id).await.unwrap().is_empty());
 }
 
-async fn git(r: &Rig, repo: &str, as_thread: Option<ThreadId>) -> String {
-    let token = r.hub.git_token(r.cloud).await.unwrap();
-    let mut req = reqwest::Client::new()
-        .get(format!(
-            "{}/git/{repo}.git/info/refs?service=git-upload-pack",
-            r.url
-        ))
-        .bearer_auth(token);
-    if let Some(t) = as_thread {
-        req = req.header("x-corra-thread", t.to_string());
-    }
-    req.send().await.unwrap().text().await.unwrap()
-}
-
-fn push(r: &Rig, token: &str, body: Vec<u8>) -> tokio::task::JoinHandle<String> {
-    let req = reqwest::Client::new()
-        .post(format!("{}/git/acme/api.git/git-receive-pack", r.url))
-        .bearer_auth(token)
-        .header("x-corra-thread", r.asker.id.to_string())
-        .body(body);
-    tokio::spawn(async move {
-        let bytes = req.send().await.unwrap().bytes().await.unwrap();
-        String::from_utf8_lossy(&bytes).to_string()
-    })
-}
-
-pub(super) async fn card(hub: &HubRef, thread: ThreadId, wanted: &str) -> String {
-    let find = |events: Vec<StoredEvent>| {
-        events.into_iter().find_map(|e| {
-            if let Event::Request {
-                id,
-                request: AgentRequest::HubAction { action, .. },
-                ..
-            } = e.event
-                && action == wanted
-            {
-                Some(id)
-            } else {
-                None
-            }
-        })
-    };
-    crate::until(hub, wanted, || async {
-        find(hub.db().open_requests(thread).await.unwrap()).is_some()
-    })
-    .await;
-    find(hub.db().open_requests(thread).await.unwrap()).unwrap()
-}
-
-#[tokio::test]
-async fn a_lent_repo_is_the_asking_threads_alone_until_it_ends() {
-    let r = rig().await;
-    let other = thread(&r.hub, r.project.id, r.cloud, "other").await;
-    turn_starts(&r.hub, other.id, "t1").await;
-    let refused = git(&r, "acme/api", Some(r.asker.id)).await;
-    let request = lend(&r, json!({ "repos": ["Acme/API"] })).await;
-    r.hub
-        .secrets()
-        .delete(corra_hub::keys::GITHUB_SIGN_IN)
-        .await
-        .unwrap();
-    assert_ne!(git(&r, "acme/api", Some(r.asker.id)).await, refused);
-    assert_eq!(git(&r, "acme/api", Some(other.id)).await, refused);
-    assert_eq!(git(&r, "acme/api", None).await, refused);
-    assert_eq!(
-        git(&r, "other/site", Some(r.asker.id)).await,
-        refused.replace("acme/api", "other/site")
-    );
-    crate::sign_in_to_github(&r.hub, "fake").await;
-
-    let view = json!({ "repo": "acme/api", "number": 7 });
-    let theirs = call(&r.hub, &other, "github.pr.merge", view.clone()).await;
-    assert!(theirs.is_err());
-
-    turn_ends(&r.hub, r.asker.id, "t1").await;
-    let fork = r.hub.fork_thread(r.asker.id, None).await.unwrap();
-    assert!(r.hub.lent_repos(fork.id).await.unwrap().is_empty());
-    assert_eq!(
-        answers(&r.hub, fork.id, &request).await.last(),
-        Some(&RequestResponse::Cancelled {
-            why: Some(AccessEnd::Fork)
-        })
-    );
-    assert!(
-        respond(
-            &r.hub,
-            fork.id,
-            &request,
-            RequestResponse::Allow { always: true }
-        )
-        .await
-        .is_err()
-    );
-
-    crate::db_file(r.dir.path())
-        .execute("UPDATE access_grants SET until = ?1", [now_ms() - 1])
-        .unwrap();
-    assert_eq!(git(&r, "acme/api", Some(r.asker.id)).await, refused);
-    let late = call(&r.hub, &r.asker, "github.pr.merge", view).await;
-    assert!(late.is_err());
-    r.hub.end_due_access(now_ms()).await.unwrap();
-    assert_eq!(
-        answers(&r.hub, r.asker.id, &request).await.last(),
-        Some(&RequestResponse::Cancelled {
-            why: Some(AccessEnd::Time)
-        })
-    );
-}
-
-#[tokio::test]
-async fn the_default_branch_and_merges_of_a_lent_repo_ask_even_where_the_project_never_does() {
-    let r = rig_with(true).await;
-    crate::seed_default_branch(r.dir.path(), "acme/api", "main");
-    let request = lend(&r, json!({ "repos": ["acme/api"] })).await;
-    let token = r.hub.git_token(r.cloud).await.unwrap();
-    let main = std::fs::read(format!(
-        "{}/tests/pushes/main.bin",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap();
-
-    let refused = push(&r, &token, main.clone());
-    let asked = card(&r.hub, r.asker.id, "git.push").await;
-    let no = RequestResponse::Deny { message: None };
-    respond(&r.hub, r.asker.id, &asked, no).await.unwrap();
-    assert!(refused.await.unwrap().contains("ng refs/heads/main"));
-
-    let merging = |r: &Rig| {
-        let (hub, t) = (r.hub.clone(), r.asker.clone());
-        tokio::spawn(async move {
-            let what = json!({ "repo": "api", "number": 7 });
-            call(&hub, &t, "github.pr.merge", what).await
-        })
-    };
-    let merge = merging(&r);
-    let asked = card(&r.hub, r.asker.id, "github.pr.merge").await;
-    assert!(r.merged.lock().unwrap().is_empty());
-    let yes = RequestResponse::Allow { always: false };
-    respond(&r.hub, r.asker.id, &asked, yes.clone())
-        .await
-        .unwrap();
-    merge.await.unwrap().unwrap();
-    assert_eq!(*r.merged.lock().unwrap(), ["acme/api"]);
-
-    let merge = merging(&r);
-    let merge_card = card(&r.hub, r.asker.id, "github.pr.merge").await;
-    let pushing = push(&r, &token, main);
-    let push_card = card(&r.hub, r.asker.id, "git.push").await;
-    end_now(&r, &request).await.unwrap();
-    for closed in [&merge_card, &push_card] {
-        let late = respond(&r.hub, r.asker.id, closed, yes.clone()).await;
-        assert!(late.is_err());
-    }
-    assert!(merge.await.unwrap().is_err());
-    assert!(pushing.await.unwrap().contains("ng refs/heads/main"));
-    assert_eq!(r.merged.lock().unwrap().len(), 1);
-}
-
 #[tokio::test]
 async fn a_lent_computer_takes_work_from_the_asking_thread_and_nothing_else() {
     let mut r = rig().await;
@@ -1014,22 +775,13 @@ async fn a_lent_computer_takes_work_from_the_asking_thread_and_nothing_else() {
 #[tokio::test]
 async fn always_joins_the_project_and_the_running_turn_gets_it_until_it_ends() {
     let mut r = rig().await;
-    let clash = ask(&r, json!({ "repos": ["other/site"] })).await;
-    let request = ask(&r, json!({ "env": ["CLOUD_TOKEN"], "repos": ["acme/api"] })).await;
+    let request = ask(&r, json!({ "env": ["CLOUD_TOKEN", "CLOUD_ACCOUNT"] })).await;
     let forever = RequestResponse::Allow { always: true };
-    assert!(
-        respond(&r.hub, r.asker.id, &clash, forever.clone())
-            .await
-            .is_err()
-    );
-    assert!(answers(&r.hub, r.asker.id, &clash).await.is_empty());
     respond(&r.hub, r.asker.id, &request, forever)
         .await
         .unwrap();
     let p = r.hub.db().project(r.project.id).await.unwrap().unwrap();
-    assert_eq!(p.env.len(), 1);
-    let repos: Vec<_> = p.repos.iter().filter_map(|r| r.github.clone()).collect();
-    assert_eq!(repos, ["acme/site", "acme/api"]);
+    assert_eq!(p.env.len(), 2);
     let (file, env) = given(&mut r).await;
     assert_eq!(env[0].0, "CLOUD_TOKEN");
     let HubMsg::Prompt { input, spec, .. } = heard(&mut r).await else {
@@ -1037,7 +789,13 @@ async fn always_joins_the_project_and_the_running_turn_gets_it_until_it_ends() {
     };
     assert!(text_of(&input).contains(&file));
     assert!(spec.agent_env.iter().any(|(k, _)| k == "CLOUD_TOKEN"));
-    assert!(r.hub.lent_repos(r.asker.id).await.unwrap().is_empty());
+    let lent = call(
+        &r.hub,
+        &r.asker,
+        "access.request",
+        json!({ "env": ["CLOUD_TOKEN"], "why": "x" }),
+    );
+    assert!(lent.await.is_err(), "the project has it now");
 
     turn_ends(&r.hub, r.asker.id, "t1").await;
     assert_eq!(deleted(&heard(&mut r).await), Some(file.as_str()));
@@ -1054,7 +812,7 @@ async fn settling_trashing_or_rewinding_the_thread_ends_what_it_was_allowed() {
         turn_ends(&r.hub, r.asker.id, "t1").await;
         turn_starts(&r.hub, r.asker.id, "t2").await;
         let request = lend(&r, json!({ "env": ["CLOUD_TOKEN"] })).await;
-        let waiting = ask(&r, json!({ "repos": ["acme/api"] })).await;
+        let waiting = ask(&r, json!({ "env": ["CLOUD_ACCOUNT"] })).await;
         let (file, _) = given(&mut r).await;
         told(&mut r).await;
         turn_ends(&r.hub, r.asker.id, "t2").await;
@@ -1133,11 +891,9 @@ async fn a_name_that_is_wrong_odd_or_already_the_projects_is_refused() {
     };
     r.hub.change_project(r.project.id, attach).await.unwrap();
     for mut input in [
-        json!({ "repos": ["acme/../user"] }),
-        json!({ "repos": ["acme"] }),
-        json!({ "repos": ["acme/api/pulls"] }),
-        json!({ "repos": ["acme/site"] }),
-        json!({ "repos": ["acme/api"], "hours": 25 }),
+        json!({ "env": ["NOPE"] }),
+        json!({ "computers": ["nope"] }),
+        json!({ "repos": ["acme/api"] }),
         json!({ "computers": ["cloud"] }),
         json!({ "env": ["CLOUD_TOKEN"] }),
     ] {

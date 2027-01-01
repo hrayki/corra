@@ -27,7 +27,7 @@ export function allowedNow(cards: AccessCard[] = []) {
   return cards.flatMap((c) => (c.until === undefined ? [] : [{ ...c, until: c.until }]))
 }
 
-export const nameOf = (t: AccessThing) => (t.kind === 'env' ? t.label : t.kind === 'repo' ? t.repo : t.name)
+export const nameOf = (t: AccessThing) => (t.kind === 'env' ? t.label : t.name)
 
 export const holdsFile = (ask: AccessAsk) => ask.things.some((t) => t.kind === 'env')
 

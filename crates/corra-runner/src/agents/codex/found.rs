@@ -174,9 +174,6 @@ fn replay(turns: &[Value], env: &[(String, String)], at: i64) -> Vec<(i64, corra
     let ctx = SessionCtx {
         baseline: Default::default(),
         tokens: None,
-        hub_url: String::new(),
-        git_token: String::new(),
-        git_proxy: None,
         managed: false,
         hub: hub_tx,
         sync: None,

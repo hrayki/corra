@@ -202,10 +202,6 @@ impl AcpAgent for Opencode {
         false
     }
 
-    fn session_ready(&self, ctx: &SessionCtx, session: &str) {
-        remember_session(ctx, session);
-    }
-
     fn install<'a>(&'a self, ctx: &'a SessionCtx) -> BoxFuture<'a, Result<PathBuf>> {
         Box::pin(install(ctx.out.saying()))
     }
@@ -376,7 +372,7 @@ fn serve(ctx: &SessionCtx, bin: &Path) -> Result<server::Link> {
     for (k, v) in &ctx.spec.agent_env {
         cmd.env(k, v);
     }
-    super::session_env_with_thread(&mut cmd, ctx, None);
+    super::session_env(&mut cmd, ctx);
     context(&mut cmd, ctx, false);
     server::attach(key, &ctx.cwd, password, move |password| {
         cmd.env(server::PASSWORD, password);
@@ -537,83 +533,6 @@ fn context(cmd: &mut Command, ctx: &SessionCtx, plan_asks: bool) {
             tracing::warn!("{CONFIG} isn't a JSON object, so OpenCode runs without Corra's context")
         }
     }
-    git_wrapper(cmd, ctx);
-}
-
-fn session_file(session: &str) -> Option<PathBuf> {
-    let plain = !session.is_empty()
-        && session
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    plain.then(|| {
-        super::updates::Places::here(false)
-            .opencode_sessions()
-            .join(session)
-    })
-}
-
-fn remember_session(ctx: &SessionCtx, session: &str) {
-    let Some(path) = session_file(session) else {
-        return;
-    };
-    let written = path
-        .parent()
-        .map(std::fs::create_dir_all)
-        .unwrap_or(Ok(()))
-        .and_then(|_| std::fs::write(&path, ctx.spec.thread.to_string()));
-    if let Err(e) = written {
-        tracing::warn!("couldn't remember OpenCode's session thread: {e}");
-    }
-}
-
-const GIT_WRAPPER: &str = "#!/bin/sh\nif [ -n \"$OPENCODE_SESSION_ID\" ] && [ -n \"$CORRA_OPENCODE_GIT_KEY\" ] && [ -d \"$CORRA_OPENCODE_THREADS\" ]; then\n  f=\"$CORRA_OPENCODE_THREADS/$OPENCODE_SESSION_ID\"\n  if [ -f \"$f\" ]; then\n    tid=$(cat \"$f\")\n    if [ -n \"$tid\" ]; then\n      n=\"${GIT_CONFIG_COUNT:-0}\"\n      export \"GIT_CONFIG_KEY_$n=$CORRA_OPENCODE_GIT_KEY\"\n      export \"GIT_CONFIG_VALUE_$n=X-Corra-Thread: $tid\"\n      export GIT_CONFIG_COUNT=$((n + 1))\n    fi\n  fi\nfi\nexec \"$CORRA_OPENCODE_GIT\" \"$@\"\n";
-
-fn git_wrapper(cmd: &mut Command, ctx: &SessionCtx) {
-    let Some(key) = crate::git::thread_header_key(&ctx.hub_url, ctx.git_proxy.as_deref()) else {
-        return;
-    };
-    let Some(real_git) = super::on_path("git") else {
-        return;
-    };
-    let places = super::updates::Places::here(false);
-    let script = places.opencode_git();
-    if script == real_git {
-        return;
-    }
-    if std::fs::read_to_string(&script).ok().as_deref() != Some(GIT_WRAPPER) {
-        let written = script
-            .parent()
-            .map(std::fs::create_dir_all)
-            .unwrap_or(Ok(()))
-            .and_then(|_| {
-                use std::os::unix::fs::PermissionsExt;
-                let temp = script.with_extension(format!("{}.part", uuid::Uuid::now_v7()));
-                std::fs::write(&temp, GIT_WRAPPER)?;
-                std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))?;
-                std::fs::rename(&temp, &script)
-            });
-        if let Err(e) = written {
-            tracing::warn!("couldn't install OpenCode's git helper: {e}");
-            return;
-        }
-    }
-    let Some(dir) = script.parent() else {
-        return;
-    };
-    let old = cmd
-        .as_std()
-        .get_envs()
-        .find_map(|(k, v)| (k == "PATH").then(|| v.map(std::ffi::OsString::from)))
-        .flatten()
-        .or_else(|| std::env::var_os("PATH"))
-        .unwrap_or_default();
-    let paths = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&old));
-    if let Ok(path) = std::env::join_paths(paths) {
-        cmd.env("PATH", path);
-    }
-    cmd.env("CORRA_OPENCODE_GIT", &real_git)
-        .env("CORRA_OPENCODE_GIT_KEY", key)
-        .env("CORRA_OPENCODE_THREADS", places.opencode_sessions());
 }
 
 fn cli(bin: &Path, cwd: &Path) -> saved::Cli {
@@ -852,9 +771,6 @@ mod context_tests {
         SessionCtx {
             baseline: Default::default(),
             tokens: None,
-            hub_url: String::new(),
-            git_token: String::new(),
-            git_proxy: None,
             managed: false,
             hub,
             sync: None,

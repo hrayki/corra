@@ -885,7 +885,6 @@ async fn talk(
     if let Err(e) = connect(ctx, acp, bin, &servers, &mut st).await {
         return start_failed(ctx, acp, &mut st, e).await;
     }
-    agent.session_ready(ctx, &st.session);
     st.watch = agent.watch(&st.session);
     if let Err(e) = apply_settings(ctx, acp, &mut st, ctx.spec.settings.clone(), true).await {
         return start_failed(ctx, acp, &mut st, e).await;

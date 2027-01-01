@@ -111,7 +111,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
     let all = vec![
         tool(
             "projects.list",
-            "List projects with where they run, their repos and access. With project, one project's settings in full: rules, setup script, env vars and temporary machines.",
+            "List projects with where they run and their repos. With project, one project's settings in full: rules, setup script, env vars and temporary machines.",
             json!({ "project": { "type": "string", "description": "Only this project, with all its settings." } }),
             &[],
         ),
@@ -130,7 +130,6 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
                 "rules": { "type": "string", "description": "What every agent in the project reads first." },
                 "script": { "type": "string", "description": "Setup script: bash, run in the project folder on every new machine and again when it changes, so it must be safe to run twice. It stops at the first command that fails. Like apt-get install -y ffmpeg, mise use -g node@22, or mise install in a repo with a mise.toml." },
                 "env": { "type": "array", "items": env_ref },
-                "allow_main": { "type": "boolean", "description": "Whether it pushes to the default branch and tags, and merges, without asking." },
                 "icon": { "type": "string", "description": "Path to a 128×128 PNG on this machine, or an empty string to remove the icon." }
             }),
             &["project"],
@@ -738,7 +737,6 @@ async fn create_project(hub: &HubRef, caller: &Thread, input: &Value) -> Result<
                 Some(e) => hub.keys_of(e).await?,
                 None => vec![],
             },
-            allow_main: c.allow_main.unwrap_or_default(),
             ..Default::default()
         })
         .await?;
@@ -834,7 +832,6 @@ async fn list_projects(hub: &HubRef, input: &Value) -> Result<Value> {
             "runs_on": computer.unwrap_or_else(|| p.provider.clone()),
             "folder": crate::hub::Hub::project_cwd(&p),
             "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
-            "allow_main": p.allow_main,
             "manager": p.trusted,
         });
         if only.is_some() {
@@ -1128,7 +1125,6 @@ fn change_from(input: &Value, repos: &[Repo]) -> Result<ProjectChange> {
         rules: opt("rules"),
         script: opt("script"),
         env,
-        allow_main: input["allow_main"].as_bool(),
         ..Default::default()
     })
 }
@@ -1151,6 +1147,5 @@ async fn saved(hub: &HubRef, p: Project, icon: IconUpdate) -> Result<Value> {
         "rules": p.rules,
         "script": p.script,
         "env": env,
-        "allow_main": p.allow_main,
     }))
 }

@@ -179,7 +179,7 @@ async fn a_push_waiting_between_turns_keeps_the_thread_waiting() {
     let asking = {
         let hub = hub.clone();
         tokio::spawn(async move {
-            hub.ask(thread, "a", "git.push", &serde_json::json!({}))
+            hub.ask_secret(thread, "a", "API_KEY", "to deploy")
                 .await
                 .unwrap()
         })

@@ -16,7 +16,7 @@ use super::HubCall;
 pub const SERVER: &str = "corra";
 pub const LONGEST_CALL: Duration = Duration::from_secs(24 * 3600);
 const STILL_WAITING_EVERY: Duration = Duration::from_secs(20);
-const INSTRUCTIONS: &str = "Corra is the app this thread runs in. Its tools start, message and read other threads, wake this one later or when CI is done even after its machine slept, work with GitHub, show the user files, and ask them for a secret. To wait or be reminded, use reminders_set or github_checks rather than a scheduler or sleep of your own, which stops when the machine sleeps.";
+const INSTRUCTIONS: &str = "Corra is the app this thread runs in. Its tools start, message and read other threads, wake this one later or when CI is done even after its machine slept, make a GitHub repo, show the user files, and ask them for a secret. To wait or be reminded, use reminders_set or github_checks rather than a scheduler or sleep of your own, which stops when the machine sleeps.";
 
 pub type CurrentTurn = Arc<Mutex<Option<String>>>;
 

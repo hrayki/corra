@@ -2,64 +2,115 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use corra_proto::runner::{GhSignIn, GithubAccount};
 
-pub const NOT_GIVEN: &str =
-    "gh has no GitHub sign-in here: Corra hasn't given this machine the hub's GitHub sign-in.";
+use crate::agents::updates::{MAX_DOWNLOAD, PART, client, fetch_checked, try_binary, unpack_one};
 
-fn wrapper() -> String {
-    format!(
-        r#"#!/bin/sh
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-dir=$(dirname -- "$here")
-if [ ! -f "$dir/hosts.yml" ]; then
-  if [ -f "$dir/withheld" ]; then
-    cat "$dir/withheld" >&2
-  else
-    echo "{NOT_GIVEN}" >&2
-  fi
-  exit 1
-fi
-PATH=$(printf '%s\n' "$PATH" | tr ':' '\n' | grep -vxF -- "$here" | paste -sd: -)
-export PATH
-exec gh "$@"
-"#
-    )
+const RELEASES: &str = "https://github.com/cli/cli/releases";
+const INSTALLS_WITHIN: Duration = Duration::from_secs(120);
+
+fn folder() -> PathBuf {
+    crate::paths::gh_config().join("cli")
 }
 
-pub fn bin() -> PathBuf {
-    crate::paths::gh_config().join("bin")
+fn git_login() -> PathBuf {
+    crate::paths::gh_config().join("git-login")
 }
 
-pub fn with_wrapper(path: Option<OsString>) -> Option<OsString> {
-    let bin = bin();
-    let path = path.unwrap_or_default();
-    let rest = std::env::split_paths(&path).filter(|p| *p != bin);
-    std::env::join_paths(std::iter::once(bin.clone()).chain(rest)).ok()
+pub fn signed_in() -> bool {
+    git_login().is_file()
 }
 
 pub fn apply(sign_in: &GhSignIn) -> Result<()> {
     let dir = crate::paths::gh_config();
-    std::fs::create_dir_all(dir.join("bin"))?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     let hosts = dir.join("hosts.yml");
-    let withheld = dir.join("withheld");
     match sign_in {
         GhSignIn::Given(a) => {
-            write_atomic(&hosts, hosts_yml(a).as_bytes(), 0o600)?;
-            remove(&withheld)?;
+            std::fs::create_dir_all(&dir)?;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            write_atomic(&hosts, &hosts_yml(a))?;
+            let GithubAccount { login, token } = a;
+            write_atomic(
+                &git_login(),
+                &format!("username={login}\npassword={token}\n"),
+            )
         }
-        GhSignIn::Withheld { why } => {
-            remove(&hosts)?;
-            write_atomic(&withheld, format!("{why}\n").as_bytes(), 0o600)?;
+        GhSignIn::Withheld { .. } => {
+            remove(&git_login())?;
+            remove(&hosts)
         }
     }
-    let (path, script) = (bin().join("gh"), wrapper());
-    if std::fs::read(&path).ok().as_deref() != Some(script.as_bytes()) {
-        write_atomic(&path, script.as_bytes(), 0o755)?;
+}
+
+pub fn git_config() -> Vec<(String, String)> {
+    let file = git_login().to_string_lossy().replace('\'', r"'\''");
+    let helper = format!("!f() {{ test \"$1\" != get || cat '{file}'; }}; f");
+    ["https://github.com", "https://gist.github.com"]
+        .iter()
+        .flat_map(|host| {
+            let key = format!("credential.{host}.helper");
+            [(key.clone(), String::new()), (key, helper.clone())]
+        })
+        .collect()
+}
+
+pub fn with_program(path: Option<OsString>) -> Option<OsString> {
+    let path = path.unwrap_or_default();
+    std::env::join_paths(std::iter::once(folder()).chain(std::env::split_paths(&path))).ok()
+}
+
+pub async fn ready() {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let theirs =
+        crate::paths::on_path("gh").is_some_and(|gh| !gh.starts_with(crate::paths::mise_shims()));
+    if theirs || folder().join("gh").is_file() || !cfg!(target_os = "linux") {
+        return;
     }
+    match tokio::time::timeout(INSTALLS_WITHIN, install(RELEASES, &folder())).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("couldn't install gh: {e:#}"),
+        Err(_) => tracing::warn!("couldn't install gh within {INSTALLS_WITHIN:?}"),
+    }
+}
+
+async fn install(releases: &str, to: &Path) -> Result<()> {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        a => bail!("gh has no build for {a}"),
+    };
+    let client = client();
+    let latest = client.get(format!("{releases}/latest")).send().await?;
+    let latest = latest.error_for_status()?.url().path().to_string();
+    let version = latest
+        .rsplit_once("/tag/v")
+        .map(|(_, v)| v)
+        .with_context(|| format!("{latest} names no version"))?;
+    let from = format!("{releases}/download/v{version}");
+    let name = format!("gh_{version}_linux_{arch}");
+    let sums = client
+        .get(format!("{from}/gh_{version}_checksums.txt"))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let sum = sums
+        .lines()
+        .find_map(|l| l.strip_suffix(&format!("  {name}.tar.gz")))
+        .with_context(|| format!("no checksum for {name}"))?;
+    tokio::fs::create_dir_all(to).await?;
+    let (archive, part) = (to.join(format!("gh.tgz.{PART}")), to.join(PART));
+    let url = format!("{from}/{name}.tar.gz");
+    fetch_checked::<sha2::Sha256>(&client, &url, &archive, MAX_DOWNLOAD, sum).await?;
+    let inside = PathBuf::from(&name).join("bin/gh");
+    unpack_one(&archive, &part, "gh", move |p| p == inside).await?;
+    try_binary(&part).await?;
+    tokio::fs::rename(&part, to.join("gh")).await?;
     Ok(())
 }
 
@@ -70,16 +121,16 @@ fn remove(path: &Path) -> Result<()> {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+fn write_atomic(path: &Path, text: &str) -> Result<()> {
     let next = path.with_extension("next");
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(mode)
+        .mode(0o600)
         .open(&next)?;
-    f.write_all(bytes)?;
-    f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    f.write_all(text.as_bytes())?;
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     f.sync_all()?;
     std::fs::rename(&next, path)?;
     Ok(())

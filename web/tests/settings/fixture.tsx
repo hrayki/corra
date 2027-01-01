@@ -32,7 +32,6 @@ const project = (p: Partial<Project> & Pick<Project, 'id' | 'name' | 'provider'>
   rules: '',
   script: '',
   env: [],
-  allow_main: false,
   trusted: false,
   created_at: 0,
   ...p,

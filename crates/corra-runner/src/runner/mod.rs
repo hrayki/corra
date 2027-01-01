@@ -25,7 +25,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agents::{AgentOut, HubCall, SessionCmd};
 use crate::local::socket::LocalCommand;
-use crate::{agent_token, calls, git_proxy, local, phone, sync, term, tunnel};
+use crate::{agent_token, calls, local, phone, sync, term, tunnel};
 use log::EventLog;
 use upgrade::{AgentWatch, Upgrade};
 
@@ -180,9 +180,6 @@ struct Runner {
     hub_url: String,
     first_retry: Duration,
     hub_token: String,
-    git_token: Option<String>,
-    git_proxy: Option<git_proxy::GitProxy>,
-    git_cred: git_proxy::Token,
     agents: AgentWatch,
     terms: term::Terms,
     phone: phone::Phone,
@@ -271,12 +268,6 @@ pub async fn run(cli: Options) -> Result<()> {
             transfers.clone(),
         )
     });
-    let git_cred = git_proxy::Token::new(cli.token.clone().into());
-    let git_proxy = if has_hub {
-        start_git_proxy(&cli.hub, &git_cred).await
-    } else {
-        None
-    };
     let log = EventLog::open(
         cli.data_dir.as_deref(),
         cli.local_socket.is_some(),
@@ -298,9 +289,6 @@ pub async fn run(cli: Options) -> Result<()> {
         hub_url: cli.hub.clone(),
         first_retry: cli.first_retry,
         hub_token: cli.token.clone(),
-        git_token: None,
-        git_proxy,
-        git_cred,
         agents: AgentWatch::new(cli.update),
         terms: term::Terms::default(),
         phone,
@@ -376,13 +364,6 @@ fn ended_before_start(log: &EventLog) -> HashMap<ThreadId, Option<String>> {
         .into_iter()
         .map(|(thread, _)| (thread, None))
         .collect()
-}
-
-async fn start_git_proxy(hub: &str, cred: &git_proxy::Token) -> Option<git_proxy::GitProxy> {
-    git_proxy::GitProxy::start(hub.to_string(), cred.clone())
-        .await
-        .inspect_err(|e| tracing::warn!("couldn't start local git proxy: {e:#}"))
-        .ok()
 }
 
 #[cfg(unix)]
@@ -475,16 +456,6 @@ impl Runner {
             let t = self.offline_thread(t);
             self.push(HubToApp::Thread { thread: t });
         }
-    }
-
-    fn git_token(&self) -> String {
-        self.git_token
-            .clone()
-            .unwrap_or_else(|| self.hub_token.clone())
-    }
-
-    fn git_proxy_url(&self) -> Option<&str> {
-        self.git_proxy.as_ref().map(|p| p.url())
     }
 }
 

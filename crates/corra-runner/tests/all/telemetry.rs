@@ -66,7 +66,7 @@ async fn an_agents_short_runs_follow_the_telemetry_setting() {
         for telemetry in [false, true] {
             for ask in asks(agent, telemetry) {
                 std::fs::write(&log, "").unwrap();
-                let said = handle(serde_json::from_value(ask.clone()).unwrap(), "", "", "").await;
+                let said = handle(serde_json::from_value(ask.clone()).unwrap(), "", "", None).await;
                 let ran = std::fs::read_to_string(&log).unwrap();
                 assert_eq!(ran.lines().count(), 1, "{ask}: {ran:?} {said:?}");
                 assert_eq!(ran.contains(off), !telemetry, "{ask}: {ran}");

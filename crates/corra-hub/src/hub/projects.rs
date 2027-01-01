@@ -92,7 +92,6 @@ impl Hub {
             script: n.script,
             script_by: ScriptBy::User,
             env,
-            allow_main: n.allow_main,
             trusted: n.trusted,
             created_at: now_ms(),
         };
@@ -148,9 +147,6 @@ impl Hub {
                 if let Some((change, keys, vars)) = env {
                     change.apply(&mut p.env, keys, &vars);
                 }
-                if let Some(a) = c.allow_main {
-                    p.allow_main = a;
-                }
                 if let Some(t) = c.trusted {
                     p.trusted = t;
                 }
@@ -188,9 +184,6 @@ impl Hub {
         };
         if !same {
             self.reapply_setup(p.id, by_agent_on).await;
-        }
-        if p.trusted != before.trusted {
-            self.github_recheck().await;
         }
         Ok(p)
     }
@@ -763,7 +756,6 @@ impl Hub {
         self.publish_gone(HubToApp::ProjectRemoved { project, kept })
             .await;
         self.settle_project(project).await?;
-        self.github_recheck().await;
         Ok(())
     }
 
@@ -879,8 +871,6 @@ impl Hub {
         };
         let what = if self.paired(&m) {
             "a paired computer"
-        } else if self.holds_github(machine).await? {
-            "a machine holding the hub's GitHub sign-in"
         } else if self
             .machine_projects(machine)
             .await?
@@ -983,7 +973,7 @@ impl Hub {
             name: p.name.clone(),
             cwd: Hub::project_cwd(p),
             repos: p.repos.clone(),
-            script: script_of(p),
+            script: p.script.clone(),
             script_held: false,
             env: self.project_env(p).await?,
             skills: None,
@@ -1182,12 +1172,4 @@ fn skill_files(files: Vec<SkillFile>) -> Result<Vec<NewSkillFile>> {
         bail!("a skill needs a SKILL.md at the top of its folder");
     }
     Ok(out)
-}
-
-fn script_of(p: &Project) -> String {
-    if p.trusted {
-        format!("mise use -g gh@latest\n{}", p.script)
-    } else {
-        p.script.clone()
-    }
 }

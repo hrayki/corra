@@ -893,8 +893,11 @@ async fn work_for_a_thread_on_a_dead_fresh_machine_is_checked_where_it_will_run(
         .await
         .unwrap();
     let beta_box = cloud_machine(&r.hub, beta.id, "beta-box", MachineStatus::Connected).await;
-    owner(&r.hub, ops.id, beta_box).await;
-    assert!(r.hub.holds_github(beta_box).await.unwrap());
+    let shared = corra_hub::hub::ProjectChange {
+        default_machine: Some(beta_box),
+        ..Default::default()
+    };
+    r.hub.change_project(ops.id, shared).await.unwrap();
     let hour = 3_600_000;
     let mut on_fresh = vec![];
     for (name, expires_at) in [("expired", now_ms() - hour), ("live", now_ms() + hour)] {

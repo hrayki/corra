@@ -27,9 +27,11 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const RUNNER_API: u32 = 16;
+pub const RUNNER_API: u32 = 17;
 
-pub const WORK_API: u32 = 5;
+pub const WORK_API: u32 = 10;
+
+pub const REACHES_GITHUB: u32 = 17;
 
 pub const RELEASED_RUNNER_API: u32 = 1;
 
@@ -907,7 +909,6 @@ pub struct Project {
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<_>"))]
     pub script_by: ScriptBy,
     pub env: Vec<String>,
-    pub allow_main: bool,
     pub trusted: bool,
     pub created_at: i64,
 }
@@ -1760,7 +1761,6 @@ mod tests {
             "rules": "",
             "script": "",
             "env": [],
-            "allow_main": false,
             "trusted": false,
             "created_at": 1
         });

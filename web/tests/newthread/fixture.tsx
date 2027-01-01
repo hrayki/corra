@@ -48,7 +48,6 @@ const project = (p: ShortProject): Project => ({
   rules: '',
   script: '',
   env: [],
-  allow_main: false,
   trusted: false,
   created_at: 1,
 })

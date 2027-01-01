@@ -53,7 +53,6 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
             name: "ops".into(),
             provider: Some("modal".into()),
             env: vec![stripe.key.clone()],
-            allow_main: false,
             trusted: true,
             ..Default::default()
         })

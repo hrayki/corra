@@ -526,8 +526,6 @@ impl Db {
         const DAY: i64 = 86_400_000;
         self.write(move |c| -> rusqlite::Result<_> {
             c.execute("DELETE FROM client_sends WHERE at < ?1", [now - DAY])?;
-            c.execute("DELETE FROM push_grants WHERE at < ?1", [now - DAY])?;
-            c.execute("DELETE FROM default_branches WHERE at < ?1", [now - DAY])?;
             c.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now])?;
             Ok(())
         })
@@ -547,7 +545,7 @@ impl Db {
         let id = p.id;
         self.write(move |c| -> rusqlite::Result<()> {
             c.execute(
-                &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"),
+                &format!("INSERT INTO projects({PROJECT_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"),
                 params![
                     p.id.to_string(),
                     p.name,
@@ -561,7 +559,6 @@ impl Db {
                     p.path,
                     p.rules,
                     json(&p.env),
-                    p.allow_main,
                     p.trusted,
                     p.kind,
                     p.script,
@@ -634,7 +631,7 @@ impl Db {
             let id = id.to_string();
             c.execute(
                 "UPDATE projects SET deleted_at = ?2, repos = '[]', default_machine = NULL, settings = '{}',
-                        path = NULL, rules = '', env = '[]', script = '', script_by_agent = 0, allow_main = 0,
+                        path = NULL, rules = '', env = '[]', script = '', script_by_agent = 0,
                         trusted = 0, computer = NULL
                   WHERE id = ?1",
                 params![id, now],
@@ -2086,7 +2083,7 @@ impl Db {
     }
 }
 
-const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, allow_main, trusted, kind, script, computer, disk_gb, size_chosen, script_by_agent";
+const PROJECT_COLUMNS: &str = "id, name, icon, repos, default_machine, provider, size, settings, created_at, path, rules, env, trusted, kind, script, computer, disk_gb, size_chosen, script_by_agent";
 
 fn import_events(
     tx: &mut rusqlite::Transaction,
@@ -2139,7 +2136,7 @@ pub(crate) fn append_in(
 
 pub(crate) fn save_project(c: &rusqlite::Transaction, p: &Project) -> rusqlite::Result<()> {
     c.execute(
-        "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, allow_main = ?11, trusted = ?12, kind = ?13, script = ?14, icon = ?15, disk_gb = ?16, size_chosen = ?17, script_by_agent = ?18 WHERE id = ?1",
+        "UPDATE projects SET name = ?2, repos = ?3, default_machine = ?4, provider = ?5, size = ?6, settings = ?7, path = ?8, rules = ?9, env = ?10, trusted = ?11, kind = ?12, script = ?13, icon = ?14, disk_gb = ?15, size_chosen = ?16, script_by_agent = ?17 WHERE id = ?1",
         params![
             p.id.to_string(),
             p.name,
@@ -2151,7 +2148,6 @@ pub(crate) fn save_project(c: &rusqlite::Transaction, p: &Project) -> rusqlite::
             p.path,
             p.rules,
             json(&p.env),
-            p.allow_main,
             p.trusted,
             p.kind,
             p.script,
@@ -2211,16 +2207,15 @@ fn row_project(r: &rusqlite::Row) -> rusqlite::Result<Project> {
         settings: parse(r.get(7)?),
         path: r.get(9)?,
         rules: r.get(10)?,
-        script: r.get(15)?,
-        computer: opt_uuid(r.get(16)?),
+        script: r.get(14)?,
+        computer: opt_uuid(r.get(15)?),
         env: parse(r.get(11)?),
-        allow_main: r.get(12)?,
-        trusted: r.get(13)?,
-        kind: r.get(14)?,
+        trusted: r.get(12)?,
+        kind: r.get(13)?,
         created_at: r.get(8)?,
-        disk_gb: r.get(17)?,
-        size_chosen: r.get(18)?,
-        script_by: if r.get(19)? {
+        disk_gb: r.get(16)?,
+        size_chosen: r.get(17)?,
+        script_by: if r.get(18)? {
             ScriptBy::Agent
         } else {
             ScriptBy::User

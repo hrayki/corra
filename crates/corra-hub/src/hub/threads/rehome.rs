@@ -95,7 +95,6 @@ impl Hub {
                 }
             }
         }
-        self.github_recheck().await;
         Ok(done)
     }
 

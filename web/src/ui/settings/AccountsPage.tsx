@@ -83,7 +83,7 @@ function GitHub() {
       open={open()}
       onToggle={() => setOpen(!open())}
     >
-      <Row indent title="GitHub account" detail="Repos, pull requests, issues, and gh on manager machines.">
+      <Row indent title="GitHub account" detail="git and gh use it on every machine, with everything it can do.">
         <Switch>
           <Match when={auth()?.state === 'signed_in'}>
             <InlineConfirm
@@ -92,7 +92,7 @@ function GitHub() {
               danger
               kind="plain"
               class="min-w-[4.5rem] max-md:h-10"
-              detail="Agents lose repos, pull requests, issues and gh until someone signs in again."
+              detail="Agents lose it on every machine until someone signs in again."
               onConfirm={() => act('github_sign_out')}
             />
           </Match>

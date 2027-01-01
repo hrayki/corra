@@ -315,7 +315,6 @@ test('each kind of request goes out as it was answered, and can be answered agai
     ['command', 'r1', 'Allow for this session', { type: 'allow', always: true }],
     ['command', 'r1', 'Deny', { type: 'deny' }],
     ['plan', 'p1', 'Approve and start', { type: 'allow', always: false }],
-    ['merge', 'm1', 'Merge PR', { type: 'allow', always: false }],
   ]
   await Promise.all(
     kinds.map(([one, request, name, response]) =>

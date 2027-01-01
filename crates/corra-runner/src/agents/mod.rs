@@ -448,50 +448,22 @@ pub fn skill_folders() -> Vec<PathBuf> {
     out
 }
 
-pub fn session_vars(
-    hub_url: &str,
-    git_proxy: Option<&str>,
-    thread: Option<ThreadId>,
-    project: Option<ProjectId>,
-    github_sign_in: bool,
-) -> Vec<(String, String)> {
+pub fn session_vars(project: Option<ProjectId>, github_sign_in: bool) -> Vec<(String, String)> {
     let mut env = crate::mise::session_env(project);
-    env.extend(crate::git::session_env_pairs(
-        hub_url,
-        git_proxy,
-        thread,
-        github_sign_in,
-    ));
     if github_sign_in {
         let path = env
             .iter()
             .rfind(|(k, _)| k == "PATH")
             .map(|(_, v)| std::ffi::OsString::from(v))
             .or_else(|| std::env::var_os("PATH"));
-        if let Some(path) = crate::gh::with_wrapper(path) {
-            env.retain(|(k, _)| k != "PATH");
-            env.push(("PATH".into(), path.to_string_lossy().into_owned()));
-        }
+        env.retain(|(k, _)| k != "PATH");
+        env.extend(crate::git::with_github(path));
     }
     env
 }
 
 pub fn session_env(cmd: &mut tokio::process::Command, ctx: &SessionCtx) {
-    session_env_with_thread(cmd, ctx, Some(ctx.spec.thread));
-}
-
-pub fn session_env_with_thread(
-    cmd: &mut tokio::process::Command,
-    ctx: &SessionCtx,
-    thread: Option<corra_proto::ThreadId>,
-) {
-    for (k, v) in session_vars(
-        &ctx.hub_url,
-        ctx.git_proxy.as_deref(),
-        thread,
-        ctx.spec.project,
-        ctx.spec.github_sign_in,
-    ) {
+    for (k, v) in session_vars(ctx.spec.project, ctx.spec.github_sign_in) {
         cmd.env(k, v);
     }
     let Some(s) = &ctx.spec.shared else { return };
@@ -573,9 +545,6 @@ pub struct HubCall {
 
 pub struct SessionCtx {
     pub baseline: crate::git::Baseline,
-    pub hub_url: String,
-    pub git_token: String,
-    pub git_proxy: Option<String>,
     pub managed: bool,
     pub hub: mpsc::UnboundedSender<HubCall>,
     pub sync: Option<crate::sync::SyncRef>,
@@ -837,13 +806,10 @@ pub fn spawn(mut ctx: SessionCtx, ready: Option<Ready>) {
 }
 
 async fn repos_in_place(ctx: &SessionCtx) {
-    let (cwd, hub, token) = (ctx.cwd.clone(), ctx.hub_url.clone(), ctx.git_token.clone());
-    let (proxy, repos) = (ctx.git_proxy.clone(), ctx.spec.repos.clone());
-    let problems = tokio::spawn(async move {
-        crate::git::ensure_repos_with_proxy(&cwd, &hub, &token, proxy.as_deref(), &repos).await
-    })
-    .await
-    .expect("filling the project folder doesn't panic");
+    let (cwd, repos) = (ctx.cwd.clone(), ctx.spec.repos.clone());
+    let problems = tokio::spawn(async move { crate::git::ensure_repos(&cwd, &repos).await })
+        .await
+        .expect("filling the project folder doesn't panic");
     for p in problems {
         ctx.out.notice(NoticeLevel::Warning, p);
     }
@@ -866,7 +832,12 @@ async fn ready_to_run(
             restore(ctx, &sync).await;
         }
     };
-    let (installed, input, ()) = tokio::join!(program(ctx, ready), input, conversation);
+    let gh = async {
+        if ctx.spec.github_sign_in {
+            crate::gh::ready().await;
+        }
+    };
+    let (installed, input, (), ()) = tokio::join!(program(ctx, ready), input, conversation, gh);
     (input, installed)
 }
 
@@ -1084,9 +1055,6 @@ mod tests {
         SessionCtx {
             baseline: Default::default(),
             tokens: None,
-            hub_url: String::new(),
-            git_token: String::new(),
-            git_proxy: None,
             managed: false,
             hub: hub_tx,
             sync: None,

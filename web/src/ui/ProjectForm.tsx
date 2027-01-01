@@ -12,11 +12,6 @@ import { ProviderIcon } from './icons'
 
 export type ProjectPlace = { key: string; label: string; provider: string }
 
-export const MAIN_POLICY = [
-  { value: false, label: 'Ask me first', hint: 'Pushing to the default branch or a tag, and merging, wait for your yes.' },
-  { value: true, label: 'Without asking', hint: 'Agents push to the default branch and tags, and merge, without asking.' },
-]
-
 export const formPill = 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 text-[13px] hover:border-faint'
 const placePill = `${formPill} max-md:h-10`
 

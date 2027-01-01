@@ -95,7 +95,7 @@ async fn one(
             title: w.title.clone(),
             ..Default::default()
         };
-        hub.change_thread_before_recheck(t.id, change, None).await?;
+        hub.change_thread(t.id, change).await?;
     }
     Ok(w.title.clone().unwrap_or(t.title))
 }
@@ -119,9 +119,6 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
             Ok(title) => changed.push(title),
             Err(e) => failed.push((key, format!("{e:#}"))),
         }
-    }
-    if w.settled.is_some() {
-        hub.github_recheck().await;
     }
     if let ([_], [(_, why)]) = (&keys[..], &failed[..]) {
         bail!("{why}");

@@ -95,7 +95,6 @@ async fn fixture_project(hub: &HubRef) -> Project {
             script: "cargo fetch\n".into(),
             env: vec!["FOO".into()],
             permission_mode: Some("acceptEdits".into()),
-            allow_main: true,
             trusted: true,
             ..Default::default()
         })
@@ -551,12 +550,6 @@ async fn make_the_schema_fixture() {
     .await
     .unwrap();
     super::session_files::save_file(&hub, lead.id, "s.jsonl", b"{}\n").await;
-    drop(
-        hub.push_answer("fixture-push", "main", None, async {
-            Some((lead.id, "t1".to_string(), json!({ "branch": "main" })))
-        })
-        .await,
-    );
     corra_hub::reminders::schedule(
         &hub,
         lead.id,

@@ -412,7 +412,7 @@ pub(super) async fn on_event(ctx: &SessionCtx, st: &mut State, event: &Value) {
             st.tools_on = false;
             return;
         }
-        "session.created" => return kid_made(ctx, st, data),
+        "session.created" => return kid_made(st, data),
         "shell.created" => return shell_made(st, &data["info"]),
         "shell.exited" => {
             if let Some(id) = data["id"].as_str() {
@@ -739,9 +739,8 @@ fn compaction_ended(ctx: &SessionCtx, st: &mut State, data: &Value, failed: Opti
     }
 }
 
-fn kid_made(ctx: &SessionCtx, st: &mut State, data: &Value) {
+fn kid_made(st: &mut State, data: &Value) {
     if let Some(id) = data["sessionID"].as_str() {
-        super::remember_session(ctx, id);
         st.kids.insert(id.to_string(), Kid::from_session(data));
     }
 }

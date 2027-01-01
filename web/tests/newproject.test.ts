@@ -115,14 +115,12 @@ test('rules, a setup script and env vars added to a new project are created with
     await (await add('Setup script')).getByRole('textbox').fill('make')
     await add('Env vars')
     await choose(page, 'Attach an env var', 'Radar RADAR_TOKEN')
-    await choose(page, 'Push to main', 'Without asking Agents push to the default branch and tags, and merge, without asking.')
     await page.getByRole('button', { name: 'Create project' }).click()
     await page.waitForFunction(() => window.heard.some((c) => c.op === 'create_project'))
     const made = await page.evaluate(() => window.heard.find((c) => c.op === 'create_project'))
     assert.equal(made?.rules, '# Keep it small')
     assert.equal(made?.script, 'make')
     assert.deepEqual(made?.env, ['e1'])
-    assert.equal(made?.allow_main, true)
   } finally {
     await context.close()
   }

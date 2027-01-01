@@ -119,7 +119,6 @@ async fn setup(hub: &HubRef, machine: MachineId, p: Project, input: &Value) -> R
         "runs_on": computer.as_ref().map_or(p.provider.as_str(), |m| m.name.as_str()),
         "size": p.size,
         "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
-        "allow_main": p.allow_main,
         "rules": p.rules,
         "env": env,
         "script": p.script,

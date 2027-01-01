@@ -98,14 +98,6 @@ impl Places {
             .join(format!("{name}.md"))
     }
 
-    pub(super) fn opencode_sessions(&self) -> PathBuf {
-        self.opencode_dir().join("sessions")
-    }
-
-    pub(super) fn opencode_git(&self) -> PathBuf {
-        self.opencode_dir().join("bin/git")
-    }
-
     pub(super) fn registry(&self, package: &str) -> String {
         format!(
             "{}/{}",

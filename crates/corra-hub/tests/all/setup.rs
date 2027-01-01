@@ -125,7 +125,7 @@ async fn a_change_to_a_projects_setup_reaches_its_awake_machine_and_nothing_else
     hub.change_project(
         p.id,
         ProjectChange {
-            allow_main: Some(true),
+            default_machine: Some(machine),
             ..Default::default()
         },
     )

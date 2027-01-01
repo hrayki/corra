@@ -536,7 +536,6 @@ async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         script,
         env,
         permission_mode,
-        allow_main,
         trusted,
     } = call
     else {
@@ -556,7 +555,6 @@ async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         script,
         env,
         permission_mode,
-        allow_main: allow_main.unwrap_or(false),
         trusted: trusted.unwrap_or(false),
     })
     .await
@@ -653,7 +651,6 @@ async fn update_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         rules,
         script,
         env,
-        allow_main,
         trusted,
     } = call
     else {
@@ -674,7 +671,6 @@ async fn update_project(hub: &HubRef, call: AppCall) -> Result<Project> {
             script,
             env: env.map(crate::hub::EnvChange::Keys),
             by_agent_on: None,
-            allow_main,
             trusted,
         },
     )

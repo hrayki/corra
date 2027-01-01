@@ -1,10 +1,6 @@
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::State;
-use axum::routing::{get, put};
-use axum::{Json, Router};
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest, RunningThread, WaitingCall};
@@ -36,7 +32,7 @@ fn request(id: &str) -> Event {
         id: id.into(),
         turn: "turn".into(),
         request: AgentRequest::HubAction {
-            action: "github.pr.merge".into(),
+            action: "secret.request".into(),
             input: json!({}),
         },
     }
@@ -171,45 +167,8 @@ async fn an_approval_left_open_by_a_restart_is_closed_with_a_notice() {
     }
 }
 
-type Merges = Arc<Mutex<Vec<Value>>>;
-
-async fn fake_github() -> (String, Merges) {
-    let merges: Merges = Default::default();
-    let app = Router::new()
-        .route(
-            "/repos/o/r/pulls/7",
-            get(|| async {
-                Json(json!({
-                    "number": 7,
-                    "state": "open",
-                    "merged_at": null,
-                    "title": "Add the thing",
-                    "head": { "ref": "feature", "sha": "a".repeat(40) },
-                    "base": { "ref": "main" }
-                }))
-            }),
-        )
-        .route(
-            "/repos/o/r/pulls/7/merge",
-            put(
-                |State(m): State<Merges>, Json(body): Json<Value>| async move {
-                    m.lock().unwrap().push(body);
-                    Json(json!({ "merged": true, "sha": "m".repeat(40), "message": "merged" }))
-                },
-            ),
-        )
-        .with_state(merges.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (format!("http://{addr}"), merges)
-}
-
 struct Rig {
     dir: tempfile::TempDir,
-    github: String,
-    merges: Merges,
-    pushes: tokio::sync::watch::Sender<usize>,
     token: String,
     machine: MachineId,
     thread: ThreadId,
@@ -225,23 +184,7 @@ async fn serve(rig: &Rig) -> (String, HubRef) {
     .await
     .unwrap();
     let hub = built.state.hub.clone();
-    hub.set_github_api(rig.github.clone());
-    let pushes = rig.pushes.clone();
-    let app = corra_hub::finish(built.router).layer(axum::middleware::from_fn(
-        move |req: axum::extract::Request, next: axum::middleware::Next| {
-            let pushes = pushes.clone();
-            async move {
-                if !req.uri().path().ends_with("/git-receive-pack") {
-                    return next.run(req).await;
-                }
-                let (parts, body) = req.into_parts();
-                let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-                pushes.send_modify(|n| *n += 1);
-                next.run(axum::extract::Request::from_parts(parts, body.into()))
-                    .await
-            }
-        },
-    ));
+    let app = corra_hub::finish(built.router);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -256,18 +199,13 @@ async fn serve(rig: &Rig) -> (String, HubRef) {
 }
 
 async fn rig() -> (Rig, String, HubRef) {
-    let (github, merges) = fake_github().await;
     let mut rig = Rig {
         dir: tempfile::tempdir().unwrap(),
-        github,
-        merges,
-        pushes: tokio::sync::watch::channel(0).0,
         token: new_token("cm"),
         machine: new_id(),
         thread: new_id(),
     };
     let (url, hub) = serve(&rig).await;
-    crate::sign_in_to_github(&hub, "fake").await;
     let m = hub
         .db()
         .insert_machine(NewMachine {
@@ -422,19 +360,6 @@ async fn call(ws: &mut Ws, rig: &Rig, id: u64, action: &str, input: Value) -> St
     }
 }
 
-async fn result(ws: &mut Ws, id: u64) -> Result<Value, String> {
-    loop {
-        if let HubMsg::CallResult { id: i, ok, err } = next(ws).await
-            && i == id
-        {
-            return match err {
-                Some(e) => Err(e),
-                None => Ok(ok.unwrap_or_default()),
-            };
-        }
-    }
-}
-
 async fn gone(hub: &HubRef, machine: MachineId) {
     for _ in 0..200 {
         if !hub.runner_connected(machine) {
@@ -460,85 +385,17 @@ fn waiting(rig: &Rig, id: u64, request: &str) -> Vec<WaitingCall> {
 }
 
 #[tokio::test]
-async fn a_merge_waiting_for_a_yes_survives_a_hub_restart() {
-    let (rig, url, hub) = rig().await;
-    let (mut ws, _) = connect(&rig, &url, vec![]).await;
-    let request = call(&mut ws, &rig, 5, "github.pr.merge", json!({ "number": 7 })).await;
-    drop(ws);
-
-    let (url, hub) = restart(&rig, hub).await;
-    assert_eq!(
-        open_hub_requests(&hub, rig.thread).await,
-        std::slice::from_ref(&request)
-    );
-    assert!(notices(&hub, rig.thread).await.is_empty());
-
-    let (mut ws, before) = connect(&rig, &url, waiting(&rig, 5, &request)).await;
-    assert!(
-        before
-            .iter()
-            .any(|m| matches!(m, HubMsg::CallWaits { id: 5, request: r } if *r == request)),
-        "{before:?}"
-    );
-    hub.respond(
-        rig.thread,
-        request.clone(),
-        RequestResponse::Allow { always: false },
-    )
-    .await
-    .unwrap();
-    assert_eq!(result(&mut ws, 5).await.unwrap()["merged"], true);
-    let merges = rig.merges.lock().unwrap().clone();
-    assert_eq!(merges.len(), 1);
-    assert_eq!(merges[0]["sha"], "a".repeat(40));
-
-    assert!(
-        hub.respond(
-            rig.thread,
-            request.clone(),
-            RequestResponse::Allow { always: false }
-        )
-        .await
-        .is_err()
-    );
-    ws.close(None).await.unwrap();
-    gone(&hub, rig.machine).await;
-    let (_ws, before) = connect(&rig, &url, waiting(&rig, 5, &request)).await;
-    assert!(
-        before.iter().any(|m| matches!(
-            m,
-            HubMsg::CallResult {
-                id: 5,
-                err: Some(_),
-                ..
-            }
-        )),
-        "{before:?}"
-    );
-    assert_eq!(rig.merges.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn a_merge_declined_after_a_hub_restart_is_not_merged() {
-    let (rig, url, hub) = rig().await;
-    let (mut ws, _) = connect(&rig, &url, vec![]).await;
-    let request = call(&mut ws, &rig, 3, "github.pr.merge", json!({ "number": 7 })).await;
-    drop(ws);
-
-    let (url, hub) = restart(&rig, hub).await;
-    let (mut ws, _) = connect(&rig, &url, waiting(&rig, 3, &request)).await;
-    hub.respond(rig.thread, request, RequestResponse::Deny { message: None })
-        .await
-        .unwrap();
-    assert!(result(&mut ws, 3).await.is_err());
-    assert!(rig.merges.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn an_approval_whose_call_doesnt_come_back_after_a_restart_is_cancelled() {
     let (rig, url, hub) = rig().await;
     let (mut ws, _) = connect(&rig, &url, vec![]).await;
-    let request = call(&mut ws, &rig, 1, "github.pr.merge", json!({ "number": 7 })).await;
+    let request = call(
+        &mut ws,
+        &rig,
+        1,
+        "secret.request",
+        json!({ "name": "API_KEY", "why": "to deploy" }),
+    )
+    .await;
     drop(ws);
 
     let (url, hub) = restart(&rig, hub).await;
@@ -570,7 +427,6 @@ async fn an_approval_whose_call_doesnt_come_back_after_a_restart_is_cancelled() 
         .await
         .is_err()
     );
-    assert!(rig.merges.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -623,136 +479,6 @@ async fn a_secret_request_survives_a_hub_restart() {
             _ => {}
         }
     }
-}
-
-fn push_body() -> Vec<u8> {
-    std::fs::read(format!(
-        "{}/tests/pushes/main.bin",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap()
-}
-
-fn push_grant(rig: &Rig) -> Option<i64> {
-    use rusqlite::OptionalExtension;
-    let commands = corra_hub::gitproxy::push_commands(&push_body()).unwrap();
-    let key = corra_hub::gitproxy::approval_key("o/r", &commands, "main");
-    crate::db_file(rig.dir.path())
-        .query_row("SELECT at FROM push_grants WHERE key = ?1", [key], |r| {
-            r.get(0)
-        })
-        .optional()
-        .unwrap()
-}
-
-fn push(rig: &Rig, url: &str) -> tokio::task::JoinHandle<String> {
-    let req = reqwest::Client::new()
-        .post(format!("{url}/git/o/r.git/git-receive-pack"))
-        .bearer_auth(&rig.token)
-        .header("content-type", "application/x-git-receive-pack-request")
-        .body(push_body());
-    tokio::spawn(async move { req.send().await.unwrap().text().await.unwrap() })
-}
-
-async fn asked(hub: &HubRef, thread: ThreadId) -> String {
-    crate::until(hub, "the push asking", move || async move {
-        !open_hub_requests(hub, thread).await.is_empty()
-    })
-    .await;
-    open_hub_requests(hub, thread).await.pop().unwrap()
-}
-
-async fn pushed_before_restart(rig: &Rig, url: &str, hub: HubRef) -> (String, String, HubRef) {
-    crate::seed_default_branch(rig.dir.path(), "o/r", "main");
-    let first = push(rig, url);
-    let request = asked(&hub, rig.thread).await;
-    let (url, hub) = restart(rig, hub).await;
-    let said = tokio::time::timeout(Duration::from_secs(10), first)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(said.contains("ng refs/heads/main"), "{said}");
-    assert_eq!(
-        open_hub_requests(&hub, rig.thread).await,
-        std::slice::from_ref(&request)
-    );
-    (request, url, hub)
-}
-
-#[tokio::test]
-async fn a_push_that_comes_in_while_the_hub_shuts_down_is_refused_at_once() {
-    let (rig, url, hub) = rig().await;
-    crate::seed_default_branch(rig.dir.path(), "o/r", "main");
-    hub.begin_shutdown();
-    let said = tokio::time::timeout(Duration::from_secs(5), push(&rig, &url))
-        .await
-        .expect("the push waited past the shutdown")
-        .unwrap();
-    assert!(said.contains("ng refs/heads/main"), "{said}");
-}
-
-#[tokio::test]
-async fn a_yes_after_a_hub_restart_lets_the_same_push_through() {
-    let (rig, url, hub) = rig().await;
-    let (request, _, hub) = pushed_before_restart(&rig, &url, hub).await;
-    assert_eq!(push_grant(&rig), None);
-    hub.respond(
-        rig.thread,
-        request,
-        RequestResponse::Allow { always: false },
-    )
-    .await
-    .unwrap();
-    for _ in 0..100 {
-        if push_grant(&rig).is_some() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("the yes didn't let the push through");
-}
-
-#[tokio::test]
-async fn a_push_run_again_after_a_hub_restart_waits_on_the_same_card() {
-    let (rig, url, hub) = rig().await;
-    let (request, url, hub) = pushed_before_restart(&rig, &url, hub).await;
-    let before = *rig.pushes.borrow();
-    let again = push(&rig, &url);
-    rig.pushes
-        .subscribe()
-        .wait_for(|n| *n > before)
-        .await
-        .unwrap();
-    crate::all_quiet().await;
-    assert!(!again.is_finished());
-    assert_eq!(
-        open_hub_requests(&hub, rig.thread).await,
-        std::slice::from_ref(&request)
-    );
-    hub.respond(
-        rig.thread,
-        request,
-        RequestResponse::Deny {
-            message: Some("not before the release".into()),
-        },
-    )
-    .await
-    .unwrap();
-    let said = tokio::time::timeout(Duration::from_secs(10), again)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(said.contains("not before the release"), "{said}");
-    assert_eq!(push_grant(&rig), None);
-    let asked: usize = hub
-        .db()
-        .events_after(rig.thread, 0, 1000)
-        .await
-        .unwrap()
-        .iter()
-        .filter(|e| matches!(e.event, Event::Request { .. }))
-        .count();
-    assert_eq!(asked, 1);
 }
 
 #[tokio::test]

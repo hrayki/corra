@@ -16,7 +16,7 @@
   "clippy::let_underscore_must_use": {
     "crates/corra-hub/src/downloads.rs": 2,
     "crates/corra-hub/src/github_auth.rs": 1,
-    "crates/corra-hub/src/hub/approvals.rs": 6,
+    "crates/corra-hub/src/hub/approvals.rs": 5,
     "crates/corra-hub/src/hub/mod.rs": 2,
     "crates/corra-hub/src/hub/runner.rs": 3,
     "crates/corra-hub/src/hub/threads.rs": 3,
@@ -43,13 +43,12 @@
     "crates/corra-runner/src/calls.rs": 1,
     "crates/corra-runner/src/files.rs": 3,
     "crates/corra-runner/src/git.rs": 5,
-    "crates/corra-runner/src/git_proxy.rs": 4,
     "crates/corra-runner/src/main.rs": 1,
     "crates/corra-runner/src/secrets.rs": 2,
     "crates/corra-runner/src/term.rs": 5,
     "crates/corra-runner/src/update.rs": 1,
     "crates/corra-runner/src/worktree.rs": 6,
-    "crates/corra-runner/tests/all/reliability.rs": 5
+    "crates/corra-runner/tests/all/reliability.rs": 3
   },
   "clippy::struct_excessive_bools": {
     "crates/corra-proto/src/lib.rs": 2,
@@ -59,7 +58,6 @@
   "clippy::wildcard_enum_match_arm": {
     "crates/corra-hub/src/exa.rs": 1,
     "crates/corra-hub/src/follow.rs": 4,
-    "crates/corra-hub/src/gitproxy.rs": 1,
     "crates/corra-hub/src/hub/approvals.rs": 1,
     "crates/corra-hub/src/hub/mod.rs": 2,
     "crates/corra-hub/src/hub/runner.rs": 2,
@@ -68,7 +66,6 @@
     "crates/corra-hub/src/notify.rs": 2,
     "crates/corra-hub/src/providers/mod.rs": 1,
     "crates/corra-hub/src/providers/sprites.rs": 1,
-    "crates/corra-hub/src/tools.rs": 1,
     "crates/corra-hub/src/ws.rs": 3,
     "crates/corra-hub/tests/all/deliveries.rs": 2,
     "crates/corra-hub/tests/all/follow.rs": 2,
@@ -115,13 +112,12 @@
     "crates/corra-hub/tests/all/follow.rs": 2,
     "crates/corra-hub/tests/all/github_tools.rs": 1,
     "crates/corra-hub/tests/all/media.rs": 3,
-    "crates/corra-hub/tests/all/merge.rs": 1,
     "crates/corra-hub/tests/all/projects.rs": 1,
     "crates/corra-hub/tests/all/queue.rs": 1,
     "crates/corra-hub/tests/all/reminders.rs": 6,
     "crates/corra-hub/tests/all/restart.rs": 4,
     "crates/corra-hub/tests/all/secret.rs": 1,
-    "crates/corra-hub/tests/all/security.rs": 5,
+    "crates/corra-hub/tests/all/security.rs": 3,
     "crates/corra-hub/tests/all/seen.rs": 1,
     "crates/corra-hub/tests/all/status.rs": 1,
     "crates/corra-hub/tests/all/strays.rs": 1,
@@ -142,7 +138,7 @@
   "test-sleep": {
     "crates/corra-hub/src/update.rs": 1,
     "crates/corra-hub/tests/all/locking.rs": 3,
-    "crates/corra-hub/tests/all/restart.rs": 4,
+    "crates/corra-hub/tests/all/restart.rs": 2,
     "crates/corra-hub/tests/all/shared_agents.rs": 1,
     "crates/corra-hub/tests/all/started.rs": 1,
     "crates/corra-hub/tests/all/wake.rs": 27,

@@ -2,10 +2,7 @@ use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use crate::github::Repos;
 use crate::hub::{Approval, CallRef, HubRef, Waiter};
-
-const ASK_UNLESS_MAIN_ALLOWED: &str = "github.pr.merge";
 
 const TOOL_ACTIONS: &[&str] = &[
     "threads.list",
@@ -25,17 +22,7 @@ const TOOL_ACTIONS: &[&str] = &[
     "files.list",
     "files.fetch",
     "usage.limits",
-    "github.list",
-    "github.view",
-    "github.comment",
-    "github.pr.create",
-    "github.pr.update",
-    "github.pr.merge",
     "github.checks",
-    "github.run.logs",
-    "github.run.rerun",
-    "github.issue.create",
-    "github.issue.update",
     "github.repo.create",
 ];
 
@@ -47,12 +34,7 @@ fn tool(action: &str, description: &str, props: Value, required: &[&str]) -> Too
     }
 }
 
-const REPO: &str = "owner/name, or name. Optional when the project has one repo.";
-
 fn all_defs(trusted: bool) -> Vec<ToolDef> {
-    let repo = json!({ "type": "string", "description": REPO });
-    let number = json!({ "type": "integer", "description": "The pull request or issue number." });
-    let limit = json!({ "type": "integer", "description": "Defaults to 30, at most 100." });
     let thread = json!({ "type": "string", "description": "A thread's id, or its last 6 or more characters." });
     let mut agent_or_all = crate::manage::agent_names();
     agent_or_all.push("all");
@@ -248,110 +230,14 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
             &[],
         ),
         tool(
-            "github.list",
-            "List pull requests or issues in one of the project's GitHub repos.",
-            json!({
-                "repo": repo,
-                "what": { "type": "string", "enum": ["pulls", "issues"], "description": "Defaults to pulls." },
-                "state": { "type": "string", "enum": ["open", "closed", "all"], "description": "Defaults to open." },
-                "limit": limit
-            }),
-            &[],
-        ),
-        tool(
-            "github.view",
-            "Show a pull request (description, state, mergeability, checks, reviews and comments) or an issue and its comments.",
-            json!({ "repo": repo, "number": number }),
-            &["number"],
-        ),
-        tool(
-            "github.comment",
-            "Comment on a pull request or an issue.",
-            json!({
-                "repo": repo, "number": number, "body": { "type": "string" },
-                "reply_to": { "type": "integer", "description": "A review comment's id from github.view, to answer it in its place." }
-            }),
-            &["number", "body"],
-        ),
-        tool(
-            "github.pr.create",
-            "Open a pull request from a branch you pushed.",
-            json!({
-                "repo": repo,
-                "head": { "type": "string", "description": "The branch with your changes." },
-                "base": { "type": "string", "description": "Defaults to the default branch." },
-                "title": { "type": "string" },
-                "body": { "type": "string", "description": "Markdown." },
-                "draft": { "type": "boolean" }
-            }),
-            &["head", "title"],
-        ),
-        tool(
-            "github.pr.update",
-            "Change a pull request's title, description, base branch, or close it (state: closed).",
-            json!({
-                "repo": repo, "number": number,
-                "title": { "type": "string" }, "body": { "type": "string" },
-                "base": { "type": "string" }, "state": { "type": "string", "enum": ["open", "closed"] }
-            }),
-            &["number"],
-        ),
-        tool(
-            "github.pr.merge",
-            "Merge a pull request.",
-            json!({
-                "repo": repo, "number": number,
-                "method": { "type": "string", "enum": ["squash", "merge", "rebase"], "description": "Defaults to squash." },
-                "title": { "type": "string", "description": "The commit's title." }
-            }),
-            &["number"],
-        ),
-        tool(
             "github.checks",
             "Show the CI check runs of a branch, tag or commit, with how many fail or are pending.",
             json!({
-                "repo": repo,
+                "repo": { "type": "string", "description": "owner/name, or the name of one of this project's. Optional when the project has one repo." },
                 "ref": { "type": "string" },
                 "wake": { "type": "boolean", "description": "True to be woken with the result once every check is done. End your turn meanwhile instead of asking again or waiting in a command, so the machine can sleep." }
             }),
             &["ref"],
-        ),
-        tool(
-            "github.run.logs",
-            "Read the log tails of a GitHub Actions run's failed jobs. run_id comes from github.checks.",
-            json!({
-                "repo": repo,
-                "run_id": { "type": "integer" },
-                "all": { "type": "boolean", "description": "Include jobs that didn't fail." }
-            }),
-            &["run_id"],
-        ),
-        tool(
-            "github.run.rerun",
-            "Re-run a GitHub Actions run's failed jobs, or all of them.",
-            json!({
-                "repo": repo,
-                "run_id": { "type": "integer" },
-                "failed_only": { "type": "boolean", "description": "False to re-run every job." }
-            }),
-            &["run_id"],
-        ),
-        tool(
-            "github.issue.create",
-            "Open an issue.",
-            json!({ "repo": repo, "title": { "type": "string" }, "body": { "type": "string" } }),
-            &["title"],
-        ),
-        tool(
-            "github.issue.update",
-            "Close or reopen an issue, or change its title or text.",
-            json!({
-                "repo": repo, "number": number,
-                "state": { "type": "string", "enum": ["open", "closed"] },
-                "reason": { "type": "string", "enum": ["completed", "not_planned"], "description": "Why it's closed." },
-                "title": { "type": "string" }, "body": { "type": "string" }
-            }),
-            &["number"],
         ),
         tool(
             "github.repo.create",
@@ -401,10 +287,6 @@ pub async fn defs_for_async(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
     let mut defs = defs_for(hub, project).await;
     defs.extend(hub.exa_tools().await);
     defs
-}
-
-pub fn asks(action: &str) -> bool {
-    action == ASK_UNLESS_MAIN_ALLOWED
 }
 
 pub async fn call(
@@ -490,88 +372,16 @@ pub async fn call_routed(
     if action == "files.show" {
         return show(hub, machine, &t, turn, &input).await;
     }
-    if asks(action) && !p.trusted {
-        return merge(hub, &t, &p, turn, action, input, route).await;
-    }
     run(hub, &t, &p, action, input).await
 }
 
-pub(crate) async fn repos_of<'a>(hub: &HubRef, t: &Thread, p: &'a Project) -> Result<Repos<'a>> {
-    let lent = hub.lent_repos(t.id).await?;
-    Ok(Repos::of(
-        p,
-        lent.into_iter().map(|(repo, _)| repo).collect(),
-    ))
-}
-
-async fn merge(
-    hub: &HubRef,
-    t: &Thread,
-    p: &Project,
-    turn: &str,
-    action: &str,
-    input: Value,
-    route: Option<&CallRef>,
-) -> Result<Value> {
-    let repos = repos_of(hub, t, p).await?;
-    let lent = repos.pick(&input)?.1;
-    if lent || !p.allow_main {
-        let asked = crate::github::merge_request(hub, &repos, &input).await?;
-        let shown = serde_json::to_value(&asked)?;
-        let mut kept = shown.clone();
-        if lent {
-            kept["lent"] = shown["repo"].clone();
-        }
-        allowed(
-            hub.ask_with(t.id, turn, action, &shown, kept, route)
-                .await?,
-        )?;
-        return crate::github::merge_allowed(hub, &repos_of(hub, t, p).await?, &asked).await;
-    }
-    run(hub, t, p, action, input).await
-}
-
-fn allowed(answer: RequestResponse) -> Result<()> {
-    match answer {
-        RequestResponse::Allow { .. } => Ok(()),
-        RequestResponse::Deny { message } => bail!(
-            "{}",
-            message.unwrap_or_else(|| "The user declined this.".into())
-        ),
-        _ => bail!("The request was cancelled."),
-    }
-}
-
 pub async fn resume(hub: &HubRef, a: Approval, waiter: Waiter) -> Result<Value> {
-    let dropped = || anyhow!("the request was dropped");
-    match waiter {
-        Waiter::Secret(rx) => {
-            let machine = a.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
-            let name = a.input["name"].as_str().unwrap_or_default();
-            store_secret(
-                hub,
-                machine,
-                a.thread,
-                name,
-                rx.await.map_err(|_| dropped())?,
-            )
-            .await
-        }
-        Waiter::Answer(rx) => {
-            if !asks(&a.action) {
-                bail!("unknown tool {}", a.action);
-            }
-            allowed(rx.await.map_err(|_| dropped())?)?;
-            let t = hub
-                .db()
-                .thread(a.thread)
-                .await?
-                .ok_or_else(|| anyhow!("no such thread"))?;
-            let p = hub.project_of(&t).await?;
-            let repos = repos_of(hub, &t, &p).await?;
-            crate::github::merge_allowed(hub, &repos, &serde_json::from_value(a.input)?).await
-        }
-    }
+    let machine = a.machine.ok_or_else(|| anyhow!("thread has no machine"))?;
+    let name = a.input["name"].as_str().unwrap_or_default();
+    let value = waiter
+        .await
+        .map_err(|_| anyhow!("the request was dropped"))?;
+    store_secret(hub, machine, a.thread, name, value).await
 }
 
 pub fn secret_name(name: &str) -> bool {
@@ -797,14 +607,11 @@ async fn run(hub: &HubRef, t: &Thread, p: &Project, action: &str, input: Value) 
             Ok(json!({ "cancelled": true, "id": id }))
         }
         "github.checks" if input["wake"].as_bool().unwrap_or(false) => {
-            let repos = repos_of(hub, t, p).await?;
-            let gh = crate::github::Gh::new(hub, &repos, &input).await?;
+            let gh = crate::github::Gh::new(hub, p, &input).await?;
             crate::ci::wake_when_done(hub, t.id, &gh, &req_str("ref")?).await
         }
+        "github.checks" => crate::github::checks(hub, p, &input).await,
         "github.repo.create" => crate::github::create_repo(hub, p, &input).await,
-        a if a.starts_with("github.") => {
-            crate::github::run(hub, &repos_of(hub, t, p).await?, a, &input).await
-        }
         _ => bail!("unknown tool {action}"),
     }
 }

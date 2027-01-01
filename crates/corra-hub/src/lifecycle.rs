@@ -1030,7 +1030,6 @@ async fn retire_once(
     hub.give_back_waiting(machine, &m.name).await;
     settle_threads(hub, machine, &working, tell).await;
     hub.forget_activity(machine);
-    hub.github_recheck().await;
     if !hub.going_to_sleep(machine) {
         hub.redeliver_untaken(machine).await;
     }
