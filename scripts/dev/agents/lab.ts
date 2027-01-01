@@ -29,6 +29,7 @@ const MODEL: Record<AgentKind, string | undefined> = {
   codex: "gpt-6.2-sol",
   opencode: "scripted/plain",
 };
+const AGENTS_RUN = /\/(claude|codex|agy|opencode)( |$)/;
 const SHOTS = path.join(import.meta.dirname, "shots.ts");
 const KEYS = ["anthropic", "openai", "gemini"];
 export const COMPACTS_AT = 120_000;
@@ -249,6 +250,16 @@ export class Lab {
     return new Talk(this, agent, t.id);
   }
 
+  killAgentOf(command: string) {
+    const ours = new Set(this.computer.processes());
+    const line = [];
+    let pid = [...ours].find((p) => commandOf(p) === command) ?? 0;
+    for (; ours.has(pid); pid = parentOf(pid)) line.push(pid);
+    const agent = line.findLast((p) => AGENTS_RUN.test(commandOf(p)));
+    if (!agent) throw new Error(`no agent of this lab runs ${command}`);
+    process.kill(agent, "SIGKILL");
+  }
+
   stepsOf(agent: AgentKind) {
     const threads = Object.values(this.app.state.threads);
     return threads
@@ -426,15 +437,4 @@ export function running(command: string): number {
     looked = Date.now();
   }
   return commands.filter((c) => c === command).length;
-}
-
-const AGENTS_RUN = /\/(claude|codex|agy|opencode)( |$)/;
-
-export function killAgentOf(command: string) {
-  const line = [];
-  let pid = pids().find((p) => commandOf(p) === command) ?? 0;
-  for (; pid > 1; pid = parentOf(pid)) line.push(pid);
-  const agent = line.findLast((p) => AGENTS_RUN.test(commandOf(p)));
-  if (!agent) throw new Error(`no agent runs ${command}`);
-  process.kill(agent, "SIGKILL");
 }

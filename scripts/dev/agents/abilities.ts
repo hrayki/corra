@@ -12,7 +12,6 @@ import {
   SKILL,
   STRIPES,
   type Talk,
-  killAgentOf,
   running,
   until,
 } from "./lab.ts";
@@ -27,7 +26,7 @@ export type Ability = {
 const RED =
   "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR42mM4YSOCFTEMLQkAh11GAShFWoUAAAAASUVORK5CYII=";
 
-let seconds = 100_000 + process.pid;
+let seconds = 100_000 + process.pid * 100;
 const nap = () => `sleep ${++seconds}`;
 
 const mode = (lab: Lab, agent: AgentKind, ...wanted: Access[]): string => {
@@ -86,6 +85,12 @@ const picturesIn = async (lab: Lab, t: Talk, step: string) => {
   assert.ok(opened.kind === "item_completed");
   assert.ok(opened.item.type === "tool_call");
   return (opened.item.output?.images ?? []).map((i) => i.type);
+};
+
+const ready = async (lab: Lab, agent: AgentKind) => {
+  const t = await lab.talk(agent, {}, "say Ready.");
+  await t.over();
+  return t;
 };
 
 const kidDone = (t: Talk) =>
@@ -309,9 +314,10 @@ export const ABILITIES: Ability[] = [
       const t = await lab.talk(
         agent,
         { permission_mode: mode(lab, agent, "read") },
-        `ask touch ${file}`,
-        "say Tried.",
+        "say Ready.",
       );
+      await t.over();
+      await t.send(`do: ask touch ${file}\ndo: say Tried.`);
       const ask = await until("it asks", () => t.asks()[0]);
       assert.equal(ask.request.type, "tool_approval");
       await t.answer(ask.id, { type: "deny" });
@@ -340,8 +346,8 @@ export const ABILITIES: Ability[] = [
   {
     name: "shows the picture another tool gives back",
     run: async (lab, agent) => {
-      const t = await lab.talk(agent, {}, "shots take_screenshot", "say Seen.");
-      await t.over();
+      const t = await ready(lab, agent);
+      await t.say("shots take_screenshot", "say Seen.");
       const shot = t.events.findLast(
         (e) =>
           e.kind === "item_completed" &&
@@ -359,9 +365,8 @@ export const ABILITIES: Ability[] = [
     run: async (lab, agent) => {
       const file = path.join(lab.notes(agent), "kid.png");
       fs.writeFileSync(file, Buffer.from(RED, "base64"));
-      const t = await lab.talk(
-        agent,
-        {},
+      const t = await ready(lab, agent);
+      await t.say(
         `agent Kid | look ${file} ; think I ponder. ~ Kid is done.`,
         "say Sent the kid.",
       );
@@ -392,8 +397,8 @@ export const ABILITIES: Ability[] = [
   {
     name: "marks the command that fails, and only that",
     run: async (lab, agent) => {
-      const t = await lab.talk(agent, {}, "run echo fine", "say Ran.");
-      await t.over();
+      const t = await ready(lab, agent);
+      await t.say("run echo fine", "say Ran.");
       assert.equal((await row(t, "Bash")).status, "completed");
       await t.say("run echo broken; exit 3", "say Failed.");
       const failed = await row(t, "Bash");
@@ -406,8 +411,8 @@ export const ABILITIES: Ability[] = [
     name: "says which file it wrote and which it edited",
     run: async (lab, agent) => {
       const file = path.join(lab.notes(agent), "words.txt");
-      const t = await lab.talk(agent, {}, `write ${file} one`, "say Wrote it.");
-      await t.over();
+      const t = await ready(lab, agent);
+      await t.say(`write ${file} one`, "say Wrote it.");
       const file_path = (r: { input: unknown }) =>
         (r.input as { file_path: string }).file_path;
       assert.equal(file_path(await row(t, "Write")), file);
@@ -486,7 +491,7 @@ export const ABILITIES: Ability[] = [
         rows(t, "Bash").some((r) => JSON.stringify(r.input).includes(cmd)),
       );
       await until("it runs", () => running(cmd) === 1);
-      killAgentOf(cmd);
+      lab.killAgentOf(cmd);
       const end = await until("the turn ends", () => t.ends[1]);
       assert.equal(end.outcome, "failed");
       assert.match(end.error ?? "", /ended with/);
@@ -501,11 +506,10 @@ export const ABILITIES: Ability[] = [
     run: async (lab, agent) => {
       const t = await lab.talk(agent, {}, "say Hello.");
       await t.over();
-      const size = await until("the meter shows", () => {
+      await until("the meter shows both", () => {
         const now = t.context();
-        return now?.used_tokens ? { of: now.window_tokens } : undefined;
+        return now?.used_tokens && now.window_tokens;
       });
-      assert.ok(size.of, "it knows the size");
     },
   },
   {
