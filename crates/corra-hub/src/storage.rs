@@ -113,8 +113,8 @@ pub struct Timing {
 pub const TIMING: Timing = Timing {
     renew: Duration::from_secs(5),
     retry: Duration::from_secs(1),
-    give_up: Duration::from_secs(15),
-    stale_ms: 30_000,
+    give_up: Duration::from_secs(60),
+    stale_ms: 90_000,
     poll: Duration::from_secs(2),
 };
 
