@@ -1,6 +1,6 @@
 import type { Step } from '../proto/Step'
 import type { JsonValue } from '../proto/serde_json/JsonValue'
-import { shortPath } from './format.ts'
+import { duration, shortPath } from './format.ts'
 import { mcpParts } from './toolnames.ts'
 
 export type Summary = { verb: string; detail: string; full?: string; plain?: boolean; told?: boolean }
@@ -17,6 +17,7 @@ function partialField(json: string | undefined, key: string): string | undefined
 }
 
 const CORRA_TOOLS: Record<string, [verb: string, detail?: string]> = {
+  access_request: ['Asked you for access', 'why'],
   agents_get: ['Read the agent settings'],
   agents_remove_skill: ['Removed skill', 'name'],
   agents_set_skill: ['Saved skill', 'name'],
@@ -72,6 +73,40 @@ const CORRA_TOOLS: Record<string, [verb: string, detail?: string]> = {
   usage_limits: ['Checked usage limits'],
 }
 
+const STEPS: Record<string, [verb: string, ...details: string[]]> = {
+  'ManageAgents.kill': ['Stopped an agent'],
+  'ManageCommands.kill': ['Stopped a command'],
+  'ManageCommands.send_input': ['Typed into a command'],
+  ManageAgents: ['Checked its agents'],
+  ManageCommands: ['Checked its commands'],
+  DefineAgent: ['Set up an agent', 'Name'],
+  GenerateImage: ['Made a picture', 'prompt', 'Prompt'],
+  ListAgents: ['Checked its agents'],
+  ListResources: ['Listed resources', 'ServerName'],
+  MessageAgent: ['Messaged an agent', 'Message'],
+  Monitor: ['Watched', 'description'],
+  ReadResource: ['Read a resource', 'Uri'],
+  SendMessage: ['Messaged an agent', 'message'],
+  SwitchMode: ['Switched mode', 'title'],
+  TaskStop: ['Stopped a task'],
+  Think: ['Thought', 'title'],
+  closeAgent: ['Closed an agent'],
+  followupTask: ['Messaged an agent', 'prompt'],
+  interruptAgent: ['Stopped an agent'],
+  listAgents: ['Checked its agents'],
+  resumeAgent: ['Resumed an agent'],
+  sendInput: ['Messaged an agent', 'prompt'],
+  sendMessage: ['Messaged an agent', 'prompt'],
+  wait: ['Waited for its agents'],
+}
+
+const words = (raw: string) => {
+  const said = raw.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ')
+  return said[0].toUpperCase() + said.slice(1).toLowerCase()
+}
+
+const waited = (seconds: unknown) => (Number(seconds) > 0 ? duration(Number(seconds) * 1000) : '')
+
 function threadVerb(tool: string, i: Record<string, any>): string | undefined {
   if (tool === 'threads_settle' && i.settled === false) return 'Reopened a thread'
   if (tool === 'threads_follow' && i.follow === false) return 'Stopped following a thread'
@@ -92,6 +127,12 @@ export function toolSummary(name: string, input: JsonValue | null | undefined, l
   const i = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, any>
   const f = (k: string) => i[k] ?? partialField(live, k)
   const path = (k: string) => shortPath(f(k) ?? f('path') ?? f('title'), cwd)
+  const step = STEPS[`${name}.${i.Action}`] ?? STEPS[name]
+  if (step) {
+    const [verb, ...details] = step
+    const said = details.map(f).find(Boolean)
+    return { verb, detail: String(said ?? '').split('\n')[0], plain: true }
+  }
   switch (name) {
     case 'Bash': {
       const cmd = f('command') ?? f('CommandLine')
@@ -111,14 +152,13 @@ export function toolSummary(name: string, input: JsonValue | null | undefined, l
       const more = (Array.isArray(i.changes) ? i.changes.length : (i.changed?.files ?? 1)) - 1
       return { verb: 'Edited', detail: `${path('file_path')}${more > 0 ? ` and ${more} more` : ''}` }
     }
-    case 'wait':
-      return { verb: 'Waited for its agents', detail: '', plain: true }
-    case 'closeAgent':
-      return { verb: 'Closed an agent', detail: '', plain: true }
-    case 'resumeAgent':
-      return { verb: 'Resumed an agent', detail: '', plain: true }
-    case 'sendInput':
-      return { verb: 'Messaged an agent', detail: String(f('prompt') ?? '').split('\n')[0], plain: true }
+    case 'Wait':
+      return { verb: 'Waited', detail: waited(i.seconds), plain: true }
+    case 'ScheduleWakeup':
+    case 'Schedule': {
+      const detail = [waited(i.delaySeconds ?? i.DurationSeconds), f('reason') ?? f('Prompt')].filter(Boolean).join(' · ')
+      return { verb: i.stop ? 'Stopped its timer' : 'Set itself a timer', detail, plain: true }
+    }
     case 'Delete':
       return { verb: 'Deleted', detail: path('file_path'), plain: true }
     case 'Move':
@@ -136,10 +176,6 @@ export function toolSummary(name: string, input: JsonValue | null | undefined, l
       return { verb: 'Fetched', detail: String(f('url') ?? f('title') ?? '') }
     case 'WebSearch':
       return { verb: 'Searched the web', detail: String(f('query') ?? '') }
-    case 'Think':
-      return { verb: 'Thought', detail: String(f('title') ?? ''), plain: true }
-    case 'SwitchMode':
-      return { verb: 'Switched mode', detail: String(f('title') ?? ''), plain: true }
     case 'Agent':
     case 'Task':
     case 'invoke_subagent':
@@ -226,7 +262,7 @@ export function toolSummary(name: string, input: JsonValue | null | undefined, l
           detail: arg ? arg.split('\n')[0].slice(0, 120) : '',
         }
       }
-      return { verb: name, detail: String(f('title') && f('title') !== name ? f('title') : '') }
+      return { verb: words(name), detail: String(f('title') && f('title') !== name ? f('title') : '') }
     }
   }
 }
@@ -255,6 +291,19 @@ const KINDS: Record<string, StepKind> = {
   closeAgent: 'agent',
   resumeAgent: 'agent',
   sendInput: 'agent',
+  sendMessage: 'agent',
+  followupTask: 'agent',
+  interruptAgent: 'agent',
+  listAgents: 'agent',
+  ListAgents: 'agent',
+  SendMessage: 'agent',
+  MessageAgent: 'agent',
+  ManageAgents: 'agent',
+  DefineAgent: 'agent',
+  ManageCommands: 'run',
+  TaskStop: 'run',
+  Monitor: 'run',
+  GenerateImage: 'picture',
   AskUserQuestion: 'ask',
   ExitPlanMode: 'plan',
   SwitchMode: 'plan',
@@ -304,6 +353,8 @@ const NOW: Record<string, string> = {
   Installed: 'Installing',
   Listed: 'Listing',
   Loaded: 'Loading',
+  Made: 'Making',
+  Managed: 'Managing',
   Merged: 'Merging',
   Messaged: 'Messaging',
   Moved: 'Moving',
@@ -332,6 +383,7 @@ const NOW: Record<string, string> = {
   Typed: 'Typing',
   Updated: 'Updating',
   Waited: 'Waiting',
+  Watched: 'Watching',
   Woke: 'Waking',
   Wrote: 'Writing',
 }
@@ -357,6 +409,7 @@ export function stepLine(step: Pick<Step, 'name' | 'input' | 'status'>, cwd?: st
 
 export function wantedLine(step: Step | undefined): string | undefined {
   if (step?.status !== 'running') return undefined
+  if (step.name === 'Script') return undefined
   const kind = stepKind(step.name, step.input)
   const { detail, told } = toolSummary(step.name, step.input)
   if (told) return `Wants to ${detail[0].toLowerCase()}${detail.slice(1)}`

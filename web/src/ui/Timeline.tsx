@@ -12,6 +12,7 @@ import GitFork from '~glyph/git-fork'
 import Undo2 from '~glyph/arrow-u-up-left'
 import Pencil from '~glyph/pencil-simple'
 import X from 'lucide-solid/icons/x'
+import Minus from 'lucide-solid/icons/minus'
 import Minimize2 from '~glyph/arrows-in-simple'
 import { call, waitsForHub, withdraw } from '../lib/transport'
 import { loadFold, loadItemDetail, restoreDraft } from '../lib/feed'
@@ -142,9 +143,11 @@ export function TurnBlock(props: {
         <Show
           when={props.turn.input.length > 0}
           fallback={
-            <div class="mb-4">
-              <HubNote text={props.turn.cause ?? 'Continued on its own.'} />
-            </div>
+            <Show when={!props.root}>
+              <div class="mb-4">
+                <HubNote text={props.turn.cause ?? 'Continued on its own.'} />
+              </div>
+            </Show>
           }
         >
           <UserMessage thread={props.thread} turn={props.turn} readonly={props.readonly} />
@@ -829,19 +832,27 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
                   classList={{
                     'text-ok': t.status === 'completed',
                     'text-accent': t.status === 'in_progress',
-                    'text-faint': t.status === 'pending',
+                    'text-faint': t.status === 'pending' || t.status === 'skipped',
+                    'text-bad': t.status === 'failed',
                   }}
                 >
                   {t.status === 'completed' ? (
                     <Check size={13} />
                   ) : t.status === 'in_progress' ? (
                     <CircleDot size={13} />
+                  ) : t.status === 'failed' ? (
+                    <X size={13} aria-label="Failed" />
+                  ) : t.status === 'skipped' ? (
+                    <Minus size={13} aria-label="Skipped" />
                   ) : (
                     <Circle size={13} />
                   )}
                 </span>
                 <span
-                  classList={{ 'text-mute line-through decoration-faint': t.status === 'completed', 'text-mute': t.status === 'pending' }}
+                  classList={{
+                    'text-mute line-through decoration-faint': t.status === 'completed' || t.status === 'skipped',
+                    'text-mute': t.status === 'pending',
+                  }}
                 >
                   {t.status === 'in_progress' && t.active_form ? t.active_form : t.content}
                 </span>

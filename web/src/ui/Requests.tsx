@@ -604,7 +604,7 @@ function QuestionForm(props: {
       <For each={props.r.questions}>
         {(q, qi) => (
           <div ref={(el) => (asked[qi()] = el)} role="group" aria-label={q.question} onKeyDown={(e) => onKey(e, qi())}>
-            <div class="text-[14px] font-medium">{q.question}</div>
+            <div class="text-[14px] font-medium whitespace-pre-line wrap-anywhere">{q.question}</div>
             <div class="mt-2 grid gap-1.5">
               <For each={q.options}>
                 {(o) => {
@@ -639,6 +639,7 @@ function QuestionForm(props: {
               </For>
               <Show when={!q.options_only}>
                 <SomethingElse
+                  alone={!q.options.length}
                   several={q.multi_select}
                   question={q.question}
                   value={other()[qi()]}
@@ -658,7 +659,7 @@ function QuestionForm(props: {
 
 const tickClass = 'size-4 shrink-0 accent-[var(--accent)]'
 
-function SomethingElse(props: { several: boolean; question: string; value: string; onInput: (text: string) => void }) {
+function SomethingElse(props: { alone: boolean; several: boolean; question: string; value: string; onInput: (text: string) => void }) {
   let field!: HTMLTextAreaElement
   createEffect(() => {
     void props.value
@@ -683,9 +684,9 @@ function SomethingElse(props: { several: boolean; question: string; value: strin
         ref={field}
         data-ui="input"
         rows={1}
-        aria-label={`Something else: ${props.question}`}
+        aria-label={`${props.alone ? 'Your answer' : 'Something else'}: ${props.question}`}
         class="block max-h-40 min-w-0 flex-1 resize-none bg-transparent py-2 text-[13px] leading-5 placeholder:text-faint max-md:py-3"
-        placeholder="Something else"
+        placeholder={props.alone ? 'Your answer' : 'Something else'}
         value={props.value}
         onInput={(e) => props.onInput(e.currentTarget.value)}
       />
