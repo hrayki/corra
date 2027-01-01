@@ -126,6 +126,21 @@ test('confirming a sent message leaves a scrolled-up reader where they were', ()
     assert.ok((await fromBottom(page)) > 100, 'the timeline should not be stuck to the bottom')
   }))
 
+test('closing a right-click menu leaves the thread where it was', () =>
+  withPage(async (page) => {
+    await scrollMessageTo(page, 'Reply a 4', 40)
+    const before = await messageTop(page, 'Reply a 4')
+    const box = (await page.getByText('Reply a 4', { exact: true }).boundingBox())!
+    await page.mouse.click(box.x + 20, box.y + box.height / 2, { button: 'right' })
+    const menu = page.getByRole('menuitem', { name: 'Copy message' })
+    await menu.waitFor()
+    await page.mouse.click(5, 300)
+    await menu.waitFor({ state: 'detached' })
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const after = await messageTop(page, 'Reply a 4')
+    assert.ok(Math.abs(after - before) <= 2, `reply a 4 moved from ${before} to ${after}`)
+  }))
+
 test('a thread reopens at the message you were reading even when new output arrived while away', () =>
   withPage(async (page) => {
     await scrollMessageTo(page, 'Reply a 4', 40)

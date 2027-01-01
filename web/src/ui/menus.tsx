@@ -55,7 +55,7 @@ export function Menu(props: {
   const close = () => {
     const inside = menuEl?.contains(document.activeElement)
     setOpen(false)
-    if (inside && btn.isConnected) btn.focus()
+    if (inside && btn.isConnected) btn.focus({ preventScroll: true })
   }
   closes(open, close)
   createEffect(
@@ -346,7 +346,7 @@ export function ContextMenuHost() {
     const inside = menuEl?.contains(document.activeElement)
     const anchor = ctx()?.anchor
     setCtx(null)
-    if (inside && anchor instanceof HTMLElement && anchor.isConnected) anchor.focus()
+    if (inside && anchor instanceof HTMLElement && anchor.isConnected) anchor.focus({ preventScroll: true })
   }
   closes(ctx, close)
   createEffect(() => {

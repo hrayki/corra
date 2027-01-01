@@ -2,10 +2,13 @@ import '../../src/index.css'
 import { Match, Switch, createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
 import { produce, reconcile } from 'solid-js/store'
+import { actLikeAnApp } from '../../src/ui/desk'
+import { ContextMenuHost } from '../../src/ui/menus'
 import { ThreadPane } from '../../src/ui/ThreadPane'
 import { takeEvents } from '../../src/lib/model'
 import { setState, state } from '../../src/lib/state'
 import { applyDelta, buildView } from '../../src/lib/timeline'
+import type { CorraDesktopApi } from '../../src/lib/bridge'
 import type { Project } from '../../src/proto/Project'
 import type { StoredEvent } from '../../src/proto/StoredEvent'
 import type { Thread } from '../../src/proto/Thread'
@@ -194,6 +197,8 @@ window.threadFixture = {
   },
 }
 
+actLikeAnApp({ windows: { onEditMenu: () => () => {} } } as unknown as CorraDesktopApi)
+
 function Fixture() {
   const show = (id: string) => {
     history.replaceState(null, '', `#/t/${id}`)
@@ -210,6 +215,7 @@ function Fixture() {
           {(id) => <ThreadPane id={id} />}
         </Match>
       </Switch>
+      <ContextMenuHost />
     </div>
   )
 }

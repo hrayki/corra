@@ -121,7 +121,7 @@ export function PictureViewer() {
     const prev = returnTo
     returnTo = null
     setViewing(null)
-    if (prev?.isConnected) prev.focus()
+    if (prev?.isConnected) prev.focus({ preventScroll: true })
   }
   closes(viewing, close, 'dialog')
   return (

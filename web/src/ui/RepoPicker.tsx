@@ -45,7 +45,7 @@ export function RepoPicker(props: {
   })
   const close = () => {
     setOpen(false)
-    if (button.isConnected) button.focus()
+    if (button.isConnected) button.focus({ preventScroll: true })
   }
   const pick = (r: string) => {
     props.onPick(r)
