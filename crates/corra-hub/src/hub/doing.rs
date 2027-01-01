@@ -135,7 +135,12 @@ fn latest_of(item: &Item) -> Option<Latest> {
         return None;
     }
     let mut shown = brief(input);
-    if let (Value::Object(o), Some(changed)) = (&mut shown, corra_core::window::changed(input)) {
+    let cut = input["changes"]
+        .as_array()
+        .is_some_and(|c| c.len() > LISTED);
+    if let (true, Value::Object(o)) = (cut, &mut shown)
+        && let Some(changed) = corra_core::window::changed(input)
+    {
         o.insert("changed".into(), changed);
     }
     Some(Latest {

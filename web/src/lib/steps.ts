@@ -149,7 +149,7 @@ export function toolSummary(name: string, input: JsonValue | null | undefined, l
       return { verb: 'Wrote', detail: path('file_path') }
     case 'Edit':
     case 'MultiEdit': {
-      const more = (Array.isArray(i.changes) ? i.changes.length : (i.changed?.files ?? 1)) - 1
+      const more = (i.changed?.files ?? (Array.isArray(i.changes) ? i.changes.length : 1)) - 1
       return { verb: 'Edited', detail: `${path('file_path')}${more > 0 ? ` and ${more} more` : ''}` }
     }
     case 'Wait':
