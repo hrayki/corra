@@ -591,6 +591,33 @@ async fn a_thread_that_was_just_compacted_isnt_compacted_again_until_its_used() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_finished_sub_thread_and_one_that_moved_arent_compacted() {
+    use corra_hub::schedule::{compact_idle, note_cache_use};
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, thread) = setup(dir.path()).await;
+    let elsewhere = corra_hub::hub::NewProject {
+        name: "elsewhere".into(),
+        ..Default::default()
+    };
+    let to = hub.create_project(elsewhere).await.unwrap();
+    let t0 = now_ms();
+    let sub = {
+        let mut t = hub.db().thread(thread).await.unwrap().unwrap();
+        t.id = new_id();
+        t.nested = true;
+        hub.db().insert_thread(&t).await.unwrap();
+        t.id
+    };
+    for t in [thread, sub] {
+        note_cache_use(&hub, t, 400_000, t0).await;
+    }
+    hub.move_thread(thread, to.id, false).await.unwrap();
+    compact_idle(&hub, t0 + 52 * 60 * 1000).await.unwrap();
+    assert_eq!(tried_to_send(&hub, sub).await, 0);
+    assert_eq!(tried_to_send(&hub, thread).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_settled_thread_is_never_compacted_or_woken_for_it() {
     use corra_hub::schedule::{compact_idle, note_cache_use};
     let dir = tempfile::tempdir().unwrap();

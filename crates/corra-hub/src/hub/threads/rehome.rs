@@ -135,7 +135,8 @@ impl Hub {
                 for id in &ids {
                     crate::worktrees::clean_later(tx, id, now)?;
                     tx.execute(
-                        "UPDATE threads SET project = ?2, machine = ?3, cwd = ?4, worktree = NULL, branch = NULL
+                        "UPDATE threads SET project = ?2, machine = ?3, cwd = ?4, worktree = NULL, branch = NULL,
+                           cache_tokens = NULL
                           WHERE id = ?1",
                         params![id, project, machine, cwd],
                     )?;
