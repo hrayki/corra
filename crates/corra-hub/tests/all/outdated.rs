@@ -382,12 +382,7 @@ async fn a_runner_on_an_older_api_gets_no_work_and_its_machine_is_kept_until_it_
     }
 
     let before = notices(&rig).await;
-    for (error, told) in [
-        (Some("OpenCode took too long"), 1),
-        (Some("OpenCode took too long"), 1),
-        (None, 1),
-        (Some("disk full"), 2),
-    ] {
+    for error in [Some("OpenCode took too long"), None, Some("disk full")] {
         send(
             &mut new,
             &RunnerMsg::Saved {
@@ -398,10 +393,11 @@ async fn a_runner_on_an_older_api_gets_no_work_and_its_machine_is_kept_until_it_
         )
         .await;
         until("the save to count", || async {
-            kept(&rig).await == error.is_some() && notices(&rig).await == before + told
+            kept(&rig).await == error.is_some()
         })
         .await;
     }
+    assert_eq!(notices(&rig).await, before);
 }
 
 async fn another_session(rig: &Rig, session: &str) -> ThreadId {

@@ -1066,8 +1066,11 @@ background work are done. A message whose shape changed since goes to it in the 
 `runner.rs`). One outside that range gets no work: a start, a resume or a setup waits, the thread shows why, and if the
 update fails, the message fails with its reason. A runner reports each save of a thread's session files, and the hub
 retires or deletes no machine whose runner is outside that range or whose last save failed, unless the provider has
-already lost it or its time limit is up. When a runner process starts, it saves the sessions that ran since their last
-save, a few at a time, as many as the machine's memory allows.
+already lost it or its time limit is up. A failed save alone says nothing, since most pass by themselves: the next turn
+saves everything again, and so does a runner that reconnects with unsaved sessions. Only when a failed save keeps a
+machine from going does the hub ask for it again, at once and then every 5 minutes, and the thread says once that its
+machine stays on and why. When a runner process starts, it saves the sessions that ran since their last save, a few at a
+time, as many as the machine's memory allows.
 
 A thread has one terminal, named after it (`terminal_of`), so every app and device finds the same shell, also after the
 hub restarts. It ends when its shell exits, its thread is settled, trashed or deleted, or its machine sleeps. An idle
@@ -1142,8 +1145,9 @@ loses its long outputs, then its oldest turns; the agent's own session keeps the
 A thread can move to another project (`hub/threads/rehome.rs`), and its sub-threads go along. From its next message it runs
 where that project runs, in the project's folder, with its session restored from the hub; files that weren't pushed stay
 where they were. The hub refuses while it works or while its last turn isn't saved to the hub yet, and ends the access it
-was given. `brought_from` keeps the repo of each thread brought in from a computer, so the others from it can move at the
-same time.
+was given. It closes an agent still open on the old machine and waits up to 12 seconds for its last save before the
+thread leaves, since a machine can't save a thread that isn't its own. `brought_from` keeps the repo of each thread
+brought in from a computer, so the others from it can move at the same time.
 
 Deleting a project deletes its settings and its cloud machine, never a thread. The hub stops what works, settles every
 thread of the project and what's nested under it, and saves their sessions before the machine goes, as with Delete

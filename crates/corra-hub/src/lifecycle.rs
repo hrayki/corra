@@ -387,6 +387,7 @@ async fn tend(hub: &Arc<Hub>, round: &Round, m: &Machine) -> Result<()> {
         let expired = !eph.live();
         if done && !expired && hub.holds_files(m).await {
             hub.nudge_update(m.id);
+            hub.save_to_let_go(m.id).await;
             return Ok(());
         }
         if done || expired {
@@ -409,6 +410,7 @@ async fn tend(hub: &Arc<Hub>, round: &Round, m: &Machine) -> Result<()> {
     if unused_old(hub, m, projects).await? {
         if hub.holds_files(m).await {
             hub.nudge_update(m.id);
+            hub.save_to_let_go(m.id).await;
         } else if let Err(e) = retire(hub, m.id, Tell::Nobody).await {
             tracing::warn!("couldn't retire a machine, will try again: {e:#}");
         }
@@ -624,6 +626,7 @@ async fn rest(hub: &Arc<Hub>, m: &Machine, tell: Tell<'_>, force: bool) -> Resul
         Rest::Sleep(r) => r,
         Rest::Retire if !force && hub.holds_files(m).await => {
             hub.nudge_update(m.id);
+            hub.save_to_let_go(m.id).await;
             return Ok(());
         }
         Rest::Retire => {

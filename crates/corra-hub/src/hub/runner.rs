@@ -1151,6 +1151,14 @@ impl Hub {
         Ok(())
     }
 
+    pub(super) async fn stop_and_save(&self, t: &Thread) {
+        if let Some(m) = t.machine
+            && matches!(self.session_on(m, t.id), Session::Live)
+        {
+            self.stop_session(m, t.id).await;
+        }
+    }
+
     pub async fn stop_session(&self, machine: MachineId, thread: ThreadId) {
         let was_live = self.no_longer_live(machine, thread);
         if was_live.is_none() {
@@ -1472,6 +1480,7 @@ impl Hub {
         if !self.claim_runner_gated(machine, conn_id, tx).await {
             bail!("this machine is already connected");
         }
+        let left_unsaved = !unsaved.is_empty();
         self.hello_unsaved(machine, unsaved);
         if let Err(e) = self
             .welcome(
@@ -1495,7 +1504,7 @@ impl Hub {
         if copy {
             self.copy_runner_connected(machine, conn_id, tx).await;
         }
-        if fresh
+        if (fresh || left_unsaved)
             && !self.runner_behind(machine)
             && let Err(e) = self.save_sessions(machine, tx).await
         {
@@ -2067,13 +2076,20 @@ const SAVES_WITHIN: Duration = Duration::from_secs(20);
 const SAVES_AT_MOST: Duration = Duration::from_secs(5 * 60);
 const SAVES_IN_ALL: Duration = Duration::from_secs(10 * 60);
 const CHUNKS_A_SECOND: u64 = 16;
+const SAVE_AGAIN_AFTER: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Default)]
 pub(super) struct Unsaved {
     threads: std::sync::Mutex<HashMap<MachineId, HashSet<ThreadId>>>,
     failing: std::sync::Mutex<HashSet<(MachineId, ThreadId)>>,
+    holding: std::sync::Mutex<HashMap<MachineId, Holds>>,
     answered: tokio::sync::Notify,
     moves_until: std::sync::Mutex<HashMap<MachineId, tokio::time::Instant>>,
+}
+
+struct Holds {
+    asked: tokio::time::Instant,
+    told: HashSet<ThreadId>,
 }
 
 impl Unsaved {
@@ -2192,6 +2208,9 @@ impl Hub {
         let threads = unsaved.entry(machine).or_default();
         if ok {
             threads.remove(&thread);
+            if threads.is_empty() {
+                self.unsaved.holding.lock().unwrap().remove(&machine);
+            }
         } else {
             threads.insert(thread);
         }
@@ -2212,28 +2231,63 @@ impl Hub {
 
     async fn saved(&self, machine: MachineId, thread: ThreadId, ok: bool, error: Option<String>) {
         self.session_saved(machine, thread, ok);
-        let first = {
+        {
             let mut failing = self.unsaved.failing.lock().unwrap();
             match &error {
                 Some(_) => failing.insert((machine, thread)),
-                None => {
-                    failing.remove(&(machine, thread));
-                    false
-                }
+                None => failing.remove(&(machine, thread)),
+            };
+        }
+        if let Some(e) = error
+            && self.owns(machine, thread).await
+        {
+            tracing::warn!(%machine, %thread, "a machine couldn't save a session: {e}");
+            if self.first_told(machine, thread) {
+                self.hub_notice(
+                    thread,
+                    NoticeLevel::Warning,
+                    format!(
+                        "Couldn't save this session to the hub, so its machine stays on until it can: {e}"
+                    ),
+                )
+                .await;
             }
-        };
-        if let Some(e) = error.filter(|_| first) {
-            self.hub_notice(
-                thread,
-                NoticeLevel::Warning,
-                format!(
-                    "Couldn't save this session to the hub, so its machine stays on until it can: {e}"
-                ),
-            )
-            .await;
         }
         self.saves_move(machine, 0);
         self.unsaved.answered.notify_waiters();
+    }
+
+    fn first_told(&self, machine: MachineId, thread: ThreadId) -> bool {
+        let mut holding = self.unsaved.holding.lock().unwrap();
+        holding
+            .get_mut(&machine)
+            .is_some_and(|h| h.told.insert(thread))
+    }
+
+    pub(crate) async fn save_to_let_go(&self, machine: MachineId) {
+        {
+            let now = tokio::time::Instant::now();
+            let mut holding = self.unsaved.holding.lock().unwrap();
+            match holding.get_mut(&machine) {
+                Some(h) if now - h.asked < SAVE_AGAIN_AFTER => return,
+                Some(h) => h.asked = now,
+                None => {
+                    let told = HashSet::new();
+                    holding.insert(machine, Holds { asked: now, told });
+                }
+            }
+        }
+        self.save_again(machine).await;
+    }
+
+    pub(super) async fn save_again(&self, machine: MachineId) {
+        if self.runner_behind(machine) {
+            return;
+        }
+        let asked = self.ask_to_save(machine).await;
+        if let Err(e) = asked.and_then(|ask| self.send_runner(machine, ask)) {
+            tracing::debug!(%machine, "couldn't ask a machine to save its sessions again: {e:#}");
+        }
     }
 
     pub async fn save_what_isnt(&self, m: &Machine) -> Result<Vec<Thread>> {
@@ -2326,12 +2380,15 @@ impl Hub {
 
     async fn ask_to_save(&self, machine: MachineId) -> anyhow::Result<HubMsg> {
         let saved = self.db.sessions_saved_since_their_turn(machine).await?;
+        let unsaved = self.unsaved.threads.lock().unwrap().get(&machine).cloned();
+        let unsaved = unsaved.unwrap_or_default();
         let sessions: Vec<LocalSession> = self
             .db
             .threads_on_machine(machine)
             .await?
             .into_iter()
-            .filter(|t| t.hidden_at.is_none() && !saved.contains(&t.id))
+            .filter(|t| t.hidden_at.is_none())
+            .filter(|t| !saved.contains(&t.id) || unsaved.contains(&t.id))
             .filter_map(|t| {
                 Some(LocalSession {
                     thread: t.id,

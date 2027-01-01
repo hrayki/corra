@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use corra_hub::db::NewMachine;
 use corra_hub::hub::{HubRef, NewProject};
 use corra_proto::app::AppCall;
-use corra_proto::runner::{HubMsg, RunnerRequest};
+use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
@@ -391,6 +391,46 @@ async fn a_thread_moves_with_the_others_from_its_repo_and_runs_where_its_new_pro
     assert_eq!(stays.project, r.own.id);
     let session = r.hub.session_files(one.id, None).await.unwrap();
     assert_eq!(session[0].path, "one.jsonl");
+}
+
+#[tokio::test]
+async fn a_moving_thread_leaves_once_its_open_agent_has_saved_for_the_last_time() {
+    let r = rig(vec![session("claude", "one", "/home/me", None, 0)]).await;
+    look(&r).await;
+    bring(&r).await;
+    let t = thread_of(&r, "one").await.unwrap();
+    let to = project(&r.hub, "lib", "acme/lib").await;
+    r.online.abort();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    r.hub
+        .attach_runner(r.laptop.id, tx.clone(), [t.id].into())
+        .await;
+    let now = async || r.hub.db().thread(t.id).await.unwrap().unwrap();
+    let closing = async {
+        let id = loop {
+            if let Some(HubMsg::Request {
+                id,
+                body: RunnerRequest::Stop { .. },
+            }) = rx.recv().await
+            {
+                break id;
+            }
+        };
+        assert_eq!(now().await.machine, Some(r.laptop.id));
+        r.hub.resolve_pending(r.laptop.id, id, Ok(json!({})));
+    };
+    let (moved, ()) = tokio::join!(r.hub.move_thread(t.id, to.id, false), closing);
+    assert_eq!(moved.unwrap().moved, 1);
+    assert_eq!(now().await.project, to.id);
+
+    let before = now().await.last_seq;
+    let late = RunnerMsg::Saved {
+        thread: t.id,
+        ok: false,
+        error: Some("hub answered 401 Unauthorized for the list of its files".into()),
+    };
+    r.hub.from_runner(r.laptop.id, &tx, late).await.unwrap();
+    assert_eq!(now().await.last_seq, before);
 }
 
 #[tokio::test]

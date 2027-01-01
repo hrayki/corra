@@ -4,6 +4,7 @@ use anyhow::{Result, anyhow, bail};
 use corra_core::changes::{self, ChangeKind};
 use corra_proto::reply::{Alike, Moved};
 use corra_proto::*;
+use futures_util::future::join_all;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::lock_of;
@@ -122,9 +123,9 @@ impl Hub {
         }
         for t in &family {
             self.drop_access(t.id).await?;
-            self.stop_live(t);
             self.close_term(t);
         }
+        join_all(family.iter().map(|t| self.stop_and_save(t))).await;
         let ids: Vec<String> = family.iter().map(|t| t.id.to_string()).collect();
         let (project, machine) = (to.id.to_string(), to.default_machine.map(|m| m.to_string()));
         let cwd = Hub::project_cwd(to);
@@ -176,6 +177,7 @@ impl Hub {
             return Ok(());
         }
         if self.runner_connected(id) {
+            self.save_again(id).await;
             bail!(
                 "{} is still being saved to the hub; try again in a moment",
                 t.title
