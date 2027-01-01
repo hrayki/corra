@@ -416,6 +416,8 @@ export function apply(v: ThreadView, e: StoredEvent) {
   }
 }
 
+const saidBefore = (b: ItemBody) => (b.type === 'agent_message' ? b.text : '')
+
 export function applyDelta(v: ThreadView, turn: string, item: string, parent: string | undefined, d: Delta) {
   const t = turnOf(v, turn, Date.now())
   if (!t) return
@@ -435,7 +437,7 @@ export function applyDelta(v: ThreadView, turn: string, item: string, parent: st
   if (d.type === 'tool_input') it.liveInput = (it.liveInput ?? '') + d.json
   else {
     if (!d.text) return
-    it.live = (it.live ?? '') + d.text
+    it.live = (it.live ?? saidBefore(it.body)) + d.text
     moveItemToEnd(t, item)
   }
 }

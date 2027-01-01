@@ -101,6 +101,9 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   - **What a step shows.** `grok` calls a command that exits with an error completed, puts what a search found in fields
     of its own, and a picture from an MCP server as base64 in the answer's text; `grok/tools.rs` sorts that out. How
     full a subagent's context was is only in its session's database, so the runner reads it there.
+  - **Web search** fails on the plan in `grok` 2.0.31: it asks for a tool named `web_search_preview`, which xAI's server
+    refuses with a 422, whatever model `[models] web_search` names. The agent sees the search fail and goes on with
+    `curl` or an MCP server that searches.
   - **Folder trust.** `grok` reads a folder's `AGENTS.md`, skills, hooks and MCP servers only once you trust it. A
     thread started there says as much, as with every other agent, so the runner turns that question off
     (`GROK_FOLDER_TRUST=0`).

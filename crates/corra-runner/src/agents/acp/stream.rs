@@ -10,7 +10,7 @@ use super::tools::{
     SCRIPT, Tool, exit_code, mcp_args, object_or_empty, only_adds, output_text, tool_input,
     tool_view,
 };
-use super::turn::{close_for_step, close_slot, current, rearm_wake, show_todos};
+use super::turn::{close_slot, close_text, current, rearm_wake, show_todos};
 use super::{AcpAgent, PLAN, Slot, State, announce, prompt_usage};
 use crate::agents::session::{add_usage, with_exit_code};
 use crate::agents::{SessionCtx, pictures};
@@ -45,7 +45,7 @@ pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
         "tool_call" => on_tool_call(ctx, st, u),
         "tool_call_update" => on_tool_update(ctx, st, u),
         "plan" => {
-            close_for_step(ctx, st);
+            close_text(ctx, st);
             show_todos(ctx, st, plan_todos(u));
         }
         "usage_update" => {
@@ -91,7 +91,7 @@ pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
         }
         "subagent_update" => on_subagent_update(ctx, st, u),
         "compaction_update" => {
-            close_for_step(ctx, st);
+            close_text(ctx, st);
             rearm_wake(st);
             on_compaction(ctx, st, u);
         }
@@ -120,13 +120,7 @@ fn on_chunk(ctx: &SessionCtx, st: &mut State, u: &Value, thought: bool) {
     st.injected.said(message.as_deref());
     st.anchor = message.clone().or(st.anchor.take());
     if thought {
-        if st
-            .text
-            .as_ref()
-            .is_some_and(|slot| slot.message_id.is_none())
-        {
-            close_slot(ctx, st, false);
-        }
+        close_slot(ctx, st, false);
         if st
             .thought
             .as_ref()
@@ -145,6 +139,9 @@ fn on_chunk(ctx: &SessionCtx, st: &mut State, u: &Value, thought: bool) {
         }
     }
     let turn = current(ctx, st);
+    if !thought && st.text.is_none() {
+        st.text = goes_on(ctx, st, &turn, message.as_deref());
+    }
     let mark = if thought { "r" } else { "m" };
     let slot = if thought {
         &mut st.thought
@@ -175,6 +172,23 @@ fn on_chunk(ctx: &SessionCtx, st: &mut State, u: &Value, thought: bool) {
     ctx.out.delta(turn, open.id.clone(), None, delta);
 }
 
+fn goes_on(ctx: &SessionCtx, st: &mut State, turn: &str, message: Option<&str>) -> Option<Slot> {
+    let said = st.said.take_if(|slot| {
+        message.is_some() && slot.message_id.as_deref() == message && slot.id.starts_with(turn)
+    })?;
+    ctx.out.started(
+        turn.to_string(),
+        Item {
+            id: said.id.clone(),
+            parent: None,
+            body: ItemBody::AgentMessage {
+                text: said.text.clone(),
+            },
+        },
+    );
+    Some(said)
+}
+
 fn is_step_call(st: &State, u: &Value) -> bool {
     st.agent.is_steps(u)
         || u["toolCallId"]
@@ -185,7 +199,7 @@ fn is_step_call(st: &State, u: &Value) -> bool {
 fn on_steps(ctx: &SessionCtx, st: &mut State, u: &Value) {
     let id = u["toolCallId"].as_str().unwrap_or_default().to_string();
     if let Some(steps) = u["rawInput"]["steps"].as_array() {
-        close_for_step(ctx, st);
+        close_text(ctx, st);
         let todos = steps
             .iter()
             .map(|e| Todo {
@@ -240,7 +254,7 @@ fn on_tool_call(ctx: &SessionCtx, st: &mut State, u: &Value) {
     let Some(id) = u["toolCallId"].as_str() else {
         return;
     };
-    close_for_step(ctx, st);
+    close_text(ctx, st);
     st.last_reply = None;
     let turn = current(ctx, st);
     let kind = u["kind"].as_str().unwrap_or("").to_string();

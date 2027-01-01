@@ -62,7 +62,7 @@ async fn steps_show_as_the_todo_list_and_not_as_a_tool() {
 }
 
 #[tokio::test]
-async fn a_reply_that_continues_after_steps_stays_one_message_last() {
+async fn a_reply_is_stored_before_its_steps_and_again_whole_when_it_goes_on_after_them() {
     let (mut agy, mut rx, _cmd) = start(AgentSettings::default());
     open(&mut agy).await;
     let p = agy.expect("session/prompt").await;
@@ -86,7 +86,7 @@ async fn a_reply_that_continues_after_steps_stays_one_message_last() {
             }
         })
         .collect();
-    assert_eq!(texts, ["Let me check it."]);
+    assert_eq!(texts, ["Let me ", "Let me check it."]);
     let order: Vec<&str> = done
         .iter()
         .filter_map(|i| {
@@ -101,7 +101,14 @@ async fn a_reply_that_continues_after_steps_stays_one_message_last() {
             }
         })
         .collect();
-    assert_eq!(order, ["thought", "tool", "text"]);
+    assert_eq!(order, ["text", "thought", "tool", "text"]);
+    assert_eq!(
+        done[done.len() - 1].id,
+        done.iter()
+            .find(|i| matches!(&i.body, ItemBody::AgentMessage { .. }))
+            .unwrap()
+            .id
+    );
     let text_deltas: Vec<(&str, &str)> = out
         .iter()
         .filter_map(|o| {

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { fileInCode, fileInHref } from '../src/lib/filelinks.ts'
+import { fileInCode, fileInHref, leadsNowhere } from '../src/lib/filelinks.ts'
 
 test('files an agent names in code spans and links open at their line', () => {
   for (const [code, path, line] of [
@@ -26,4 +26,10 @@ test('code and links that only look a little like a path are left alone', () => 
     assert.equal(fileInCode(c), null, c)
   for (const h of ['https://code.claude.com/docs', 'mailto:a@b.c', '#section', '//cdn.example.com/x.js'])
     assert.equal(fileInHref(h), null, h)
+})
+
+test("a link to a subagent's id is plain text, and links to files and threads stay", () => {
+  assert.ok(leadsNowhere('ac46f375-4faa-4fa1-b3ed-729936ea3b19'))
+  for (const h of ['#/t/ac46f375-4faa-4fa1-b3ed-729936ea3b19', 'ac46f375-4faa-4fa1-b3ed-729936ea3b19/notes.md', 'src/main.rs'])
+    assert.ok(!leadsNowhere(h), h)
 })

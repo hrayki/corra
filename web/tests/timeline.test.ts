@@ -46,6 +46,20 @@ test('a message that gets more text after a step moves to its latest place and s
   assert.ok(m.type === 'item' && m.item.done && m.item.body.type === 'agent_message' && m.item.body.text === 'Let me check.')
 })
 
+test('a message stored before a step that goes on after it keeps its first words while the rest comes in', () => {
+  const v = emptyView()
+  apply(v, ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'go' }], settings: {} }))
+  apply(v, answer('t1', 'm', 1500, 'Let me '))
+  apply(v, tool('t1', 'a', 2000))
+  apply(v, ev(2500, { kind: 'item_started', turn: 't1', item: { id: 'm', type: 'agent_message', text: 'Let me ' } }))
+  applyDelta(v, 't1', 'm', undefined, { type: 'text', text: 'check' })
+  applyDelta(v, 't1', 'm', undefined, { type: 'text', text: ' it.' })
+  const m = v.turns[0].entries.at(-1)!
+  assert.ok(m.type === 'item' && m.item.id === 'm' && m.item.live === 'Let me check it.')
+  apply(v, answer('t1', 'm', 3000, 'Let me check it.'))
+  assert.deepEqual(ids(v.turns[0].entries), ['a', 'm'])
+})
+
 test('whatever the agent wrote stays out of the folds, while it works and after', () => {
   const t = turnOf([
     ev(1000, { kind: 'turn_started', turn: 't1', input: [{ type: 'text', text: 'why is it slow?' }], settings: {} }),

@@ -672,6 +672,7 @@ enum Inject {
     SystemPrompt,
 }
 
+#[derive(Clone)]
 struct Slot {
     id: String,
     text: String,
@@ -693,6 +694,7 @@ struct State {
     failed: Option<String>,
     text: Option<Slot>,
     thought: Option<Slot>,
+    said: Option<Slot>,
     n: u64,
     tools: HashMap<String, Tool>,
     asks: Asks<Ask>,
@@ -741,6 +743,7 @@ struct State {
     sessions: HashMap<String, String>,
     to_stop: Vec<String>,
     watch: Option<Watch>,
+    announced: Option<Event>,
 }
 
 impl State {
@@ -767,6 +770,7 @@ impl State {
             failed: None,
             text: None,
             thought: None,
+            said: None,
             n: 0,
             tools: HashMap::new(),
             asks: Asks::default(),
@@ -818,6 +822,7 @@ impl State {
             sessions: HashMap::new(),
             to_stop: vec![],
             watch: None,
+            announced: None,
         }
     }
 }
@@ -926,7 +931,7 @@ async fn talk(
         return start_failed(ctx, acp, &mut st, e).await;
     }
     quota::ask(acp, &mut st).await;
-    announce(ctx, &st);
+    announce(ctx, &mut st);
     if let Some((turn, input)) = st.reserved.take() {
         start_turn(ctx, &mut st, turn, input);
     }
@@ -1102,13 +1107,13 @@ fn listed(st: &State) -> Listed {
     }
 }
 
-fn announce(ctx: &SessionCtx, st: &State) {
+fn announce(ctx: &SessionCtx, st: &mut State) {
     let Listed {
         model,
         models,
         modes,
     } = listed(st);
-    ctx.out.event(Event::Session {
+    let now = Event::Session {
         session_id: st.session.clone(),
         model,
         cwd: ctx.cwd.to_string_lossy().to_string(),
@@ -1129,7 +1134,11 @@ fn announce(ctx: &SessionCtx, st: &State) {
         modes,
         harness: Some(Box::new(st.harness.clone())),
         version: None,
-    });
+    };
+    if st.announced.as_ref() != Some(&now) {
+        ctx.out.event(now.clone());
+        st.announced = Some(now);
+    }
 }
 
 async fn cancel_shared(acp: &mut Acp, st: &State) {

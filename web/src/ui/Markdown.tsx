@@ -1,7 +1,7 @@
 import { Index, Show, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js'
 import { highlightIn, keptMarkdown, renderMarkdown } from '../lib/markdown'
 import { splitMarkdownBlocks } from '../lib/markdownBlocks'
-import { fileInCode, fileInHref, joinPath, type FileRef } from '../lib/filelinks'
+import { fileInCode, fileInHref, joinPath, leadsNowhere, type FileRef } from '../lib/filelinks'
 import { openFile } from '../lib/panel'
 import { hubOrigin } from '../lib/auth'
 import { href, parse } from '../lib/route'
@@ -148,6 +148,10 @@ function threadLink(to: string): string | undefined {
 function markFiles(root: HTMLElement, base?: string) {
   const at = (ref: FileRef | null) => (ref && base !== undefined ? { ...ref, path: joinPath(base, ref.path) } : ref)
   for (const a of root.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+    if (leadsNowhere(a.getAttribute('href')!)) {
+      a.replaceWith(...a.childNodes)
+      continue
+    }
     const thread = threadLink(a.getAttribute('href')!)
     const ref = at(fileInHref(a.getAttribute('href')!))
     if (thread) a.setAttribute('href', thread)

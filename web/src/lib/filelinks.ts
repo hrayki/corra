@@ -34,6 +34,10 @@ export function fileInCode(text: string): FileRef | null {
   return plausible(ref.path, ref.path.includes('/')) ? ref : null
 }
 
+const BARE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+export const leadsNowhere = (href: string) => BARE_ID.test(href.trim())
+
 export function fileInHref(href: string): FileRef | null {
   let h = href.trim()
   if (!h || h.startsWith('#') || h.startsWith('//')) return null

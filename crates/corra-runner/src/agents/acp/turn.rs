@@ -114,17 +114,6 @@ pub(super) fn close_text(ctx: &SessionCtx, st: &mut State) {
     close_slot(ctx, st, false);
 }
 
-pub(super) fn close_for_step(ctx: &SessionCtx, st: &mut State) {
-    close_slot(ctx, st, true);
-    if st
-        .text
-        .as_ref()
-        .is_some_and(|slot| slot.message_id.is_none())
-    {
-        close_slot(ctx, st, false);
-    }
-}
-
 pub(super) fn close_slot(ctx: &SessionCtx, st: &mut State, thought: bool) {
     let Some(turn) = st.turns.open_or_last() else {
         return;
@@ -134,11 +123,13 @@ pub(super) fn close_slot(ctx: &SessionCtx, st: &mut State, thought: bool) {
     } else {
         &mut st.text
     };
-    let Some(Slot { id, text, .. }) = slot.take() else {
+    let Some(slot) = slot.take() else {
         return;
     };
+    let Slot { id, text, .. } = slot.clone();
     if !thought {
         st.last_reply = Some(text.clone());
+        st.said = Some(slot);
     }
     let body = if thought {
         ItemBody::Reasoning { text }

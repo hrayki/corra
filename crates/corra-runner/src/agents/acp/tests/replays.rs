@@ -308,6 +308,39 @@ async fn a_plan_you_approve_in_grok_build_goes_on_with_edits_allowed() {
     assert_eq!(said(&out).last().map(String::as_str), Some("Built."));
 }
 
+#[tokio::test]
+async fn grok_says_what_it_does_before_each_step_and_nothing_is_told_twice() {
+    let out = replay(&Grok, "grok_steps").await;
+    let evs = events(&out);
+    let order: Vec<&str> = completed(&evs)
+        .into_iter()
+        .filter(|i| i.parent.is_none())
+        .filter_map(|i| match &i.body {
+            ItemBody::AgentMessage { text } => text.split(' ').next(),
+            ItemBody::ToolCall { name, .. } => Some(name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "I'll", "Read", "Next", "Bash", "I'll", "Agent", "I'll", "Write", "Read"
+        ]
+    );
+    for (i, e) in evs.iter().enumerate() {
+        let again = match e {
+            Event::Session { .. } => evs[..i]
+                .iter()
+                .rfind(|b| matches!(b, Event::Session { .. })),
+            Event::ItemStarted { item, .. } => evs[..i]
+                .iter()
+                .rfind(|b| matches!(b, Event::ItemStarted { item: was, .. } if was.id == item.id)),
+            _ => None,
+        };
+        assert_ne!(again, Some(e));
+    }
+}
+
 fn tools_id(evs: &[&Event], name: &str) -> String {
     completed(evs)
         .into_iter()

@@ -1033,11 +1033,11 @@ pub fn earlier<S: EventSource>(
 }
 
 pub fn slim_events(events: &mut [StoredEvent]) {
-    let completed: HashSet<String> = events
+    let completed: HashMap<String, i64> = events
         .iter()
         .filter_map(|ev| {
             if let Event::ItemCompleted { item, .. } = &ev.event {
-                Some(item.id.clone())
+                Some((item.id.clone(), ev.seq))
             } else {
                 None
             }
@@ -1045,7 +1045,7 @@ pub fn slim_events(events: &mut [StoredEvent]) {
         .collect();
     for ev in events.iter_mut() {
         if let Event::ItemStarted { item, .. } = &mut ev.event {
-            if completed.contains(&item.id) {
+            if completed.get(&item.id).is_some_and(|at| *at > ev.seq) {
                 stub_item_body(&mut item.body);
             } else if let ItemBody::ToolCall {
                 name,

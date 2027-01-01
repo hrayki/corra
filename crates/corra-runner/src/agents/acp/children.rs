@@ -271,6 +271,7 @@ fn child_tool(ctx: &SessionCtx, c: &mut Child, u: &Value, name: String, input: V
     close_child_text(ctx, c);
     let status = u["status"].as_str().unwrap_or("pending");
     let out = output_text(u);
+    let mut changed = !c.tools.contains_key(id);
     let t = c.tools.entry(id.to_string()).or_insert(Tool {
         kind: u["kind"].as_str().unwrap_or("").to_string(),
         raw: u["name"].as_str().unwrap_or_default().to_string(),
@@ -282,6 +283,7 @@ fn child_tool(ctx: &SessionCtx, c: &mut Child, u: &Value, name: String, input: V
     });
     if let (Value::Object(have), Value::Object(more)) = (&mut t.input, input) {
         for (k, v) in more {
+            changed |= have.get(&k) != Some(&v);
             have.insert(k, v);
         }
     }
@@ -314,7 +316,7 @@ fn child_tool(ctx: &SessionCtx, c: &mut Child, u: &Value, name: String, input: V
     if done {
         c.tools.remove(id);
         ctx.out.completed(turn, item);
-    } else {
+    } else if changed {
         ctx.out.started(turn, item);
     }
 }
