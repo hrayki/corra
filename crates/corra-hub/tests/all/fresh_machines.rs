@@ -5,9 +5,9 @@ use async_trait::async_trait;
 use corra_hub::hub::{EphemeralMachine, Hub, HubRef, NewProject};
 use corra_hub::providers::{CreateRequest, Description, Provider};
 use corra_proto::app::AppCall;
-use corra_proto::runner::{HubMsg, RunnerMsg};
+use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 #[derive(Default)]
 struct FakeCloud {
@@ -567,19 +567,27 @@ async fn a_fresh_machine_goes_with_its_thread_even_when_its_session_was_never_sa
     assert_eq!(status().await, MachineStatus::Destroyed);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_machine_kept_for_an_unsaved_session_tries_again_and_says_so_once() {
     let g = gone_setup().await;
     let (t, fresh) = on_fresh(&g, MachineStatus::Connected, now_ms() + 3_600_000).await;
     let (tx, mut rx) = mpsc::unbounded_channel();
     g.hub.attach_runner(fresh, tx.clone(), [t].into()).await;
-    let saved = async |error: Option<&str>| {
-        let msg = RunnerMsg::Saved {
-            thread: t,
-            ok: error.is_none(),
-            error: error.map(String::from),
-        };
-        g.hub.from_runner(fresh, &tx, msg).await.unwrap();
+    let (network, has_network) = watch::channel(false);
+    let (asks, mut asked) = watch::channel(0);
+    let saves = {
+        let hub = g.hub.clone();
+        move || {
+            let ok = *has_network.borrow();
+            let error = (!ok).then(|| "no network".to_string());
+            let (hub, tx) = (hub.clone(), tx.clone());
+            let msg = RunnerMsg::Saved {
+                thread: t,
+                ok,
+                error,
+            };
+            async move { hub.from_runner(fresh, &tx, msg).await.unwrap() }
+        }
     };
     let warnings = async || {
         let events = g.hub.db().events_after(t, 0, 100).await.unwrap();
@@ -588,18 +596,31 @@ async fn a_machine_kept_for_an_unsaved_session_tries_again_and_says_so_once() {
             .filter(|e| matches!(&e.event, Event::Notice { text, .. } if text.contains("stays on")))
             .count()
     };
-    let mut asked = async || {
-        let mut asked = 0;
-        while let Ok(msg) = rx.try_recv() {
-            asked += usize::from(
-                matches!(msg, HubMsg::SaveSessions { sessions } if sessions.iter().any(|s| s.thread == t)),
-            );
-        }
-        asked
-    };
-    saved(Some("no network")).await;
-    assert_eq!((asked().await, warnings().await), (0, 0));
+    let status = async || g.hub.db().machine(fresh).await.unwrap().unwrap().status;
+    saves().await;
+    assert_eq!(warnings().await, 0);
 
+    let hub = g.hub.clone();
+    let runner = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let HubMsg::SaveSessions { sessions } = &msg
+                && sessions.iter().any(|s| s.thread == t)
+            {
+                saves().await;
+                asks.send_modify(|n| *n += 1);
+            } else if let HubMsg::Request {
+                id,
+                body: RunnerRequest::Stop { .. },
+            } = msg
+            {
+                hub.resolve_pending(fresh, id, Ok(serde_json::json!({})));
+            }
+        }
+    });
+    let mut asked_times = async |n: usize| {
+        let waits = tokio::time::timeout(Duration::from_secs(5), asked.wait_for(|a| *a >= n));
+        assert_eq!(*waits.await.expect("never asked to save").unwrap(), n);
+    };
     let settled = corra_hub::hub::ThreadChange {
         settled: Some(true),
         ..Default::default()
@@ -608,19 +629,28 @@ async fn a_machine_kept_for_an_unsaved_session_tries_again_and_says_so_once() {
     for _ in 0..3 {
         corra_hub::lifecycle::sweep(&g.hub).await.unwrap();
     }
-    assert_eq!((asked().await, warnings().await), (1, 0));
-    saved(Some("still no network")).await;
+    asked_times(1).await;
     assert_eq!(warnings().await, 1);
 
-    tokio::time::advance(Duration::from_secs(301)).await;
-    corra_hub::lifecycle::sweep(&g.hub).await.unwrap();
-    assert_eq!(asked().await, 1);
-    saved(Some("still no network")).await;
+    let five_minutes_on = async || {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(301)).await;
+        tokio::time::resume();
+        corra_hub::lifecycle::sweep(&g.hub).await.unwrap();
+    };
+    five_minutes_on().await;
+    asked_times(2).await;
     assert_eq!(warnings().await, 1);
-    saved(None).await;
-    corra_hub::lifecycle::sweep(&g.hub).await.unwrap();
-    let status = g.hub.db().machine(fresh).await.unwrap().unwrap().status;
-    assert_eq!(status, MachineStatus::Destroyed);
+    assert_ne!(status().await, MachineStatus::Destroyed);
+
+    network.send_replace(true);
+    five_minutes_on().await;
+    crate::until(&g.hub, "the saved machine is deleted", || async {
+        corra_hub::lifecycle::sweep(&g.hub).await.unwrap();
+        status().await == MachineStatus::Destroyed
+    })
+    .await;
+    runner.abort();
 }
 
 #[tokio::test]

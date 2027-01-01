@@ -86,6 +86,18 @@ async fn waiting(hub: &HubRef, thread: ThreadId) -> Vec<String> {
         .collect()
 }
 
+async fn left_waiting(hub: &HubRef, thread: ThreadId, left: &[&str]) {
+    let mut now = waiting(hub, thread).await;
+    for _ in 0..10_000 {
+        if now == left {
+            return;
+        }
+        tokio::task::yield_now().await;
+        now = waiting(hub, thread).await;
+    }
+    assert_eq!(now, left);
+}
+
 async fn sent_notices(hub: &HubRef, thread: ThreadId) -> usize {
     hub.db()
         .events_after(thread, 0, 1000)
@@ -163,12 +175,12 @@ async fn queued_messages_wait_for_the_turn_to_end_and_go_one_at_a_time() {
     assert!(hub.unqueue(thread, &second).await.unwrap().is_none());
 
     turn(&hub, thread, "a", Some(TurnOutcome::Completed)).await;
-    assert_eq!(waiting(&hub, thread).await, ["third"]);
+    left_waiting(&hub, thread, &["third"]).await;
     assert_eq!(tried_to_send(&hub, thread).await, 2);
 
     turn(&hub, thread, "b", None).await;
     turn(&hub, thread, "b", Some(TurnOutcome::Interrupted)).await;
-    assert!(waiting(&hub, thread).await.is_empty(), "kept after a stop");
+    left_waiting(&hub, thread, &[]).await;
     assert_eq!(tried_to_send(&hub, thread).await, 3);
 }
 
