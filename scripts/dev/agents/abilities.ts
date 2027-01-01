@@ -300,8 +300,22 @@ export const ABILITIES: Ability[] = [
       const t = await lab.talk(agent, {}, "say Ready.");
       await t.over();
       await t.say(`look ${file}`, "say Seen.");
-      const read = rows(t, "Read").findLast((r) => r.ended);
-      assert.equal(read?.output?.images?.[0]?.type, "stored_image");
+      const read = t.events.findLast(
+        (e) =>
+          e.kind === "item_completed" &&
+          e.item.type === "tool_call" &&
+          e.item.name === "Read",
+      );
+      assert.ok(read, "the step ended");
+      const opened = await lab.app.call({
+        op: "event_detail",
+        thread: t.id,
+        seq: read.seq,
+      });
+      assert.ok(
+        opened.kind === "item_completed" && opened.item.type === "tool_call",
+      );
+      assert.equal(opened.item.output?.images?.[0]?.type, "stored_image");
     },
   },
   {
