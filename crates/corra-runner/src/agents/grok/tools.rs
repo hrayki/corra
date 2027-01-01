@@ -21,6 +21,7 @@ fn known(name: &str) -> Option<&'static str> {
     Some(match name {
         "glob" => "Glob",
         "search_tool" => "ToolSearch",
+        "CreatePlan" => "ExitPlanMode",
         "Execute" => "Script",
         "get_command_or_subagent_output" => "ManageCommands",
         "kill_command_or_subagent" => "TaskStop",

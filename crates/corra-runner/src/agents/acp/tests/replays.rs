@@ -295,6 +295,7 @@ async fn a_plan_you_approve_in_grok_build_goes_on_with_edits_allowed() {
         panic!("{requests:?}");
     };
     assert_eq!(plan, "# Hats\n\n1. Wear one.");
+    assert_eq!(names(&out), ["ExitPlanMode", "Write"]);
     let modes: Vec<&str> = evs
         .iter()
         .filter_map(|e| {

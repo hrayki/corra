@@ -32,7 +32,10 @@ pub(super) fn tool_name(kind: &str, call: &Value) -> String {
         "switch_mode" => "SwitchMode".into(),
         _ => call["title"]
             .as_str()
-            .filter(|t| t.strip_prefix("Run ") != call["name"].as_str())
+            .filter(|t| {
+                let ran = t.strip_prefix("Run ");
+                ran.is_none() || ran != call["name"].as_str()
+            })
             .or(call["name"].as_str())
             .filter(|t| !t.is_empty())
             .map_or_else(|| "Tool".into(), canonical_tool_name),
