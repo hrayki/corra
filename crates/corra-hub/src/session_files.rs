@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use corra_proto::files::{CHUNK, SessionFile};
+use corra_proto::files::{CHUNK, CHUNKS_IN_A_PACK, InPack, SessionFile};
 use corra_proto::{AgentKind, MachineId, ThreadId};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -23,14 +23,18 @@ pub fn list(
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let mut chunks =
-        c.prepare("SELECT blob FROM session_chunks WHERE thread = ?1 AND path = ?2 ORDER BY idx")?;
     for f in &mut files {
-        f.chunks = chunks
-            .query_map(params![thread.to_string(), f.path], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
+        f.chunks = chunks(c, &thread.to_string(), &f.path)?;
     }
     Ok(files)
+}
+
+fn chunks(c: &Connection, thread: &str, path: &str) -> rusqlite::Result<Vec<String>> {
+    c.prepare_cached(
+        "SELECT COALESCE(sha, blob) FROM session_chunks WHERE thread = ?1 AND path = ?2 ORDER BY idx",
+    )?
+    .query_map([thread, path], |r| r.get(0))?
+    .collect()
 }
 
 pub fn one(c: &Connection, thread: ThreadId, path: &str) -> rusqlite::Result<Option<SessionFile>> {
@@ -44,14 +48,10 @@ pub fn one(c: &Connection, thread: ThreadId, path: &str) -> rusqlite::Result<Opt
     else {
         return Ok(None);
     };
-    let chunks = c
-        .prepare("SELECT blob FROM session_chunks WHERE thread = ?1 AND path = ?2 ORDER BY idx")?
-        .query_map(params![thread.to_string(), path], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
     Ok(Some(SessionFile {
         path: path.to_string(),
         size: size as u64,
-        chunks,
+        chunks: chunks(c, &thread.to_string(), path)?,
     }))
 }
 
@@ -62,29 +62,34 @@ pub fn save(
     files: &[SessionFile],
     now: i64,
 ) -> rusqlite::Result<()> {
-    let mut had = c.prepare_cached(
-        "SELECT blob FROM session_chunks WHERE thread = ?1 AND path = ?2 ORDER BY idx",
-    )?;
-    let mut put = c.prepare_cached(
-        "INSERT OR REPLACE INTO session_chunks (thread, path, idx, blob) VALUES (?1, ?2, ?3, ?4)",
-    )?;
     let thread = thread.to_string();
+    let mut saving = Vec::with_capacity(files.len());
     for f in files {
+        let had = chunks(c, &thread, &f.path)?;
+        let changed = f.chunks.iter().enumerate();
+        let changed = changed
+            .filter(|(i, sha)| had.get(*i) != Some(sha))
+            .map(|(i, sha)| Ok((i as i64, sha, in_a_pack(c, sha)?)))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        saving.push((f, had.len(), changed));
+    }
+    let mut put = c.prepare_cached(
+        "INSERT OR REPLACE INTO session_chunks (thread, path, idx, blob, sha, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for (f, had, changed) in saving {
         c.execute(
             "INSERT INTO session_files (thread, path, size, updated_at, agent)
              VALUES (?1, ?2, ?3, ?4, COALESCE(?5, (SELECT agent FROM threads WHERE id = ?1)))
              ON CONFLICT (thread, path) DO UPDATE SET size = excluded.size, updated_at = excluded.updated_at, agent = excluded.agent",
             params![thread, f.path, f.size as i64, now, agent.map(|a| a.as_str())],
         )?;
-        let had: Vec<String> = had
-            .query_map(params![thread, f.path], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        for (i, sha) in f.chunks.iter().enumerate() {
-            if had.get(i) != Some(sha) {
-                put.execute(params![thread, f.path, i as i64, sha])?;
-            }
+        for (i, sha, packed) in changed {
+            match packed {
+                Some(p) => put.execute(params![thread, f.path, i, p.pack, sha, p.at])?,
+                None => put.execute(params![thread, f.path, i, sha, None::<&str>, None::<u32>])?,
+            };
         }
-        if had.len() > f.chunks.len() {
+        if had > f.chunks.len() {
             c.execute(
                 "DELETE FROM session_chunks WHERE thread = ?1 AND path = ?2 AND idx >= ?3",
                 params![thread, f.path, f.chunks.len() as i64],
@@ -92,6 +97,37 @@ pub fn save(
         }
     }
     Ok(())
+}
+
+fn in_a_pack(c: &Connection, sha: &str) -> rusqlite::Result<Option<InPack>> {
+    c.prepare_cached("SELECT blob, at FROM session_chunks WHERE sha = ?1 LIMIT 1")?
+        .query_row([sha], place)
+        .optional()
+}
+
+fn place(r: &rusqlite::Row) -> rusqlite::Result<InPack> {
+    Ok(InPack {
+        pack: r.get(0)?,
+        at: r.get(1)?,
+    })
+}
+
+pub fn chunk_sizes(c: &Connection, shas: &[String]) -> rusqlite::Result<Vec<Option<u64>>> {
+    let mut packed = c.prepare_cached(
+        "SELECT MIN(?2, f.size - s.idx * ?2) FROM session_chunks s
+         JOIN session_files f ON f.thread = s.thread AND f.path = s.path WHERE s.sha = ?1 LIMIT 1",
+    )?;
+    let alone = crate::blobs::sizes(c, shas)?;
+    shas.iter()
+        .zip(alone)
+        .map(|(sha, size)| match size {
+            Some(size) => Ok(Some(size)),
+            None => packed
+                .query_row(params![sha, CHUNK as i64], |r| r.get::<_, i64>(0))
+                .optional()
+                .map(|n| n.map(|n| n as u64)),
+        })
+        .collect()
 }
 
 const SAVED_SINCE_ITS_TURN: &str = "(SELECT MAX(updated_at) FROM session_files WHERE thread = t.id)
@@ -124,21 +160,86 @@ fn thread_id(r: &rusqlite::Row) -> rusqlite::Result<ThreadId> {
     })
 }
 
-pub fn used_chunks(
+pub fn where_held(
     c: &Connection,
     thread: ThreadId,
-    chunks: Vec<String>,
-) -> rusqlite::Result<Vec<String>> {
-    let mut find =
+    shas: Vec<String>,
+) -> rusqlite::Result<Vec<(String, Option<InPack>)>> {
+    let mut alone =
         c.prepare_cached("SELECT 1 FROM session_chunks WHERE blob = ?1 AND thread = ?2")?;
+    let mut packed = c.prepare_cached(
+        "SELECT blob, at FROM session_chunks WHERE sha = ?1 AND thread = ?2 LIMIT 1",
+    )?;
     let thread = thread.to_string();
-    let mut used = Vec::with_capacity(chunks.len());
-    for sha in chunks {
-        if find.exists(params![sha, thread])? {
-            used.push(sha);
+    let mut held = Vec::with_capacity(shas.len());
+    for sha in shas {
+        if alone.exists(params![sha, thread])? {
+            held.push((sha, None));
+        } else if let Some(p) = packed.query_row(params![sha, thread], place).optional()? {
+            held.push((sha, Some(p)));
         }
     }
-    Ok(used)
+    Ok(held)
+}
+
+#[derive(Debug, Clone)]
+pub struct Stretch {
+    pub thread: String,
+    pub path: String,
+    pub first: i64,
+}
+
+pub fn to_pack(c: &Connection, quiet_since: i64) -> rusqlite::Result<Vec<Stretch>> {
+    c.prepare(
+        "SELECT s.thread, s.path, s.idx / ?2 AS nth FROM session_chunks s
+         JOIN session_files f ON f.thread = s.thread AND f.path = s.path
+         WHERE f.updated_at < ?1 OR f.path LIKE '%.jsonl'
+         GROUP BY s.thread, s.path, nth
+         HAVING COUNT(*) > 1 AND (COUNT(s.sha) < COUNT(*) OR COUNT(DISTINCT s.blob) > 1)
+           AND (MAX(f.updated_at) < ?1 OR COUNT(*) = ?2)",
+    )?
+    .query_map(params![quiet_since, CHUNKS_IN_A_PACK], |r| {
+        Ok(Stretch {
+            thread: r.get(0)?,
+            path: r.get(1)?,
+            first: r.get::<_, i64>(2)? * i64::from(CHUNKS_IN_A_PACK),
+        })
+    })?
+    .collect()
+}
+
+pub fn stretch(c: &Connection, of: &Stretch) -> rusqlite::Result<Vec<(String, Option<InPack>)>> {
+    c.prepare_cached(
+        "SELECT blob, at, sha FROM session_chunks
+         WHERE thread = ?1 AND path = ?2 AND idx >= ?3 AND idx < ?3 + ?4 ORDER BY idx",
+    )?
+    .query_map(
+        params![of.thread, of.path, of.first, CHUNKS_IN_A_PACK],
+        |r| {
+            Ok(match r.get(2)? {
+                Some(sha) => (sha, Some(place(r)?)),
+                None => (r.get(0)?, None),
+            })
+        },
+    )?
+    .collect()
+}
+
+pub fn pack_stretch(
+    c: &Connection,
+    of: &Stretch,
+    shas: &[String],
+    pack: &str,
+) -> rusqlite::Result<()> {
+    let mut put = c.prepare_cached(
+        "INSERT OR REPLACE INTO session_chunks (thread, path, idx, blob, sha, at)
+         SELECT thread, path, idx, ?4, ?5, ?6 FROM session_chunks
+         WHERE thread = ?1 AND path = ?2 AND idx = ?3 AND COALESCE(sha, blob) = ?5",
+    )?;
+    for (at, sha) in (0i64..).zip(shas) {
+        put.execute(params![of.thread, of.path, of.first + at, pack, sha, at])?;
+    }
+    Ok(())
 }
 
 pub fn all_waiting(c: &Connection) -> rusqlite::Result<Vec<ThreadId>> {

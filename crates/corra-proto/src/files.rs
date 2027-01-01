@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub const CHUNK: u64 = 64 * 1024;
+pub const CHUNKS_IN_A_PACK: u32 = 128;
+pub const PACK: u64 = CHUNKS_IN_A_PACK as u64 * CHUNK;
 
 pub fn safe_upload_name(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
@@ -60,10 +62,24 @@ pub struct Missing {
     pub uploads: BTreeMap<String, Upload>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InPack {
+    pub pack: String,
+    pub at: u32,
+}
+
+impl InPack {
+    pub fn chunk<'a>(&self, unpacked: &'a [u8]) -> Option<&'a [u8]> {
+        unpacked.chunks(CHUNK as usize).nth(self.at as usize)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Links {
     #[serde(default)]
     pub links: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub packed: BTreeMap<String, InPack>,
 }
 
 #[cfg(test)]

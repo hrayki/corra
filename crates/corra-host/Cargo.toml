@@ -9,6 +9,7 @@ description = "What the box corra runs on can take: its cores and memory, how st
 [dependencies]
 futures-util = { workspace = true }
 tokio = { workspace = true }
+zstd = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

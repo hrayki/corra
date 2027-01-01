@@ -311,7 +311,7 @@ async fn write_and_confirm(store: &Store, sha256: &str, content: &Content) -> Re
     Ok(())
 }
 
-pub(super) fn tried_by<T>(result: Result<T>) -> Tried<T, anyhow::Error> {
+pub(in crate::hub) fn tried_by<T>(result: Result<T>) -> Tried<T, anyhow::Error> {
     let e = match result {
         Ok(out) => return Tried::Done(out),
         Err(e) => e,

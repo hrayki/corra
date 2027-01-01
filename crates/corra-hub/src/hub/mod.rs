@@ -10,6 +10,7 @@ pub mod machine_log;
 mod moving;
 mod news;
 pub(crate) mod notes;
+mod packing;
 mod projects;
 pub mod rentals;
 mod requests;
@@ -123,6 +124,7 @@ pub struct Hub {
     shrink_tries: crate::shrink::Tries,
     hurried: Arc<moving::Hurried>,
     sending: blobs::Sending,
+    unpacked: packing::Unpacked,
     old_part: tokio::sync::Mutex<()>,
     host: corra_host::Host,
     transfers: corra_host::Transfers,
@@ -330,6 +332,7 @@ impl Hub {
             shrink_tries: Default::default(),
             hurried: Arc::default(),
             sending: blobs::Sending::default(),
+            unpacked: Default::default(),
             old_part: tokio::sync::Mutex::new(()),
             host,
             transfers: corra_host::Transfers::for_host(host),

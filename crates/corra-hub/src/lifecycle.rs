@@ -198,8 +198,15 @@ fn hourly(hub: &Arc<Hub>, soon: Duration) {
     every(hub, soon, Duration::from_secs(3600), |hub| async move {
         match hub.sweep_blobs(now_ms()).await {
             Ok(0) => {}
-            Ok(n) => tracing::info!("deleted {n} blobs nothing has used for a week"),
+            Ok(n) => tracing::info!("deleted {n} blobs nothing has used for two days"),
             Err(e) => tracing::warn!("couldn't sweep unused blobs: {e:#}"),
+        }
+    });
+    every(hub, soon, Duration::from_secs(3600), |hub| async move {
+        match hub.pack_session_files(now_ms()).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("packed {n} stretches of session files"),
+            Err(e) => tracing::warn!("couldn't pack session files: {e:#}"),
         }
     });
 }

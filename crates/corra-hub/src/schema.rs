@@ -203,6 +203,7 @@ const MIGRATIONS: &[Migration] = &[
     dictated_words_left_alone,
     modes_stay_in_their_thread,
     github_without_asking,
+    session_packs,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2802,6 +2803,15 @@ fn github_without_asking(tx: &Transaction) -> Result<()> {
                ON e.thread = t.id AND e.kind = 'request'
               WHERE json_valid(e.data) AND e.data ->> '$.request.action' = 'access.request'
                 AND EXISTS (SELECT 1 FROM json_each(e.data, '$.request.input.things') WHERE value ->> 'kind' = 'repo'));",
+    )?;
+    Ok(())
+}
+
+fn session_packs(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE session_chunks ADD COLUMN sha TEXT;
+         ALTER TABLE session_chunks ADD COLUMN at INTEGER;
+         CREATE INDEX session_chunks_by_sha ON session_chunks(sha) WHERE sha IS NOT NULL;",
     )?;
     Ok(())
 }

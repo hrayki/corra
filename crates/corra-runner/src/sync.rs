@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
-use corra_host::{Load, Priority, Transfers, Tried};
-use corra_proto::files::{CHUNK, Links, Missing, Needed, SessionFile, Upload};
+use corra_host::{Load, Priority, Transfers, Tried, packs};
+use corra_proto::files::{CHUNK, InPack, Links, Missing, Needed, PACK, SessionFile, Upload};
 use corra_proto::{AgentKind, ThreadId};
 use futures_util::{StreamExt, TryStreamExt};
 use sha2::{Digest, Sha256};
@@ -189,47 +189,58 @@ fn chunk_at(file: &std::fs::File, idx: usize) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-enum Origin {
-    Hub(Option<String>),
-    Old(usize),
-    New(usize),
-}
-
-struct Step {
+struct Wanted {
+    at: usize,
     sha: String,
+    in_pack: Option<InPack>,
+}
+
+struct Blob {
+    sha: String,
+    link: Option<String>,
     size: u64,
-    origin: Origin,
+    chunks: Vec<Wanted>,
 }
 
-enum Piece {
-    Fetched(Vec<u8>),
-    At(PathBuf, usize),
+struct Local {
+    from: usize,
+    at: usize,
+    sha: String,
 }
 
-fn plan(
-    f: &SessionFile,
-    mine: &HashMap<String, usize>,
-    links: &HashMap<String, String>,
-) -> Vec<Step> {
-    let mut first: HashMap<&str, usize> = HashMap::new();
+fn plan(f: &SessionFile, mine: &HashMap<String, usize>, held: &Links) -> (Vec<Local>, Vec<Blob>) {
+    let (mut local, mut blobs) = (vec![], Vec::<Blob>::new());
+    let mut nth: HashMap<&str, usize> = HashMap::new();
     let sizes = f.chunk_sizes().unwrap_or_default();
-    let mut steps = Vec::with_capacity(f.chunks.len());
-    for (i, (sha, size)) in f.chunks.iter().zip(sizes).enumerate() {
-        let origin = if let Some(&old) = mine.get(sha) {
-            Origin::Old(old)
-        } else if let Some(&new) = first.get(sha.as_str()) {
-            Origin::New(new)
-        } else {
-            first.insert(sha, i);
-            Origin::Hub(links.get(sha).cloned())
-        };
-        steps.push(Step {
+    for (at, (sha, size)) in f.chunks.iter().zip(sizes).enumerate() {
+        if let Some(&from) = mine.get(sha) {
+            local.push(Local {
+                from,
+                at,
+                sha: sha.clone(),
+            });
+            continue;
+        }
+        let in_pack = held.packed.get(sha);
+        let blob = in_pack.map_or(sha, |p| &p.pack);
+        let n = *nth.entry(blob).or_insert_with(|| {
+            blobs.push(Blob {
+                sha: blob.clone(),
+                link: held.links.get(blob).cloned(),
+                size: 0,
+                chunks: vec![],
+            });
+            blobs.len() - 1
+        });
+        let end = in_pack.map_or(size, |p| (u64::from(p.at) + 1) * CHUNK);
+        blobs[n].size = blobs[n].size.max(end);
+        blobs[n].chunks.push(Wanted {
+            at,
             sha: sha.clone(),
-            size,
-            origin,
+            in_pack: in_pack.cloned(),
         });
     }
-    steps
+    (local, blobs)
 }
 
 struct Partial(PathBuf);
@@ -251,68 +262,87 @@ impl Drop for Partial {
     }
 }
 
-async fn write_in_order<G, Fut>(
-    steps: Vec<Step>,
+async fn write_file<G, Fut>(
+    (local, blobs): (Vec<Local>, Vec<Blob>),
     old: &Path,
     into: &Path,
     transfers: &Transfers,
     get: G,
     copied: impl Fn(u64),
-) -> Result<std::fs::File>
+) -> Result<Arc<std::fs::File>>
 where
     G: Fn(String, Option<String>) -> Fut + Clone + Send + Sync + 'static,
     Fut: std::future::Future<Output = Tried<Vec<u8>, anyhow::Error>> + Send + 'static,
 {
-    let mut out = None;
-    let fetches: Vec<(String, u64, Option<String>)> = steps
-        .iter()
-        .filter_map(|step| match &step.origin {
-            Origin::Hub(link) => Some((step.sha.clone(), step.size, link.clone())),
-            Origin::Old(_) | Origin::New(_) => None,
-        })
-        .collect();
-    let jobs = futures_util::stream::iter(fetches).map(move |(sha, size, link)| {
-        let get = get.clone();
-        (Load::in_memory(size), move || {
-            get(sha.clone(), link.clone())
+    let (old, into) = (old.to_path_buf(), into.to_path_buf());
+    let (out, done) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (out, mut done) = (started(&into)?, 0);
+        for chunk in local {
+            let bytes = read_chunk(&old, chunk.from)?;
+            if sha256_hex(&bytes) != chunk.sha {
+                bail!("a chunk of {} changed while it was read", old.display());
+            }
+            write_chunk(&out, chunk.at, &bytes)?;
+            done += bytes.len() as u64;
+        }
+        Ok((Arc::new(out), done))
+    })
+    .await??;
+    copied(done);
+    let file = out.clone();
+    let jobs = futures_util::stream::iter(blobs).map(move |blob| {
+        let (get, file) = (get.clone(), file.clone());
+        let (load, blob) = (Load::in_memory(blob.size), Arc::new(blob));
+        (load, move || {
+            let (get, file, blob) = (get.clone(), file.clone(), blob.clone());
+            async move {
+                let bytes = match get(blob.sha.clone(), blob.link.clone()).await {
+                    Tried::Done(bytes) => bytes,
+                    Tried::Throttled(e) => return Tried::Throttled(e),
+                    Tried::Failed(e) => return Tried::Failed(e),
+                    Tried::Refused(e) => return Tried::Refused(e),
+                };
+                let wrote = tokio::task::spawn_blocking(move || write_blob(&file, &blob, bytes));
+                match wrote.await {
+                    Ok(Ok(n)) => Tried::Done(n),
+                    Ok(Err(e)) => Tried::Refused(e),
+                    Err(e) => Tried::Refused(e.into()),
+                }
+            }
         })
     });
-    let mut fetched = std::pin::pin!(transfers.flow(Priority::Waited, jobs, true));
-    for step in steps {
-        let piece = match step.origin {
-            Origin::Hub(_) => Piece::Fetched(
-                fetched
-                    .next()
-                    .await
-                    .ok_or_else(|| anyhow!("a chunk to fetch went missing"))??,
-            ),
-            Origin::Old(i) => Piece::At(old.to_path_buf(), i),
-            Origin::New(i) => Piece::At(into.to_path_buf(), i),
+    let mut wrote = std::pin::pin!(transfers.flow(Priority::Waited, jobs, false));
+    while let Some(n) = wrote.next().await {
+        copied(n?);
+    }
+    Ok(out)
+}
+
+fn write_blob(file: &std::fs::File, blob: &Blob, bytes: Vec<u8>) -> Result<u64> {
+    let packed = blob.chunks.iter().any(|c| c.in_pack.is_some());
+    let bytes = if packed {
+        packs::unpack(&bytes, PACK)?
+    } else {
+        bytes
+    };
+    let mut wrote = 0;
+    for chunk in &blob.chunks {
+        let of = match &chunk.in_pack {
+            Some(p) => p.chunk(&bytes).unwrap_or_default(),
+            None => &bytes,
         };
-        let (file, into, sha) = (old.to_path_buf(), into.to_path_buf(), step.sha);
-        out = tokio::task::spawn_blocking(move || -> Result<Option<std::fs::File>> {
-            use std::io::Write;
-            let bytes = match piece {
-                Piece::Fetched(bytes) => bytes,
-                Piece::At(path, idx) => read_chunk(&path, idx)?,
-            };
-            if sha256_hex(&bytes) != sha {
-                bail!("a chunk of {} changed while it was read", file.display());
-            }
-            let mut out = match out {
-                Some(out) => out,
-                None => started(&into)?,
-            };
-            out.write_all(&bytes)?;
-            Ok(Some(out))
-        })
-        .await??;
-        copied(step.size);
+        if sha256_hex(of) != chunk.sha {
+            bail!("chunk {} isn't what {} holds", chunk.sha, blob.sha);
+        }
+        write_chunk(file, chunk.at, of)?;
+        wrote += of.len() as u64;
     }
-    match out {
-        Some(out) => Ok(out),
-        None => Ok(started(into)?),
-    }
+    Ok(wrote)
+}
+
+fn write_chunk(file: &std::fs::File, at: usize, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.write_all_at(bytes, at as u64 * CHUNK)
 }
 
 fn started(into: &Path) -> std::io::Result<std::fs::File> {
@@ -719,7 +749,7 @@ impl Syncer {
             self.set_sent(thread, &f.path, Hashed::of(f));
         }
         let all = || lacks.files.iter().chain(lacks.databases.iter().flatten());
-        let links = self.links(thread, all()).await?;
+        let held = self.links(thread, all()).await?;
         let copying = Copying {
             done: Default::default(),
             whole: all().map(|f| f.size + FILE_COST).sum(),
@@ -731,10 +761,10 @@ impl Syncer {
         for units in [alone, lacks.databases.clone()] {
             let mut going = futures_util::stream::iter(units)
                 .map(|unit: Vec<SessionFile>| {
-                    let (links, copying) = (&links, &copying);
+                    let (held, copying) = (&held, &copying);
                     async move {
                         for f in unit {
-                            self.fetch(thread, &f, base, links, copying)
+                            self.fetch(thread, &f, base, held, copying)
                                 .await
                                 .with_context(|| format!("copying {}", f.path))?;
                             self.set_sent(thread, &f.path, Hashed::of(&f));
@@ -760,7 +790,7 @@ impl Syncer {
         thread: ThreadId,
         f: &SessionFile,
         base: &Path,
-        links: &HashMap<String, String>,
+        held: &Links,
         copying: &Copying<'_>,
     ) -> Result<()> {
         let path = base.join(&f.path);
@@ -779,9 +809,9 @@ impl Syncer {
             let net = net.clone();
             async move { net.get_chunk(thread, sha, link).await }
         };
-        let steps = plan(f, &mine, links);
+        let steps = plan(f, &mine, held);
         let partial = Partial::beside(&path);
-        let out = write_in_order(steps, &path, &partial.0, &self.transfers, get, |n| {
+        let out = write_file(steps, &path, &partial.0, &self.transfers, get, |n| {
             copying.add(n)
         })
         .await?;
@@ -803,7 +833,7 @@ impl Syncer {
         &self,
         thread: ThreadId,
         files: impl Iterator<Item = &SessionFile>,
-    ) -> Result<HashMap<String, String>> {
+    ) -> Result<Links> {
         let wanted: HashSet<&String> = files.flat_map(|f| &f.chunks).collect();
         let wanted: Vec<String> = wanted.into_iter().cloned().collect();
         let batches: Vec<Vec<String>> = wanted.chunks(LINKS_AT_ONCE).map(Vec::from).collect();
@@ -815,8 +845,9 @@ impl Syncer {
                     .await
             })
             .buffer_unordered(self.transfers.most())
-            .try_fold(HashMap::new(), |mut all, some| async move {
-                all.extend(some.links);
+            .try_fold(Links::default(), |mut all, some| async move {
+                all.links.extend(some.links);
+                all.packed.extend(some.packed);
                 Ok(all)
             })
             .await
@@ -1215,78 +1246,56 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_restore_writes_chunks_as_they_arrive_and_fetches_each_once() {
-        let chunk = CHUNK as usize;
-        let seeds: Vec<u32> = [0, 1]
-            .into_iter()
-            .chain(10..30)
-            .chain([10, 11, 0])
-            .collect();
-        let mut data: Vec<u8> = seeds.iter().flat_map(|s| noise(chunk, *s)).collect();
-        data.extend(noise(1000, 99));
+    async fn a_restore_finds_each_chunk_here_alone_or_in_a_pack_and_fetches_each_blob_once() {
+        let chunk = |seed: u32| noise(CHUNK as usize, seed);
+        let together = |seeds: &[u32]| seeds.iter().flat_map(|s| chunk(*s)).collect::<Vec<u8>>();
+        let tail = noise(1000, 99);
+        let data = [
+            together(&[0, 1, 10, 11, 40, 41, 42, 10, 0, 41, 12]),
+            tail.clone(),
+        ]
+        .concat();
         let dir = tempfile::tempdir().unwrap();
-        let old = dir.path().join("conv.db");
-        let into = dir.path().join(".conv.db.corra-restore");
-        std::fs::write(&old, &data[..2 * chunk]).unwrap();
+        let (old, into) = (dir.path().join("conv.db"), dir.path().join("new"));
+        std::fs::write(&old, together(&[0, 1])).unwrap();
 
-        let chunks = hash_bytes(&data).chunks;
-        let first: HashMap<String, usize> = chunks
-            .iter()
-            .enumerate()
-            .rev()
-            .map(|(i, sha)| (sha.clone(), i))
-            .collect();
-        let mine: HashMap<String, usize> = hash_file(&old, &[])
-            .unwrap()
-            .chunks
-            .into_iter()
-            .enumerate()
-            .map(|(i, sha)| (sha, i))
-            .collect();
-        let data = Arc::new(data);
+        let pack = [together(&[40, 41, 42]), tail.clone()].concat();
+        let packed = packs::pack(&pack).unwrap();
+        let mut held = Links::default();
+        for (at, part) in (0..).zip(pack.chunks(CHUNK as usize)) {
+            let pack = sha256_hex(&packed);
+            held.packed.insert(sha256_hex(part), InPack { pack, at });
+        }
+        let stored: HashMap<String, Vec<u8>> = [chunk(10), chunk(11), chunk(12), packed]
+            .map(|blob| (sha256_hex(&blob), blob))
+            .into();
         let gets = Arc::new(std::sync::Mutex::new(vec![]));
         let get = {
-            let (data, gets, into, first) =
-                (data.clone(), gets.clone(), into.clone(), first.clone());
+            let (stored, gets) = (Arc::new(stored.clone()), gets.clone());
             move |sha: String, _: Option<String>| {
-                let written = std::fs::metadata(&into).unwrap().len() / CHUNK;
-                let at = first[&sha];
-                gets.lock().unwrap().push((sha, at, written as usize));
-                let bytes = data[at * chunk..((at + 1) * chunk).min(data.len())].to_vec();
+                let bytes = stored[&sha].clone();
+                gets.lock().unwrap().push(sha);
                 async move { Tried::<_, anyhow::Error>::Done(bytes) }
             }
         };
-        let whole = SessionFile {
-            path: "conv.db".into(),
-            size: data.len() as u64,
-            chunks: chunks.clone(),
-        };
-        let steps = plan(&whole, &mine, &HashMap::new());
-        let from_hub: Vec<usize> = (0..steps.len())
-            .filter(|&i| matches!(steps[i].origin, Origin::Hub(_)))
-            .collect();
-        let ahead = 4;
-        let transfers = Transfers::new(ahead, ahead as u64 * CHUNK, corra_host::Strain::default());
-        drop(
-            write_in_order(steps, &old, &into, &transfers, get, |_| {})
-                .await
-                .unwrap(),
-        );
+        let whole = hash_bytes(&data).file("conv.db");
+        let local = hash_file(&old, &[]).unwrap().chunks;
+        let mine = local.into_iter().enumerate().map(|(i, sha)| (sha, i));
+        let steps = plan(&whole, &mine.collect(), &held);
+        let transfers = Transfers::new(4, 8 << 20, corra_host::Strain::default());
+        let copied = std::cell::Cell::new(0);
+        write_file(steps, &old, &into, &transfers, get, |n| {
+            copied.set(copied.get() + n)
+        })
+        .await
+        .unwrap();
 
-        assert_eq!(std::fs::read(&into).unwrap(), *data);
-        let gets = gets.lock().unwrap().clone();
-        let fetched: HashSet<&String> = gets.iter().map(|(sha, _, _)| sha).collect();
-        assert_eq!(
-            (gets.len(), fetched.len()),
-            (21, 21),
-            "the 20 distinct middle chunks and the short last one, each once"
-        );
-        for (n, (_, at, written)) in gets.iter().enumerate() {
-            let fetched_and_written = from_hub.iter().filter(|&&i| i < *written).count();
-            assert!(
-                n - fetched_and_written < ahead,
-                "chunk {at} was fetched with only {written} written"
-            );
-        }
+        assert!(std::fs::read(&into).unwrap() == data);
+        assert_eq!(copied.get(), data.len() as u64);
+        let mut gets = gets.lock().unwrap().clone();
+        gets.sort();
+        let mut each: Vec<String> = stored.into_keys().collect();
+        each.sort();
+        assert_eq!(gets, each);
     }
 }

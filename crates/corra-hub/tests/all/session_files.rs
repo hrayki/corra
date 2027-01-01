@@ -8,6 +8,7 @@ use corra_hub::hub::{HubRef, NewProject, hash_token, new_token};
 use corra_hub::shrink::Shrink;
 use corra_proto::files::{CHUNK, Missing, SessionFile};
 use corra_proto::*;
+use futures_util::StreamExt;
 use serde_json::json;
 
 use super::schema::{fixture_of, migrate};
@@ -49,7 +50,10 @@ pub async fn read_file(hub: &HubRef, thread: ThreadId, path: &str) -> Option<Vec
         .find(|f| f.path == path)?;
     let mut out = vec![];
     for sha in &f.chunks {
-        out.extend(hub.blob(sha).await.unwrap());
+        let mut chunk = hub.session_chunk(thread, sha).await.unwrap().unwrap();
+        while let Some(bytes) = chunk.next().await {
+            out.extend(bytes.unwrap());
+        }
     }
     assert_eq!(out.len() as u64, f.size, "{path}");
     Some(out)
@@ -757,6 +761,103 @@ async fn a_save_writes_only_the_pieces_that_changed() {
     }
     let named = "SELECT count(*) FROM blobs JOIN session_chunks ON blob = sha256 WHERE orphaned_at IS NOT NULL";
     assert_eq!(db.query_row(named, [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+const DAY: i64 = 24 * 3600 * 1000;
+
+async fn sweep_after_packing(hub: &HubRef) -> usize {
+    hub.sweep_blobs(now_ms()).await.unwrap();
+    hub.sweep_blobs(now_ms() + 3 * DAY).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_thread_that_shares_a_packed_file_keeps_it_when_the_other_thread_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = rig(dir.path()).await;
+    let text = noise(5 * CHUNK as usize + 10, 1);
+    save_file(&r.hub, r.thread, "s.jsonl", &text).await;
+    assert_eq!(
+        r.hub.pack_session_files(now_ms() + 2 * DAY).await.unwrap(),
+        1
+    );
+    assert_eq!(sweep_after_packing(&r.hub).await, 6);
+
+    let first = r.hub.db().thread(r.thread).await.unwrap().unwrap();
+    let fork = thread_on(&r.hub, first.project, first.machine.unwrap()).await;
+    let longer = [text.as_slice(), &noise(CHUNK as usize, 2)].concat();
+    let chunks: Vec<String> = longer.chunks(CHUNK as usize).map(sha256_hex).collect();
+    let lacks = r.hub.missing_chunks(chunks.clone()).await.unwrap().missing;
+    assert_eq!(lacks.len(), 2, "only what the fork added");
+    for piece in longer.chunks(CHUNK as usize).skip(5) {
+        let sha = sha256_hex(piece);
+        r.hub.put_chunk(&sha, piece.to_vec().into()).await.unwrap();
+    }
+    let file = SessionFile {
+        path: "fork.jsonl".into(),
+        size: longer.len() as u64,
+        chunks,
+    };
+    let saved = r.hub.save_session_files(fork, None, vec![file]).await;
+    saved.unwrap().unwrap();
+    r.hub.db().delete_thread(r.thread).await.unwrap();
+    sweep_after_packing(&r.hub).await;
+    assert!(read_file(&r.hub, fork, "fork.jsonl").await == Some(longer));
+}
+
+#[tokio::test]
+async fn a_stretch_with_a_damaged_chunk_stays_as_it_is_while_others_are_packed() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = rig(dir.path()).await;
+    let (good, bad) = (noise(150_000, 1), noise(150_000, 2));
+    save_file(&r.hub, r.thread, "good.db", &good).await;
+    save_file(&r.hub, r.thread, "bad.db", &bad).await;
+    let damaged = sha256_hex(&bad[CHUNK as usize..2 * CHUNK as usize]);
+    let blob = dir.path().join("blobs").join(&damaged[..2]).join(&damaged);
+    let whole = std::fs::read(&blob).unwrap();
+    std::fs::write(&blob, &whole[1..]).unwrap();
+
+    let later = now_ms() + 2 * DAY;
+    assert_eq!(r.hub.pack_session_files(later).await.unwrap(), 1);
+    assert_eq!(sweep_after_packing(&r.hub).await, 3);
+    assert!(read_file(&r.hub, r.thread, "good.db").await == Some(good));
+    std::fs::write(&blob, whole).unwrap();
+    assert!(read_file(&r.hub, r.thread, "bad.db").await == Some(bad));
+    assert_eq!(r.hub.pack_session_files(later).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn a_chunk_saved_while_its_stretch_is_packed_stays_the_new_one() {
+    use corra_hub::session_files as files;
+    let dir = tempfile::tempdir().unwrap();
+    let r = rig(dir.path()).await;
+    let chunk = CHUNK as usize;
+    let before = noise(3 * chunk, 1);
+    save_file(&r.hub, r.thread, "conv.db", &before).await;
+    let db = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let waiting = files::to_pack(&db, now_ms() + DAY).unwrap();
+    let shas: Vec<String> = before.chunks(chunk).map(sha256_hex).collect();
+    let packed = corra_host::packs::pack(&before).unwrap();
+    let pack = r.hub.put_blob(packed).await.unwrap();
+
+    let after = [&before[..chunk], &noise(chunk, 2), &before[2 * chunk..]].concat();
+    save_file(&r.hub, r.thread, "conv.db", &after).await;
+    files::pack_stretch(&db, &waiting[0], &shas, &pack).unwrap();
+    assert!(read_file(&r.hub, r.thread, "conv.db").await == Some(after));
+    let held = "SELECT count(*) FROM session_chunks WHERE blob = ?1";
+    assert_eq!(
+        db.query_row(held, [pack], |r| r.get::<_, i64>(0)).unwrap(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn a_sweep_deletes_everything_that_is_due() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = rig(dir.path()).await;
+    for i in 0..600u32 {
+        r.hub.put_blob(i.to_le_bytes().to_vec()).await.unwrap();
+    }
+    assert_eq!(sweep_after_packing(&r.hub).await, 600);
 }
 
 #[tokio::test]

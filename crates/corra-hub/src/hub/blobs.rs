@@ -13,7 +13,7 @@ use crate::blobs::{self, Content, GRACE_MS, Reading, Spooled, sha256_hex};
 use crate::storage::BlobUpload;
 
 pub(super) use inline::event_images;
-pub(super) use storing::{Roomed, Sending, kib};
+pub(super) use storing::{Roomed, Sending, kib, tried_by};
 
 const SWEEP_BATCH: usize = 500;
 pub const IMAGE_BLOB_BYTES: u64 = 64 << 20;
@@ -183,6 +183,18 @@ impl Hub {
     pub async fn sweep_blobs(&self, now: i64) -> Result<usize> {
         self.db.write(move |c| blobs::mark_orphans(c, now)).await?;
         let cutoff = now - GRACE_MS;
+        let mut gone = 0;
+        loop {
+            let before = gone;
+            gone += self.delete_doomed(cutoff).await?;
+            if gone == before || *self.subscribe_shutdown().borrow() {
+                break;
+            }
+        }
+        Ok(gone + self.sweep_unrecorded(now).await?)
+    }
+
+    async fn delete_doomed(&self, cutoff: i64) -> Result<usize> {
         let doomed = self
             .db
             .read(move |c| blobs::doomed(c, cutoff, SWEEP_BATCH))
@@ -200,7 +212,7 @@ impl Hub {
             self.delete_blob(sha).await?;
             gone += 1;
         }
-        Ok(gone + self.sweep_unrecorded(now).await?)
+        Ok(gone)
     }
 
     async fn sweep_unrecorded(&self, now: i64) -> Result<usize> {

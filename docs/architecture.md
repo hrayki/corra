@@ -932,24 +932,24 @@ each agent's own transcript and state that let the thread resume on any machine,
 size and the sha256 of every 64 KiB chunk in order) with the chunks as blobs. The runner sends only the chunks the hub
 lacks, and a save writes only the manifest's rows that changed: every row written goes to the bucket again, and a long
 thread's file has thousands. A file over 64 KiB that isn't an append-only log is sent from a copy beside it on disk,
-since a database changes meanwhile. A restore fetches only the chunks the machine lacks, each once, and writes them in
-order as they arrive, so it holds a few chunks at a time, never a whole file; with a bucket, both go straight to it
-through links the hub signs for 15 minutes, asked for a thousand at a time and again for one that ran out. A restore
-copies many files at once, as many as the transfer gate below allows. A file takes its name only once it's complete, and
-a SQLite database comes after everything else and after its own `-wal`, so a restore that is stopped or fails partway
-goes on from the files already there and never opens half a conversation. A file that can't be fetched doesn't keep the
-others from coming. The hub asks the bucket about chunks uploaded through links the same way, many at once. The hub
-keeps blobs only in a bucket that refuses an object whose bytes don't match the sha256 it is sent with (it checks once
-by sending one that doesn't), and every upload carries that sha256, so an object always holds the bytes its name says;
-an object the hub didn't write itself counts only once the bucket reports that sha256 for it. A blob nothing names (no
-event, session file, project icon, or message queued or on its way) is deleted after two days, as long as the oldest
-database Litestream can restore could still name it; a chunk uploaded through a link but never saved in a manifest is
-found by listing the store, a page at a time, and deleted after the same two days, unless the hub is storing or adopting
-that blob right then: those hold a claim on it from before they look at its row until they have recorded it, and the
-sweeper backs off from a claimed blob. An icon a project stops using, because it was replaced or removed or the project
-was deleted, is deleted at once unless something else names it. Tool calls that old runners stored under the names they
-used then are renamed after the hub starts rather than while it migrates, so a start reads no event bodies: the
-background move renames every thread's first, and opening or reading a thread renames its own first, one rename of a
+since a database changes meanwhile. A restore fetches only the chunks the machine lacks, each once, and writes each in
+its place as it arrives, so it holds no more than the transfer gate below allows, never a whole file; with a bucket,
+both go straight to it through links the hub signs for 15 minutes, asked for a thousand at a time and again for one that
+ran out. A restore copies many files at once, as many as the transfer gate below allows. A file takes its name only once
+it's complete, and a SQLite database comes after everything else and after its own `-wal`, so a restore that is stopped
+or fails partway goes on from the files already there and never opens half a conversation. A file that can't be fetched
+doesn't keep the others from coming. The hub asks the bucket about chunks uploaded through links the same way, many at
+once. The hub keeps blobs only in a bucket that refuses an object whose bytes don't match the sha256 it is sent with (it
+checks once by sending one that doesn't), and every upload carries that sha256, so an object always holds the bytes its
+name says; an object the hub didn't write itself counts only once the bucket reports that sha256 for it. A blob nothing
+names (no event, session file, project icon, or message queued or on its way) is deleted after two days, as long as the
+oldest database Litestream can restore could still name it; a chunk uploaded through a link but never saved in a
+manifest is found by listing the store, a page at a time, and deleted after the same two days, unless the hub is storing
+or adopting that blob right then: those hold a claim on it from before they look at its row until they have recorded it,
+and the sweeper backs off from a claimed blob. An icon a project stops using, because it was replaced or removed or the
+project was deleted, is deleted at once unless something else names it. Tool calls that old runners stored under the
+names they used then are renamed after the hub starts rather than while it migrates, so a start reads no event bodies:
+the background move renames every thread's first, and opening or reading a thread renames its own first, one rename of a
 thread at a time. A rename changes an event only if it still holds what was read, so an event written in its place since
 is kept, and an event it can't read is left as it is, with a warning in the log. Threads from before the blob store move
 into it in the background after the hub starts, as fast as the transfer gate below allows, and the hub tries again every
@@ -975,6 +975,17 @@ that's away can't write, so it doesn't hold the shrink back. A hub that is never
 and the app after the shrink has been due for a day, and for turns after three; the count starts again whenever no
 shrink is needed. A VACUUM that fails starts that count again too, and the next one waits an hour, twice as long after
 each further failure, up to a day. That VACUUM also switches the file to incremental auto-vacuum.
+
+Once an hour the hub packs session files, because transcripts repeat themselves megabytes apart: a chunk compressed
+alone keeps about half its size, 8 MiB of them together about a quarter. A pack is one zstd blob with up to 128 chunks
+of a file in order, one stretch of it. A stretch is packed once its file hasn't been saved for a day, or right away when
+it is a full one of an append-only log, and packed again by the same rule when some of its chunks have changed since;
+one with a single chunk stays as it is. The manifest's row then names the pack, the chunk's place in it and the chunk's
+own sha256, so a runner saves chunk by chunk as before, and a chunk in any pack is one the hub doesn't lack. Before a
+row names a pack, the hub reads the pack back from the store and compares it with what went in; a chunk saved meanwhile
+keeps its new row, and what the pack replaces goes with the sweep two days later. Along with the links, the hub tells a
+runner which pack holds a chunk, and the runner fetches each pack once and takes the chunks out. A runner from before
+packs asks the hub for the chunk itself, and the hub takes it out, keeping the packs it opened last.
 
 Every bulk transfer to or from the bucket or the hub goes through one adaptive gate per process, in `crates/corra-host`:
 the hub's blob writes, including the move above, and a runner's session-file chunks, images and skill files. It keeps at

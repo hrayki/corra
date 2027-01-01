@@ -226,6 +226,61 @@ async fn a_second_machine_gets_back_every_byte_and_changes_send_only_their_chunk
     assert_eq!((wal.size, wal.chunks.len()), (0, 0));
 }
 
+#[tokio::test]
+async fn a_conversation_the_hub_packed_comes_back_whole_and_goes_on() {
+    const DAY: i64 = 24 * 3600 * 1000;
+    let r = rig().await;
+    let here = tempfile::tempdir().unwrap();
+    let base = here.path();
+    std::fs::write(base.join("s.jsonl"), noise(9 << 20, 1)).unwrap();
+    std::fs::write(base.join("conv.db"), noise(300_000, 2)).unwrap();
+    std::fs::write(base.join("notes.md"), b"plan").unwrap();
+    let save = || async {
+        let fresh = syncer(&r, &r.first);
+        let files = files_in(base);
+        fresh.upload(AgentKind::Claude, r.thread, base, files).await
+    };
+    let comes_back = || async {
+        let there = tempfile::tempdir().unwrap();
+        let second = syncer(&r, &r.second);
+        let restored = second.restore(AgentKind::Claude, r.thread, there.path());
+        assert_eq!(restored.await.unwrap(), 3);
+        same_files(base, there.path());
+    };
+    let packed = |later: i64| r.hub.pack_session_files(now_ms() + later);
+    let left = || async {
+        r.hub.sweep_blobs(now_ms()).await.unwrap();
+        r.hub.sweep_blobs(now_ms() + 3 * DAY).await.unwrap();
+        blobs_stored(r.data.path())
+    };
+    save().await.unwrap();
+    assert_eq!(packed(0).await.unwrap(), 1, "the log's first 8 MiB");
+    comes_back().await;
+    assert_eq!(packed(2 * DAY).await.unwrap(), 2, "what was left of both");
+    assert_eq!(packed(2 * DAY).await.unwrap(), 0);
+    assert_eq!(left().await, 4);
+    comes_back().await;
+
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .open(base.join("s.jsonl"))
+        .unwrap();
+    std::io::Write::write_all(&mut log, &noise(200_000, 3)).unwrap();
+    let mut db = std::fs::read(base.join("conv.db")).unwrap();
+    db[150_000] ^= 0xff;
+    std::fs::write(base.join("conv.db"), &db).unwrap();
+    save().await.unwrap();
+    assert_eq!(
+        blobs_stored(r.data.path()),
+        4 + 4 + 1,
+        "the log's new end and the database's changed chunk"
+    );
+    comes_back().await;
+    assert_eq!(packed(2 * DAY).await.unwrap(), 2);
+    assert_eq!(left().await, 4);
+    comes_back().await;
+}
+
 fn syncer(r: &Rig, token: &str) -> corra_runner::sync::SyncRef {
     Syncer::new(
         &r.url,

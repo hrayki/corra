@@ -550,6 +550,10 @@ async fn make_the_schema_fixture() {
     .await
     .unwrap();
     super::session_files::save_file(&hub, lead.id, "s.jsonl", b"{}\n").await;
+    let packed = b"{\"said\":\"again\"}\n".repeat(5000);
+    super::session_files::save_file(&hub, lead.id, "packed.db", &packed).await;
+    let later = corra_proto::now_ms() + 2 * 24 * 3600 * 1000;
+    assert_eq!(hub.pack_session_files(later).await.unwrap(), 1);
     corra_hub::reminders::schedule(
         &hub,
         lead.id,

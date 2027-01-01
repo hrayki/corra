@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -619,6 +619,38 @@ async fn chunks_sent_by_link_and_never_saved_go_after_the_grace_period() {
         assert!(fake.blob(sha).is_some(), "{sha} went too soon");
     }
     assert_eq!(old.hub.blob_sizes(dropped).await.unwrap(), vec![None; 4]);
+}
+
+#[tokio::test]
+async fn a_runner_gets_a_link_to_the_pack_its_chunks_are_in_and_can_renew_it() {
+    let fake = FakeBucket::new(true);
+    let old = old_thread(&fake, 0, 0).await;
+    let text = noise(3 * CHUNK as usize, 1);
+    let thread = old.thread;
+    super::session_files::save_file(&old.hub, thread, "conv.db", &text).await;
+    let chunks: Vec<String> = text.chunks(CHUNK as usize).map(sha256_hex).collect();
+    let links = old.hub.chunk_links(thread, chunks.clone()).await.unwrap();
+    assert!(
+        links
+            .links
+            .keys()
+            .eq(chunks.iter().collect::<BTreeSet<_>>())
+    );
+    assert!(links.packed.is_empty());
+
+    let later = now_ms() + 2 * 24 * 3600 * 1000;
+    old.hub.pack_session_files(later).await.unwrap();
+    let links = old.hub.chunk_links(thread, chunks.clone()).await.unwrap();
+    let places: Vec<_> = chunks.iter().map(|sha| &links.packed[sha]).collect();
+    let pack = &places[0].pack;
+    assert!(places.iter().all(|p| p.pack == *pack));
+    assert_eq!(places.iter().map(|p| p.at).collect::<Vec<_>>(), [0, 1, 2]);
+    assert_eq!(links.links.keys().collect::<Vec<_>>(), [pack]);
+    let packed = reqwest::get(&links.links[pack]).await.unwrap();
+    let packed = packed.bytes().await.unwrap();
+    assert!(corra_host::packs::unpack(&packed, 3 * CHUNK).unwrap() == text);
+    let again = old.hub.chunk_links(thread, vec![pack.clone()]).await;
+    assert!(again.unwrap().links.contains_key(pack));
 }
 
 #[tokio::test]

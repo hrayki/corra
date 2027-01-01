@@ -25,7 +25,7 @@ impl Hub {
         if let Some(bad) = chunks.iter().find(|c| !is_sha256(c)) {
             bail!("{bad} isn't a sha256");
         }
-        let sizes = self.blob_sizes(chunks.clone()).await?;
+        let sizes = self.chunk_sizes(chunks.clone()).await?;
         let missing: Vec<String> = chunks
             .into_iter()
             .zip(sizes)
@@ -114,7 +114,7 @@ impl Hub {
             wanted.extend(f.chunks.iter().cloned().zip(sizes));
         }
         let have = self
-            .blob_sizes(wanted.iter().map(|(sha, _)| sha.clone()).collect())
+            .chunk_sizes(wanted.iter().map(|(sha, _)| sha.clone()).collect())
             .await?;
         let mut unknown = BTreeMap::new();
         for ((sha, want), have) in wanted.into_iter().zip(have) {
@@ -142,27 +142,43 @@ impl Hub {
         Ok(Ok(()))
     }
 
+    async fn chunk_sizes(&self, shas: Vec<String>) -> Result<Vec<Option<u64>>> {
+        self.db.read(move |c| files::chunk_sizes(c, &shas)).await
+    }
+
     pub async fn session_chunk(&self, thread: ThreadId, sha256: &str) -> Result<Option<Reading>> {
         let asked = vec![sha256.to_string()];
-        let used = self
+        let mut held = self
             .db
-            .read(move |c| files::used_chunks(c, thread, asked))
+            .read(move |c| files::where_held(c, thread, asked))
             .await?;
-        if used.is_empty() {
-            return Ok(None);
-        }
-        self.open_blob(sha256).await.map(Some)
+        Ok(match held.pop() {
+            None => None,
+            Some((sha, None)) => Some(self.open_blob(&sha).await?),
+            Some((sha, Some(place))) => {
+                let bytes = self.chunk_in_pack(&sha, &place).await?;
+                Some(futures_util::stream::once(async { Ok(bytes) }).boxed())
+            }
+        })
     }
 
     pub async fn chunk_links(&self, thread: ThreadId, chunks: Vec<String>) -> Result<Links> {
-        let used = self
+        let held = self
             .db
-            .read(move |c| files::used_chunks(c, thread, chunks))
+            .read(move |c| files::where_held(c, thread, chunks))
             .await?;
-        let links = used
-            .into_iter()
-            .filter_map(|sha| self.blob_download_link(&sha).map(|url| (sha, url)))
-            .collect();
-        Ok(Links { links })
+        let mut out = Links::default();
+        for (sha, place) in held {
+            let blob = place.as_ref().map_or(&sha, |p| &p.pack);
+            if !out.links.contains_key(blob)
+                && let Some(url) = self.blob_download_link(blob)
+            {
+                out.links.insert(blob.clone(), url);
+            }
+            if let Some(place) = place {
+                out.packed.insert(sha, place);
+            }
+        }
+        Ok(out)
     }
 }
