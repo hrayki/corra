@@ -298,7 +298,10 @@ const HUB_PROXY_PREFIXES = [
   "/media/",
   "/blob/",
 ];
+const PICTURES = /^\/(blob|media)\//;
 const hubAuthHeaders = new Map<string, string>();
+
+export type Pictures = { fetch: typeof fetch; forget: () => Promise<void> };
 
 function hubBase(hubUrl: string): string {
   return hubUrl.trim().replace(/\/+$/, "");
@@ -323,6 +326,7 @@ export async function handleCorraAppRequest(
     localDirs?: () => LocalDirs | null;
     themesDir?: () => string | null;
     fetchImpl?: typeof fetch;
+    pictures?: Pictures;
   },
 ): Promise<Response> {
   const u = new URL(req.url);
@@ -372,6 +376,7 @@ export async function handleCorraAppRequest(
         headers.set("authorization", remembered);
       }
       hubAuthHeaders.delete(base);
+      await opts.pictures?.forget();
     } else if (incomingAuth) {
       hubAuthHeaders.set(base, incomingAuth);
     } else if (remembered) {
@@ -394,7 +399,11 @@ export async function handleCorraAppRequest(
       init.body = await req.arrayBuffer();
     }
     try {
-      const upstream = await (opts.fetchImpl ?? fetch)(target, init);
+      const picture = req.method === "GET" && PICTURES.test(u.pathname);
+      const upstream = await (
+        (picture && opts.pictures?.fetch) ||
+        (opts.fetchImpl ?? fetch)
+      )(target, init);
       const respHeaders = new Headers();
       const unpacked = upstream.headers.has("content-encoding");
       for (const key of [

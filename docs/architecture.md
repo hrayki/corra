@@ -1225,9 +1225,10 @@ and of 90% of the request's bytes, and images past the agent's count or with too
 The agent gets each image with its original's path. A step in which the agent read an image shows it. Only Claude Code
 sends the picture with the step, so for the others the runner takes it from the file (`show_read_image`). The runner
 keeps what it sent and a thumbnail of at most 384 px in `~/.corra/blobs` for 30 days, and for as long as an event not
-yet sent to the hub names them, which is also where Desktop shows a local thread's images from without the hub. A
-message to the hub over its 64 MiB limit goes without its largest parts, each replaced by a notice the thread shows, and
-both hub sockets take frames up to that limit.
+yet sent to the hub names them, which is also where Desktop shows a local thread's images from without the hub. Desktop
+keeps the other pictures it downloads in Electron's own disk cache until you sign out. A message to the hub over its 64
+MiB limit goes without its largest parts, each replaced by a notice the thread shows, and both hub sockets take frames
+up to that limit.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. Only a person's Enter, or `queue` in `threads.send`, queues: what the hub says by itself

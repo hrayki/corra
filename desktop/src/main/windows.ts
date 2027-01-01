@@ -213,6 +213,11 @@ export class WindowManager {
         activeHubUrl: () => this.config.activeHub()?.url ?? null,
         localDirs: this.localDirs,
         themesDir: () => this.config.themesDir(),
+        pictures: {
+          fetch: (url, init) =>
+            ses.fetch(String(url), { ...init, credentials: "omit" }),
+          forget: () => ses.clearCache(),
+        },
       }),
     );
   }

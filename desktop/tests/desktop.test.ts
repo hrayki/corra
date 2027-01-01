@@ -1564,3 +1564,40 @@ test("an upload reaches the hub while the file is still being read, and one cut 
     hub.close();
   }
 });
+
+test("pictures are kept on disk until someone signs out", async () => {
+  const asked: string[] = [];
+  let kept = true;
+  const from = (who: string) => async (url: string | URL | Request) => {
+    asked.push(`${who} ${new URL(String(url)).pathname}`);
+    return new Response("ok");
+  };
+  const opts = {
+    webDir: () => "/nowhere",
+    activeHubUrl: () => "http://hub.example",
+    fetchImpl: from("plain") as typeof fetch,
+    pictures: {
+      fetch: from("cached") as typeof fetch,
+      forget: async () => {
+        kept = false;
+      },
+    },
+  };
+  const go = (at: string, method = "GET") =>
+    handleCorraAppRequest(
+      new Request(`corra-app://app${at}`, { method }),
+      opts,
+    );
+  await go(`/blob/${"a".repeat(64)}`);
+  await go("/media/t?path=shot.png");
+  await go("/download/x");
+  assert.equal(kept, true);
+  await go("/auth/logout", "POST");
+  assert.equal(kept, false);
+  assert.deepEqual(asked, [
+    `cached /blob/${"a".repeat(64)}`,
+    "cached /media/t",
+    "plain /download/x",
+    "plain /auth/logout",
+  ]);
+});
