@@ -502,6 +502,30 @@ export const ABILITIES: Ability[] = [
     },
   },
   {
+    name: "knows Corra's tools by name, and looks one up to use it",
+    run: async (lab, agent) => {
+      const before = lab.models.asked.length;
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        "find usage_limits",
+        "corra usage_limits",
+        `say ${agent} used it.`,
+      );
+      await t.over();
+      const [started, found, used] = lab.models.asked
+        .slice(before)
+        .map((a) => a.seen.whole)
+        .filter((w) => w.includes(`do: say ${agent} used it.`))
+        .filter((w) => w.includes("Corra's tools, all of them by name"));
+      const definition = /Read the usage limits of this thread's agent/;
+      assert.match(started, /: usage_limits/);
+      assert.doesNotMatch(started, definition);
+      assert.match(found, definition);
+      assert.match(used, /Corra has no reading of its limits/);
+    },
+  },
+  {
     name: "says how full the context is from the first reply on",
     run: async (lab, agent) => {
       const t = await lab.talk(agent, {}, "say Hello.");

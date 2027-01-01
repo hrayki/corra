@@ -1,5 +1,5 @@
 use anyhow::Result;
-use corra_proto::{MachineId, Project};
+use corra_proto::{MachineId, Project, ToolDef};
 
 use crate::hub::Hub;
 
@@ -34,7 +34,59 @@ impl Here {
     }
 }
 
-fn render(p: &Project, here: Option<&Here>, env_names: &[&str]) -> String {
+const TOOL_GROUPS: &[(&[&str], &str)] = &[
+    (
+        &["threads."],
+        "Start, read, search and message other threads",
+    ),
+    (
+        &["files.show", "files.download"],
+        "Show the user a picture or a page, or give them a file",
+    ),
+    (&["files."], "Files on another thread's machine"),
+    (
+        &["reminders."],
+        "Wake this thread later, so the machine can sleep",
+    ),
+    (
+        &["github."],
+        "GitHub, and waking this thread when CI is done",
+    ),
+    (
+        &["secret.", "access."],
+        "Ask the user for a secret or for access to something",
+    ),
+    (&["exa."], "Search the web, read pages, research"),
+    (&["phone."], "Use an Android phone"),
+    (&["env."], "Saved env vars"),
+    (
+        &["projects.", "machines.", "servers."],
+        "Projects, their setup, and machines",
+    ),
+    (
+        &["agents."],
+        "What every agent gets: rules, skills, identity",
+    ),
+    (&["usage."], "How much of an agent's usage limits is left"),
+];
+
+fn tools_line(tools: &[ToolDef]) -> String {
+    let mut left: Vec<&ToolDef> = tools.iter().collect();
+    let mut out = "- Corra's tools, all of them by name. You may not see their definitions yet: look a tool up before you first use it, and search for it when you can't call it.\n".to_string();
+    for (starts, what) in TOOL_GROUPS.iter().chain(&[(&[""][..], "More")]) {
+        let (here, rest): (Vec<_>, Vec<_>) = left
+            .into_iter()
+            .partition(|t| starts.iter().any(|s| t.action.starts_with(s)));
+        left = rest;
+        if !here.is_empty() {
+            let names: Vec<String> = here.iter().map(|t| t.mcp_name()).collect();
+            out.push_str(&format!("  - {what}: {}\n", names.join(", ")));
+        }
+    }
+    out
+}
+
+fn render(p: &Project, here: Option<&Here>, env_names: &[&str], tools: &[ToolDef]) -> String {
     let mut names: Vec<&str> = vec![];
     for n in env_names {
         if !names.contains(n) {
@@ -89,6 +141,9 @@ fn render(p: &Project, here: Option<&Here>, env_names: &[&str]) -> String {
             repos.join(", ")
         ));
     }
+    if !tools.is_empty() {
+        out.push_str(&tools_line(tools));
+    }
     out
 }
 
@@ -121,8 +176,9 @@ impl Hub {
         p: &Project,
         machine: MachineId,
         given: &[(String, String)],
+        tools: &[ToolDef],
     ) -> Result<String> {
         let names: Vec<&str> = given.iter().map(|(k, _)| k.as_str()).collect();
-        Ok(render(p, self.here(machine).await?.as_ref(), &names))
+        Ok(render(p, self.here(machine).await?.as_ref(), &names, tools))
     }
 }

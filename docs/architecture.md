@@ -671,15 +671,20 @@ runner answers "any" for it, and a service named in the user's own OpenCode conf
 
 Claude Code and Codex run Corra's tools in every mode without asking, since Corra asks for what needs a yes; the others
 go by their own mode. A call can wait hours for the user: Codex is given a day per call, and the runner tells an agent
-that asks for progress every 20 seconds that the call still runs, which keeps OpenCode from giving up. The tool server
-also says in two sentences what Corra's tools are for, which OpenCode shows where it leaves the tools themselves out.
-Everything else an agent does is governed by the harness's own permission
-mode, picked per thread; Corra adds no approvals of its own. In Bypass permissions Claude Code still asks before an `rm`
-it can't check, unless `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is `1` in the thread's or the runner's
-environment. Bypass everything (`bypassEverything`) is Corra's own: Claude Code runs in Bypass permissions, and the
-runner allows those deletes itself. A runner older than `RUNNER_API` 8 gets Bypass permissions instead. A
-thread's keys, env vars and tools are fixed when its process starts, and an idle thread restarts on the same session to
-pick up changes. A running turn that calls a tool the hub no longer has hears the current names instead.
+that asks for progress every 20 seconds that the call still runs, which keeps OpenCode from giving up.
+
+No agent gets the tools' definitions up front: each reads one when it first needs it, in its harness's own way, so the
+definitions cost a conversation nothing until then. What every agent does get is the name of every tool its thread has,
+grouped by what they're for, in the runtime text Corra adds to its system prompt (`context.rs`). A tool that fits no
+group is listed under "More". The tool server also says in two sentences what Corra's tools are for.
+
+Everything else an agent does is governed by the harness's own permission mode, picked per thread; Corra adds no
+approvals of its own. In Bypass permissions Claude Code still asks before an `rm` it can't check, unless
+`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` is `1` in the thread's or the runner's environment. Bypass
+everything (`bypassEverything`) is Corra's own: Claude Code runs in Bypass permissions, and the runner allows those
+deletes itself. A runner older than `RUNNER_API` 8 gets Bypass permissions instead. A thread's keys, env vars and tools
+are fixed when its process starts, and an idle thread restarts on the same session to pick up changes. A running turn
+that calls a tool the hub no longer has hears the current names instead.
 
 An approval card offers **Allow for this session** only when the agent says what that would allow (`for_session` in the
 request), and the answer allows exactly that. For Claude Code it's the rules and folders it suggests with the request,

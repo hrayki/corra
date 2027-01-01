@@ -232,7 +232,7 @@ fn mcp_args(cmd: &mut Command, ctx: &SessionCtx) {
     if !ctx.spec.tools.is_empty() {
         servers.insert(
             mcp::SERVER.into(),
-            json!({ "type": "sdk", "name": mcp::SERVER, "alwaysLoad": true }),
+            json!({ "type": "sdk", "name": mcp::SERVER }),
         );
         allowed.push(format!("mcp__{}__*", mcp::SERVER));
     }

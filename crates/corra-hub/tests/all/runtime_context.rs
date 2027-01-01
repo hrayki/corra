@@ -61,15 +61,23 @@ async fn the_runtime_context_names_every_given_env_var_and_holds_no_value() {
         .unwrap();
 
     for project in [web, ops] {
+        let tools = corra_hub::tools::defs_for(&hub, &project).await;
         let text = hub
             .runtime_context(
                 &project,
                 new_id(),
                 &hub.project_env(&project).await.unwrap(),
+                &tools,
             )
             .await
             .unwrap();
         assert!(text.contains("STRIPE_KEY"), "{text}");
+        for t in tools {
+            let name = t.mcp_name();
+            let named = text.split([' ', ',', '\n']).filter(|w| *w == name).count();
+            assert_eq!(named, 1, "{name} in {text}");
+        }
+        assert!(!text.contains("More:"), "{text}");
         for value in ["sk_test_value_1", "ghp_value_2", "ak-value-3", "as-value-4"] {
             assert!(!text.contains(value), "{value} leaked into {text}");
         }

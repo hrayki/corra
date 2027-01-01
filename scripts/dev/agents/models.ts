@@ -6,6 +6,8 @@ export type Call =
   | { do: "look"; path: string }
   | { do: "edit"; path: string; from: string; to: string }
   | { do: "shots"; tool: string }
+  | { do: "find"; tool: string }
+  | { do: "corra"; tool: string }
   | { do: "wait"; seconds: number }
   | { do: "agent"; name: string; prompt: string }
   | { do: "wonder"; question: string; options: string[] };
@@ -52,7 +54,9 @@ function call(step: string): Call | null {
     case "edit":
       return { do: "edit", path: rest[0], from: rest[1], to: rest[2] };
     case "shots":
-      return { do: "shots", tool: after };
+    case "find":
+    case "corra":
+      return { do: verb, tool: after };
     case "wait":
       return { do: "wait", seconds: Number(after) };
     case "wonder": {
@@ -193,6 +197,11 @@ const anthropic: Wire = {
                 new_string: c.to,
               });
             if (c.do === "shots") return tool(`mcp__shots__${c.tool}`, {});
+            if (c.do === "corra") return tool(`mcp__corra__${c.tool}`, {});
+            if (c.do === "find")
+              return tool("ToolSearch", {
+                query: `select:mcp__corra__${c.tool}`,
+              });
             if (c.do === "wait")
               return tool("ScheduleWakeup", {
                 delaySeconds: c.seconds,
@@ -359,6 +368,14 @@ const responses: Wire = {
         return script(
           `const r = await tools.mcp__shots__${c.tool}({}); text(r.content[0].text)`,
         );
+      if (c.do === "corra")
+        return script(
+          `const r = await tools.mcp__corra__${c.tool}({}); text(r.content[0].text)`,
+        );
+      if (c.do === "find")
+        return script(
+          `text(ALL_TOOLS.filter((t) => t.name.includes(${given(c.tool)})))`,
+        );
       if (c.do === "wait")
         return {
           type: "function_call",
@@ -454,7 +471,7 @@ const gemini: Wire = {
       }),
       b,
     ),
-  write: (reply) => {
+  write: (reply, _n, b) => {
     const part = (() => {
       if ("text" in reply) return { text: reply.text };
       const c = reply.calls[0];
@@ -481,9 +498,13 @@ const gemini: Wire = {
           Target: c.from,
           Replacement: c.to,
         });
-      if (c.do === "shots")
+      if (c.do === "find") {
+        const at = /App Data Directory: (.+?)\\n/.exec(JSON.stringify(b))?.[1];
+        return tool("read_file", { Path: `${at}/mcp/corra/${c.tool}.json` });
+      }
+      if (c.do === "shots" || c.do === "corra")
         return tool("call_mcp_tool", {
-          ServerName: "shots",
+          ServerName: c.do,
           ToolName: c.tool,
           Arguments: {},
         });
@@ -585,9 +606,13 @@ const chat: Wire = {
           oldString: c.from,
           newString: c.to,
         });
-      if (c.do === "shots")
+      if (c.do === "shots" || c.do === "corra")
         return tool("execute", {
-          code: `return await tools.shots.${c.tool}({})`,
+          code: `return await tools.${c.do}.${c.tool}({})`,
+        });
+      if (c.do === "find")
+        return tool("execute", {
+          code: `return await search(${JSON.stringify(c.tool)})`,
         });
       if (c.do === "wait")
         return tool("shell", { command: `sleep ${c.seconds}` });
