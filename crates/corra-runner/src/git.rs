@@ -32,7 +32,7 @@ pub(crate) async fn git(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Res
     if !out.status.success() {
         bail!(
             "git {}: {}",
-            args.join(" "),
+            args.first().unwrap_or(&""),
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
@@ -496,6 +496,10 @@ async fn sync_existing_repo(
             }
         }
     }
+    let now = git(dir, &["config", "--get", key], &[]).await;
+    if now.is_ok_and(|now| now == header) {
+        return None;
+    }
     if let Err(e) = git(dir, &["config", key, header], &[]).await {
         tracing::warn!("couldn't set {key} in {}: {e:#}", dir.display());
     }
@@ -896,6 +900,17 @@ mod tests {
             .unwrap();
         drop(one);
         filling.abort();
+    }
+
+    #[tokio::test]
+    async fn a_failed_git_command_never_repeats_the_token_it_was_given() {
+        let tmp = tempfile::tempdir().unwrap();
+        git_sync(tmp.path(), &["init", "-q"]);
+        std::fs::write(tmp.path().join(".git/config.lock"), "").unwrap();
+        let args = ["config", "http.x.extraHeader", "Authorization: Bearer cg_x"];
+        let why = git(tmp.path(), &args, &[]).await.unwrap_err();
+        let why = format!("{why:#}");
+        assert!(why.contains("lock") && !why.contains("cg_x"), "{why}");
     }
 
     #[tokio::test]
