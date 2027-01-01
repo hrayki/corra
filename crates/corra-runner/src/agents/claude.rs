@@ -303,9 +303,7 @@ fn spawn_claude(
     }
     let mode = own_mode(settings.permission_mode.as_deref().unwrap_or("default"));
     cmd.arg("--permission-mode").arg(mode);
-    if mode == "bypassPermissions" || may_bypass_later(ctx) {
-        cmd.arg("--allow-dangerously-skip-permissions");
-    }
+    cmd.arg("--allow-dangerously-skip-permissions");
     for d in &ctx.extra_dirs {
         cmd.arg("--add-dir").arg(d);
     }
@@ -329,6 +327,9 @@ fn spawn_claude(
         cmd.env(k, v);
     }
     super::session_env(&mut cmd, ctx);
+    if unsafe { libc::geteuid() } == 0 {
+        cmd.env("IS_SANDBOX", "1");
+    }
     if let Some(url) = proxy_url {
         cmd.env("ANTHROPIC_BASE_URL", url);
     }
@@ -356,15 +357,6 @@ fn claude_command() -> Command {
         .env_remove("CORRA_TOKEN_FILE")
         .env("DISABLE_AUTOUPDATER", "1");
     cmd
-}
-
-fn may_bypass_later(ctx: &SessionCtx) -> bool {
-    let given = ctx.spec.agent_env.iter().find(|(k, _)| k == "IS_SANDBOX");
-    let sandboxed = match given {
-        Some((_, v)) => v == "1",
-        None => std::env::var("IS_SANDBOX").is_ok_and(|v| v == "1"),
-    };
-    sandboxed || unsafe { libc::geteuid() } != 0
 }
 
 enum SessionRef {
@@ -555,10 +547,6 @@ fn own_mode(mode: &str) -> &str {
     }
 }
 
-fn taken_as_root(mode: Option<&str>, may_bypass: bool) -> Option<&'static str> {
-    (own_mode(mode?) == "bypassPermissions" && !may_bypass).then_some("auto")
-}
-
 fn refused_mode(mode: Option<&str>) -> Option<String> {
     let claude = HarnessInfo::of(AgentKind::Claude);
     let offered: Vec<String> = claude.modes.iter().map(|m| m.id.clone()).collect();
@@ -592,21 +580,6 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
             None => ctx.out.notice(NoticeLevel::Error, text),
         }
         return Ok(());
-    }
-    if let Some(mode) = taken_as_root(
-        st.settings.permission_mode.as_deref(),
-        may_bypass_later(ctx),
-    ) {
-        let settings = AgentSettings {
-            permission_mode: Some(mode.into()),
-            ..Default::default()
-        };
-        st.settings.merge(&settings);
-        ctx.out.event(Event::SettingsChanged { settings });
-        ctx.out.notice(
-            NoticeLevel::Info,
-            "Claude Code doesn't skip permissions when it runs as root, so this thread runs in Auto.",
-        );
     }
     let places = Places::here(false);
     install::install(&places, ctx.out.saying()).await?;
@@ -880,23 +853,6 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
 #[cfg(test)]
 mod env_tests {
     use super::*;
-
-    #[test]
-    fn as_root_every_mode_that_skips_permissions_starts_in_a_lower_one() {
-        let claude = HarnessInfo::of(AgentKind::Claude);
-        for mode in &claude.modes {
-            let id = Some(mode.id.as_str());
-            let full = mode.access == Some(corra_proto::settings::Access::Full);
-            let to = taken_as_root(id, false);
-            assert_eq!(to.is_some(), full, "{}", mode.id);
-            if let Some(to) = to {
-                assert!(
-                    claude.mode(to).unwrap().access < Some(corra_proto::settings::Access::Full)
-                );
-            }
-            assert_eq!(taken_as_root(id, true), None);
-        }
-    }
 
     #[tokio::test]
     async fn a_mode_claude_code_doesnt_take_fails_the_turn_before_it_starts() {

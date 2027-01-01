@@ -86,7 +86,6 @@ export class Lab {
       TERM: "xterm-256color",
       SHELL: "/bin/bash",
       USER: "agents",
-      IS_SANDBOX: "1",
     };
   }
 

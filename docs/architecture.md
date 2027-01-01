@@ -709,9 +709,9 @@ A thread shows the permission mode its agent is really in. Claude Code answers e
 and says when its mode changes by itself, as when a plan is approved, and the runner passes that on. When it refuses a
 mode, the thread goes back to the one it's in, with a notice that says why. Claude Code takes Bypass permissions in a
 running session only when it was started ready for it, so the runner always starts it that way
-(`--allow-dangerously-skip-permissions`), except as root without `IS_SANDBOX=1`, where Claude Code wouldn't start. There
-a thread set to a bypass mode, which is what new ones start in, runs in Auto instead and says so. Cloud machines set
-`IS_SANDBOX=1`, so this is only about a computer paired as root.
+(`--allow-dangerously-skip-permissions`). As root, Claude Code refuses that unless `IS_SANDBOX=1` says it's in a
+sandbox. Cloud machines set it, and the runner sets it for every Claude Code session it starts as root, so a thread on a
+computer paired as root skips permissions too.
 
 A file an agent shares with `files.download` downloads through the hub. In a browser the browser takes it from there.
 Desktop saves it itself (`desktop/src/main/downloads.ts`): into the Downloads folder under a free name, with its
