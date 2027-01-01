@@ -48,6 +48,20 @@ pub fn still_wanted(unused_for: Duration) -> bool {
     unused_for < RUNS_UNSEEN_FOR
 }
 
+fn hang_up(session: i32) {
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    for p in processes.flatten() {
+        let Some(pid) = p.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        if unsafe { libc::getsid(pid) } == session {
+            unsafe { libc::kill(pid, libc::SIGHUP) };
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Terms {
     map: Arc<Mutex<HashMap<String, Term>>>,
@@ -141,6 +155,7 @@ impl Terms {
             cmd = cmd.env(k, v);
         }
         let mut child = cmd.spawn(pts)?;
+        let session: Option<i32> = child.id().and_then(|pid| pid.try_into().ok());
         let watched = pty.as_fd().try_clone_to_owned()?;
         let (mut reader, mut writer) = pty.into_split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
@@ -153,7 +168,7 @@ impl Terms {
                 close: close.clone(),
                 scrollback: scrollback.clone(),
                 pty: watched,
-                shell: child.id().and_then(|pid| pid.try_into().ok()),
+                shell: session,
                 used: Instant::now(),
             },
         );
@@ -228,6 +243,9 @@ impl Terms {
                     .is_err()
             {
                 let _ = child.kill().await;
+            }
+            if closed && let Some(session) = session {
+                hang_up(session);
             }
             let _ = out.send((RunnerMsg::TermExit { term: id }, None));
         });

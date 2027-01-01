@@ -1072,10 +1072,11 @@ machine stays on and why. When a runner process starts, it saves the sessions th
 time, as many as the machine's memory allows.
 
 A thread has one terminal, named after it (`terminal_of`), so every app and device finds the same shell, also after the
-hub restarts. It ends when its shell exits, its thread is settled, trashed or deleted, or its machine sleeps. An idle
-shell doesn't hold a runner's update back. A command in the foreground does, until it ends or nobody has used the
-terminal for a day. When a runner connects it lists its open terminals: the hub closes those whose thread is no longer
-open and tells apps about those that ended.
+hub restarts. It ends when its shell exits, its thread is settled, trashed or deleted, or its machine sleeps. What it
+still runs in the background then gets a hangup, so only what was started to outlive it (`nohup`) does. An idle shell
+doesn't hold a runner's update back. A command in the foreground does, until it ends or nobody has used the terminal for
+a day. When a runner connects it lists its open terminals: the hub closes those whose thread is no longer open and tells
+apps about those that ended.
 
 Desktop checks the same `VERSION` file. Most releases change only the app, so each release also has the app alone
 (`corra-web.tar.gz`) and `DESKTOP`, a hash of Desktop's own code, launcher and Electron version, which an installed
@@ -1217,10 +1218,12 @@ down while it decodes where the format allows. Images share the room a request h
 thread's agent holds (count, bytes and tokens), and after a compaction keeps counting the newest message's, since the
 agent may have compacted before reading it. Each new image gets an equal share of what's left of half the context window
 and of 90% of the request's bytes, and images past the agent's count or with too little room go as files, with a notice.
-The agent gets each image with its original's path. The runner keeps what it sent and a thumbnail of at most 384 px in
-`~/.corra/blobs` for 30 days, and for as long as an event not yet sent to the hub names them, which is also where
-Desktop shows a local thread's images from without the hub. A message to the hub over its 64 MiB limit goes without its
-largest parts, each replaced by a notice the thread shows, and both hub sockets take frames up to that limit.
+The agent gets each image with its original's path. A step in which the agent read an image shows it. Only Claude Code
+sends the picture with the step, so for the others the runner takes it from the file (`show_read_image`). The runner
+keeps what it sent and a thumbnail of at most 384 px in `~/.corra/blobs` for 30 days, and for as long as an event not
+yet sent to the hub names them, which is also where Desktop shows a local thread's images from without the hub. A
+message to the hub over its 64 MiB limit goes without its largest parts, each replaced by a notice the thread shows, and
+both hub sockets take frames up to that limit.
 
 A message sent mid-turn is either sent now, and the agent reads it at its next step, or queued in the hub and sent when
 the turn ends, one per turn. Only a person's Enter, or `queue` in `threads.send`, queues: what the hub says by itself
@@ -1349,7 +1352,9 @@ records its compact command and how long its cache lasts: Claude's about an hour
 an API key, Codex's at least 30 minutes (OpenAI's default for GPT-5.6 and later). OpenCode's depends on the provider and
 Antigravity's isn't published, so neither has one. When on in Settings, the hub sends the compact command to an idle,
 unsettled thread over `compact_over` tokens (default 200,000) shortly before its cache expires, unless its agent's usage
-limit is in force or its machine's runner is waiting to update, and a notice in the thread says so. The auto-compact
+limit is in force or its machine's runner is waiting to update, and a notice in the thread says so. It leaves sub-threads
+alone, since most are never used again once they're done, and a thread that moved since its last turn, since its new
+folder and project already made its cache useless. The auto-compact
 setting reaches each agent as `CORRA_AUTO_COMPACT`, and the runner turns it into the agent's own: Claude Code's
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or `DISABLE_AUTO_COMPACT`, Codex's `model_auto_compact_token_limit`, and OpenCode's
 `compaction.auto` for Off. OpenCode has no setting for a size in tokens, so the runner asks it to compact once a model
