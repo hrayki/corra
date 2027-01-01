@@ -48,7 +48,7 @@ pub fn append_event(
         .unwrap_or("")
         .to_string();
     tx.execute(
-        "INSERT INTO events(thread, seq, ts, kind, data, runner_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO events(thread, seq, ts, kind, packed, runner_seq) VALUES (?1, ?2, ?3, ?4, pack(?5), ?6)",
         params![thread.to_string(), seq, ts, kind, json(event), runner_seq],
     )?;
     let agent = AgentKind::parse(&agent).unwrap_or(AgentKind::Claude);
@@ -86,7 +86,7 @@ pub fn insert_imported_events(
             .unwrap_or("")
             .to_string();
         let inserted = tx.execute(
-            "INSERT OR IGNORE INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR IGNORE INTO events(thread, seq, ts, kind, packed) VALUES (?1, ?2, ?3, ?4, pack(?5))",
             params![thread.to_string(), e.seq, e.ts, kind, json(&e.event)],
         )? == 1;
         changed = changed || inserted;
@@ -141,7 +141,7 @@ pub fn replace_events(
     let mut changed = vec![];
     for (i, (seq, was, event)) in events.iter().enumerate() {
         if tx.execute(
-            "UPDATE events SET data = ?4 WHERE thread = ?1 AND seq = ?2 AND data = ?3",
+            "UPDATE events SET packed = pack(?4) WHERE thread = ?1 AND seq = ?2 AND data = ?3",
             params![thread.to_string(), seq, was, json(event)],
         )? == 1
         {
@@ -161,7 +161,7 @@ pub fn copy_events(
     up_to: i64,
 ) -> rusqlite::Result<i64> {
     let inserted = tx.execute(
-        "INSERT INTO events(thread, seq, ts, kind, data) SELECT ?2, seq, ts, kind, data FROM events WHERE thread = ?1 AND seq <= ?3",
+        "INSERT INTO events(thread, seq, ts, kind, packed) SELECT ?2, seq, ts, kind, packed FROM events WHERE thread = ?1 AND seq <= ?3",
         params![from.to_string(), to.to_string(), up_to],
     )?;
     tx.execute(

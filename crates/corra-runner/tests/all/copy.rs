@@ -773,7 +773,7 @@ async fn an_old_cloud_events_db_migrates_and_only_unacked_events_reach_the_hub()
     std::fs::copy(source, data.path().join("events.db")).unwrap();
     let runner = spawn_cloud_runner(&rig, token, data.path());
     wait_until("events queue drained", || {
-        let c = rusqlite::Connection::open(data.path().join("events.db")).ok()?;
+        let c = corra_core::packed::open(data.path().join("events.db")).ok()?;
         let left: i64 = c
             .query_row("SELECT COUNT(*) FROM event_queue", [], |r| r.get(0))
             .ok()?;
@@ -949,7 +949,7 @@ fn an_ack_for_a_missing_thread_waits_until_the_copy_has_it() {
 
 fn write_old_cloud_events_db(data_dir: &Path, thread_id: ThreadId) {
     use base64::Engine;
-    let conn = rusqlite::Connection::open(data_dir.join("events.db")).unwrap();
+    let conn = corra_core::packed::open(data_dir.join("events.db")).unwrap();
     conn.execute_batch(
         "CREATE TABLE events (
             thread_id TEXT NOT NULL,

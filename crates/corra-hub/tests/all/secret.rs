@@ -109,7 +109,7 @@ async fn a_secret_reaches_the_asker_and_is_never_stored() {
             ..
         }
     ));
-    rusqlite::Connection::open(dir.path().join("corra.db"))
+    corra_core::packed::open(dir.path().join("corra.db"))
         .unwrap()
         .execute(
             "VACUUM INTO ?1",

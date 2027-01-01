@@ -7,6 +7,7 @@ import type { InputPart } from "../../../web/src/proto/InputPart.ts";
 import type { Thread } from "../../../web/src/proto/Thread.ts";
 import type { State } from "../../../web/src/lib/model.ts";
 import type { StoredEvent } from "../../../web/src/proto/StoredEvent.ts";
+import { openDatabase } from "../database.ts";
 import { ACCESS, answerAll, openRequests } from "./actions.ts";
 import { checkAnswers, checkKeys, keyFiles } from "./access.ts";
 import type { App } from "./app.ts";
@@ -857,7 +858,6 @@ async function checkApps(w: World) {
 }
 
 async function checkCopy(w: World) {
-  const { DatabaseSync } = await import("node:sqlite");
   const dir = path.join(w.computer.home, ".local/share/corra");
   const files = fs
     .readdirSync(dir, { recursive: true })
@@ -868,7 +868,7 @@ async function checkCopy(w: World) {
   for (;;) {
     const found: string[] = [];
     for (const f of files) {
-      const copy = new DatabaseSync(path.join(dir, f), {
+      const copy = openDatabase(path.join(dir, f), {
         readOnly: true,
         timeout: 5000,
       });

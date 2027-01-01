@@ -126,7 +126,7 @@ fn titled(title: &str, model: &str) -> serde_json::Value {
 }
 
 fn title_usage(hub: &HubRef, thread: ThreadId) -> Vec<(String, String, i64, i64)> {
-    let c = rusqlite::Connection::open(hub.data().join("corra.db")).unwrap();
+    let c = corra_core::packed::open(hub.data().join("corra.db")).unwrap();
     c.prepare("SELECT model, agent, input_tokens, turns FROM usage_turns WHERE thread = ?1")
         .unwrap()
         .query_map([thread.to_string()], |r| {

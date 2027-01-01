@@ -204,6 +204,7 @@ const MIGRATIONS: &[Migration] = &[
     modes_stay_in_their_thread,
     github_without_asking,
     session_packs,
+    packed_events,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -367,7 +368,7 @@ fn upgrade_tool_calls(tx: &Transaction) -> Result<()> {
             Asked::Approval,
         ));
     }
-    apply_tool_call_changes(tx, &changes)?;
+    change_tool_calls(tx, &changes, |data| format!("data = {data}"))?;
     tx.execute("DELETE FROM kv WHERE key = 'usage'", [])?;
     Ok(())
 }
@@ -421,15 +422,23 @@ pub fn tool_call_page(
 }
 
 pub fn apply_tool_call_changes(c: &Connection, changes: &[ToolCallChange]) -> Result<usize> {
-    let mut rename = c.prepare_cached(
-        "UPDATE events SET data = json_set(data, ?3, ?4) WHERE thread = ?1 AND seq = ?2 AND data = ?5",
-    )?;
-    let mut add_subagent = c.prepare_cached(
-        "UPDATE events SET data = json_set(data, '$.item.subagent', json(?3)) WHERE thread = ?1 AND seq = ?2 AND data = ?4",
-    )?;
-    let mut both = c.prepare_cached(
-        "UPDATE events SET data = json_set(data, ?3, ?4, '$.item.subagent', json(?5)) WHERE thread = ?1 AND seq = ?2 AND data = ?6",
-    )?;
+    change_tool_calls(c, changes, |data| format!("packed = pack({data})"))
+}
+
+fn change_tool_calls(
+    c: &Connection,
+    changes: &[ToolCallChange],
+    set: impl Fn(&str) -> String,
+) -> Result<usize> {
+    let change = |data: &str, was: u8| {
+        c.prepare_cached(&format!(
+            "UPDATE events SET {} WHERE thread = ?1 AND seq = ?2 AND data = ?{was}",
+            set(data)
+        ))
+    };
+    let mut rename = change("json_set(data, ?3, ?4)", 5)?;
+    let mut add_subagent = change("json_set(data, '$.item.subagent', json(?3))", 4)?;
+    let mut both = change("json_set(data, ?3, ?4, '$.item.subagent', json(?5))", 6)?;
     let mut changed = 0;
     for ch in changes {
         let (thread, seq, was) = (&ch.thread, ch.seq, &ch.was);
@@ -2804,6 +2813,19 @@ fn github_without_asking(tx: &Transaction) -> Result<()> {
               WHERE json_valid(e.data) AND e.data ->> '$.request.action' = 'access.request'
                 AND EXISTS (SELECT 1 FROM json_each(e.data, '$.request.input.things') WHERE value ->> 'kind' = 'repo'));",
     )?;
+    Ok(())
+}
+
+fn packed_events(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(&format!(
+        "ALTER TABLE events RENAME COLUMN data TO packed;
+         ALTER TABLE events ADD COLUMN {};
+         CREATE TABLE events_to_pack (
+             thread TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE
+         ) WITHOUT ROWID;
+         INSERT INTO events_to_pack SELECT id FROM threads;",
+        corra_core::packed::DATA_COLUMN
+    ))?;
     Ok(())
 }
 

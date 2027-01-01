@@ -37,7 +37,7 @@ async fn a_hubs_older_files_become_private_when_it_starts() {
     let open = |p: &Path, to| {
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(to)).unwrap();
     };
-    let kept = rusqlite::Connection::open(&db).unwrap();
+    let kept = corra_core::packed::open(&db).unwrap();
     kept.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE left_open (x);")
         .unwrap();
     open(data, 0o755);

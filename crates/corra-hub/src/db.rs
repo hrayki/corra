@@ -228,6 +228,7 @@ fn connect(
     let conn = Connection::open_with_flags(path, flags)
         .with_context(|| format!("opening {}", path.display()))?;
     conn.busy_timeout(WAIT)?;
+    corra_core::packed::teach(&conn)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "cache_size", -((host.page_cache() >> 10) as i64))?;
     conn.pragma_update(None, "journal_size_limit", WAL_LIMIT)?;

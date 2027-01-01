@@ -85,6 +85,22 @@ fn hear_everything_again(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+fn pack_events(tx: &Transaction) -> Result<()> {
+    let has: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('events') WHERE name = 'packed')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has {
+        tx.execute_batch(&format!(
+            "ALTER TABLE events RENAME COLUMN data TO packed;
+             ALTER TABLE events ADD COLUMN {};",
+            corra_core::packed::DATA_COLUMN
+        ))?;
+    }
+    Ok(())
+}
+
 type Migration = fn(&Transaction) -> Result<()>;
 const MIGRATIONS: &[Migration] = &[
     add_queued_sends,
@@ -92,6 +108,7 @@ const MIGRATIONS: &[Migration] = &[
     add_messages,
     add_started_in,
     hear_everything_again,
+    pack_events,
 ];
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<bool> {
@@ -130,4 +147,38 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<bool> {
     }
     tx.commit()?;
     Ok(fresh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_from_before_events_were_packed_keeps_them_and_takes_packed_ones() {
+        let mut c = corra_core::packed::open(":memory:").unwrap();
+        migrate(&mut c).unwrap();
+        c.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             ALTER TABLE events DROP COLUMN data;
+             ALTER TABLE events RENAME COLUMN packed TO data;
+             INSERT INTO events(thread, seq, ts, kind, data) VALUES ('t', 1, 0, 'k', 'an old event');
+             PRAGMA user_version = 6;",
+        )
+        .unwrap();
+        migrate(&mut c).unwrap();
+        let long = "a new event ".repeat(1000);
+        c.execute(
+            "INSERT INTO events(thread, seq, ts, kind, packed) VALUES ('t', 2, 0, 'k', pack(?1))",
+            [&long],
+        )
+        .unwrap();
+        let read: Vec<String> = c
+            .prepare("SELECT data FROM events ORDER BY seq")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(read, ["an old event".to_string(), long]);
+    }
 }

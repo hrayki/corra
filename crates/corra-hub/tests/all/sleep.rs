@@ -117,7 +117,7 @@ async fn a_sleep_the_database_cannot_record_leaves_the_machine_running() {
     let dir = tempfile::tempdir().unwrap();
     let provider = std::sync::Arc::new(Snapshots::default());
     let (hub, p, m) = slept_before(dir.path(), provider.clone()).await;
-    rusqlite::Connection::open(dir.path().join("corra.db"))
+    corra_core::packed::open(dir.path().join("corra.db"))
         .unwrap()
         .execute_batch(
             "CREATE TRIGGER no_sleep_ref BEFORE UPDATE OF sleep_ref ON machines

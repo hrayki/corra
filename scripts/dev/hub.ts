@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
 import type { AppCall } from "../../web/src/proto/AppCall.ts";
 import type { AppReplies } from "../../web/src/proto/AppReplies.ts";
 import type { HubToApp } from "../../web/src/proto/HubToApp.ts";
+import { openDatabase } from "./database.ts";
 import { ANYTHING_ELSE, keywordList } from "./keywords.ts";
 
 const [stateDir, command, ...rest] = process.argv.slice(2);
@@ -83,7 +83,7 @@ async function waitFor(what, fn, seconds = 60) {
 }
 
 function open() {
-  const db = new DatabaseSync(DB_PATH);
+  const db = openDatabase(DB_PATH);
   db.exec("PRAGMA busy_timeout = 5000");
   return db;
 }
@@ -1587,7 +1587,7 @@ function putThread(db, t, now) {
     t.startedBy ? `turn-${t.startedBy}-1` : null,
   );
   const ins = db.prepare(
-    "INSERT INTO events (thread, seq, ts, kind, data) VALUES (?, ?, ?, ?, ?)",
+    "INSERT INTO events (thread, seq, ts, kind, packed) VALUES (?, ?, ?, ?, ?)",
   );
   events.forEach(({ ts, e }, i) =>
     ins.run(tid, i + 1, ts, e.kind, JSON.stringify(e)),

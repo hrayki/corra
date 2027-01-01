@@ -81,7 +81,7 @@ fn old_databases() -> Vec<(i64, String)> {
 }
 
 fn row_counts(path: &Path) -> BTreeMap<String, i64> {
-    let c = rusqlite::Connection::open(path).unwrap();
+    let c = corra_core::packed::open(path).unwrap();
     let tables: Vec<String> = c
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'kv'")
         .unwrap()
@@ -101,7 +101,7 @@ fn row_counts(path: &Path) -> BTreeMap<String, i64> {
 }
 
 async fn computers_without_a_project(path: &Path) -> i64 {
-    let c = rusqlite::Connection::open(path).unwrap();
+    let c = corra_core::packed::open(path).unwrap();
     let has = async |column: &str| -> bool {
         c.query_row(
             "SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name = ?1",
@@ -129,12 +129,12 @@ async fn computers_without_a_project(path: &Path) -> i64 {
 
 fn github_approvals(path: &Path) -> i64 {
     let asked = "SELECT count(*) FROM approvals WHERE action IN ('git.push', 'github.pr.merge')";
-    let c = rusqlite::Connection::open(path).unwrap();
+    let c = corra_core::packed::open(path).unwrap();
     c.query_row(asked, [], |r| r.get(0)).unwrap()
 }
 
 fn seeded_prices(path: &Path) -> i64 {
-    rusqlite::Connection::open(path)
+    corra_core::packed::open(path)
         .unwrap()
         .query_row(
             "SELECT COUNT(*) FROM model_prices WHERE provider = ?1",
@@ -145,7 +145,7 @@ fn seeded_prices(path: &Path) -> i64 {
 }
 
 fn secret_names(path: &Path) -> Vec<String> {
-    let c = rusqlite::Connection::open(path).unwrap();
+    let c = corra_core::packed::open(path).unwrap();
     let sql = if table_exists(&c, "secrets") {
         "SELECT name FROM secrets"
     } else {
@@ -177,7 +177,7 @@ fn table_exists(c: &rusqlite::Connection, name: &str) -> bool {
 }
 
 fn machine_ids(path: &Path) -> Vec<MachineId> {
-    let c = rusqlite::Connection::open(path).unwrap();
+    let c = corra_core::packed::open(path).unwrap();
     c.prepare("SELECT id FROM machines")
         .unwrap()
         .query_map([], |r| r.get::<_, String>(0))
@@ -396,7 +396,7 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
             .as_deref(),
         Some(&b"{}\n"[..])
     );
-    let tokens: i64 = rusqlite::Connection::open(dir.path().join("corra.db"))
+    let tokens: i64 = corra_core::packed::open(dir.path().join("corra.db"))
         .unwrap()
         .query_row("SELECT SUM(input_tokens) FROM usage_turns", [], |r| {
             r.get(0)
@@ -425,7 +425,7 @@ async fn open(dir: &std::path::Path) -> anyhow::Result<corra_hub::hub::HubRef> {
 }
 
 fn shape(path: &Path) -> Vec<String> {
-    let c = rusqlite::Connection::open(path).unwrap();
+    let c = corra_core::packed::open(path).unwrap();
     let objects: Vec<(String, String, String)> = c
         .prepare("SELECT type, name, tbl_name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name")
         .unwrap()
@@ -515,7 +515,7 @@ async fn a_new_database_ends_with_the_tables_an_old_one_migrates_to() {
 #[tokio::test]
 async fn a_database_older_than_the_starting_schema_is_refused() {
     let dir = fixture();
-    let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let c = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     c.pragma_update(None, "user_version", 17).unwrap();
     drop(c);
     assert!(open(dir.path()).await.is_err());
@@ -555,7 +555,7 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
         ),
     ];
     let thread = {
-        let c = rusqlite::Connection::open(&path).unwrap();
+        let c = corra_core::packed::open(&path).unwrap();
         let (tid, last): (String, i64) = c
             .query_row(
                 "SELECT id, last_seq FROM threads WHERE title = 'lead the fixture work'",
@@ -610,7 +610,7 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
 
     let hub = open(dir.path()).await.unwrap();
     assert_eq!(schema_of(&path).unwrap(), Some(SCHEMA_VERSION));
-    let started_as_stored: i64 = rusqlite::Connection::open(&path)
+    let started_as_stored: i64 = corra_core::packed::open(&path)
         .unwrap()
         .query_row(
             "SELECT count(*) FROM events WHERE thread = ?1 AND json_extract(data, '$.item.name') = 'acp:execute'",
@@ -680,7 +680,7 @@ async fn tool_names_stored_by_old_runners_become_the_names_runners_send_now() {
         [("Count files", "Count them.", true)]
     );
     hub.upgrade_tool_calls().await.unwrap();
-    let waiting: i64 = rusqlite::Connection::open(&path)
+    let waiting: i64 = corra_core::packed::open(&path)
         .unwrap()
         .query_row("SELECT count(*) FROM tool_calls_to_upgrade", [], |r| {
             r.get(0)
@@ -706,7 +706,7 @@ fn migrating_reads_none_of_the_event_bodies_it_leaves_alone() {
     let path = dir.path().join("corra.db");
     let body = "x".repeat(40 << 10);
     {
-        let c = rusqlite::Connection::open(&path).unwrap();
+        let c = corra_core::packed::open(&path).unwrap();
         let (tid, last): (String, i64) = c
             .query_row(
                 "SELECT id, last_seq FROM threads WHERE title = 'lead the fixture work'",
@@ -765,7 +765,7 @@ async fn sign_ins_stored_before_their_method_keep_their_names() {
         json!({ "kind": "device", "name": "pixel" }),
     ];
     {
-        let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+        let c = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
         for (i, mut v) in old.into_iter().enumerate() {
             v["created"] = json!(1_764_000_000_000_i64 + i as i64);
             v["expires"] = json!(4_102_444_800_000_i64);
@@ -812,7 +812,7 @@ async fn sign_ins_stored_before_their_method_keep_their_names() {
 
 fn put_thread_records_in_kv(path: &Path) -> (ThreadId, ThreadId, ThreadId) {
     let gone = new_id();
-    let c = rusqlite::Connection::open(path).unwrap();
+    let c = corra_core::packed::open(path).unwrap();
     let id = |title: &str| -> ThreadId {
         c.query_row("SELECT id FROM threads WHERE title = ?1", [title], |r| {
             r.get::<_, String>(0)
@@ -889,7 +889,7 @@ async fn thread_records_kept_beside_their_threads_move_into_them() {
     let path = dir.path().join("corra.db");
     let (lead, worker, done) = put_thread_records_in_kv(&path);
     drop(Db::open(&path, corra_hub::db::Checkpoints::Sqlite, || {}).unwrap());
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let approval: (String, String) = c
         .query_row(
             "SELECT action, input FROM approvals WHERE id = 'a-old'",
@@ -949,7 +949,7 @@ async fn thread_records_kept_beside_their_threads_move_into_them() {
 }
 
 fn recreate_thread_files(path: &Path, create: &str) {
-    rusqlite::Connection::open(path)
+    corra_core::packed::open(path)
         .unwrap()
         .execute_batch(&format!(
             "ALTER TABLE thread_files RENAME TO old_files;
@@ -979,7 +979,7 @@ fn the_tables_rewritten_in_place_are_checked_first() {
     );
     assert!(Db::open(&path, corra_hub::db::Checkpoints::Sqlite, || {}).is_err());
     assert_eq!(schema_of(&path).unwrap(), Some(20));
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let ok: String = c
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .unwrap();
@@ -1035,7 +1035,7 @@ async fn machine_and_project_records_move_into_their_rows() {
     let dir = fixture_of("corra-v21.db");
     let path = dir.path().join("corra.db");
     let (busy, gone, laptop, sleeper, project, lead) = {
-        let c = rusqlite::Connection::open(&path).unwrap();
+        let c = corra_core::packed::open(&path).unwrap();
         let id = |sql: &str| -> uuid::Uuid {
             c.query_row(sql, [], |r| r.get::<_, String>(0))
                 .unwrap()
@@ -1097,7 +1097,7 @@ async fn machine_and_project_records_move_into_their_rows() {
         (log.machine, log.ok, log.at, log.log.as_str()),
         (laptop, false, 5, "boom")
     );
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let left: Vec<String> = c
         .prepare("SELECT name FROM pragma_table_info('machines') UNION ALL SELECT name FROM pragma_table_info('projects')")
         .unwrap()
@@ -1113,7 +1113,7 @@ async fn hub_settings_saved_as_loose_json_open_as_typed_settings() {
     let dir = fixture_of("corra-v22.db");
     let path = dir.path().join("corra.db");
     {
-        let c = rusqlite::Connection::open(&path).unwrap();
+        let c = corra_core::packed::open(&path).unwrap();
         let settings = json!({
             "auto_compact_window": 600000,
             "auto_settle_days": "3",
@@ -1165,7 +1165,7 @@ async fn hub_settings_saved_as_loose_json_open_as_typed_settings() {
 }
 
 fn put_hub_records_in_kv(path: &Path) -> MachineId {
-    let c = rusqlite::Connection::open(path).unwrap();
+    let c = corra_core::packed::open(path).unwrap();
     let laptop: String = c
         .query_row("SELECT id FROM machines WHERE name = 'laptop'", [], |r| {
             r.get(0)
@@ -1222,7 +1222,7 @@ async fn the_last_kv_records_move_into_tables_and_the_rest_is_dropped() {
     let path = dir.path().join("corra.db");
     let laptop = put_hub_records_in_kv(&path);
     let hub = migrate(dir.path()).await;
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let strings = |sql: &str| -> Vec<String> {
         c.prepare(sql)
             .unwrap()
@@ -1276,7 +1276,7 @@ async fn session_events_saved_before_their_choice_lists_read_with_empty_lists() 
     let dir = fixture_of("corra-v24.db");
     let path = dir.path().join("corra.db");
     let thread: ThreadId = {
-        let c = rusqlite::Connection::open(&path).unwrap();
+        let c = corra_core::packed::open(&path).unwrap();
         let (thread, seq): (String, i64) = c
             .query_row(
                 "SELECT thread, MAX(seq) FROM events WHERE thread = (SELECT id FROM threads WHERE title = 'lead the fixture work')",
@@ -1334,7 +1334,7 @@ async fn personal_projects_become_ordinary_ones_and_every_computer_gets_its_own(
     let dir = fixture_of("corra-v25.db");
     let path = dir.path().join("corra.db");
     let (laptop, personal, desk, gone, placed) = {
-        let c = rusqlite::Connection::open(&path).unwrap();
+        let c = corra_core::packed::open(&path).unwrap();
         let id = |sql: &str| -> uuid::Uuid {
             c.query_row(sql, [], |r| r.get::<_, String>(0))
                 .unwrap()
@@ -1391,7 +1391,7 @@ async fn personal_projects_become_ordinary_ones_and_every_computer_gets_its_own(
 async fn a_projects_named_setup_gives_way_to_its_own_setup_fields() {
     let dir = fixture_of("corra-v25.db");
     let path = dir.path().join("corra.db");
-    let named: Option<String> = rusqlite::Connection::open(&path)
+    let named: Option<String> = corra_core::packed::open(&path)
         .unwrap()
         .query_row(
             "SELECT setup FROM projects WHERE name = 'fixture'",
@@ -1405,7 +1405,7 @@ async fn a_projects_named_setup_gives_way_to_its_own_setup_fields() {
     assert_eq!((p.rules.as_str(), p.script.as_str()), ("", ""));
     assert_eq!(p.env, ["FOO"]);
     assert!(hub.project_setups(p.id).await.first().is_some_and(|l| l.ok));
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let left: Vec<String> = c
         .prepare("SELECT name FROM pragma_table_info('projects') UNION ALL SELECT name FROM pragma_table_info('settings')")
         .unwrap()
@@ -1425,7 +1425,7 @@ async fn a_projects_named_setup_gives_way_to_its_own_setup_fields() {
 async fn a_saved_github_token_and_a_sign_in_with_fewer_scopes_are_dropped() {
     let dir = fixture_of("corra-v30.db");
     let path = dir.path().join("corra.db");
-    rusqlite::Connection::open(&path)
+    corra_core::packed::open(&path)
         .unwrap()
         .execute(
             "INSERT OR REPLACE INTO secrets (name, sealed) VALUES ('github.oauth', 'old.sign-in')",
@@ -1477,7 +1477,7 @@ async fn keys_nothing_reads_are_dropped_and_every_kept_key_stays() {
         "codex.access_token",
         "openrouter.api_key",
     ];
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     for n in kept.iter().chain(&unread) {
         c.execute(
             "INSERT OR REPLACE INTO secrets (name, sealed) VALUES (?1, 'sealed')",
@@ -1500,7 +1500,7 @@ async fn keys_nothing_reads_are_dropped_and_every_kept_key_stays() {
         assert!(!names.iter().any(|x| x == n), "dropped {n}");
     }
     assert!(names.contains(&"key-check".to_string()));
-    let on: bool = rusqlite::Connection::open(&path)
+    let on: bool = corra_core::packed::open(&path)
         .unwrap()
         .query_row(
             "SELECT use_hub_logins FROM machines WHERE id = ?1",
@@ -1515,7 +1515,7 @@ async fn keys_nothing_reads_are_dropped_and_every_kept_key_stays() {
 async fn work_saved_for_a_move_is_dropped_and_the_session_stays() {
     let dir = fixture_of("corra-v33.db");
     let path = dir.path().join("corra.db");
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let thread: String = c
         .query_row(
             "SELECT thread FROM session_files WHERE path = 's.jsonl'",
@@ -1545,7 +1545,7 @@ async fn work_saved_for_a_move_is_dropped_and_the_session_stays() {
     .unwrap();
     drop(c);
     migrate(dir.path()).await;
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let files: Vec<String> = c
         .prepare("SELECT path FROM session_files WHERE thread = ?1 ORDER BY path")
         .unwrap()
@@ -1564,7 +1564,7 @@ async fn work_saved_for_a_move_is_dropped_and_the_session_stays() {
 async fn reasoning_tokens_of_turns_counted_before_they_were_kept_are_kept() {
     let dir = fixture_of("corra-v36.db");
     let path = dir.path().join("corra.db");
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let changed = c
         .execute(
             "UPDATE events SET data = json_set(data, '$.usage.reasoning_tokens', 77)
@@ -1575,7 +1575,7 @@ async fn reasoning_tokens_of_turns_counted_before_they_were_kept_are_kept() {
     assert_eq!(changed, 1);
     drop(c);
     migrate(dir.path()).await;
-    let kept: Vec<(String, i64)> = rusqlite::Connection::open(&path)
+    let kept: Vec<(String, i64)> = corra_core::packed::open(&path)
         .unwrap()
         .prepare("SELECT turn, reasoning_tokens FROM usage_turns")
         .unwrap()
@@ -1590,7 +1590,7 @@ async fn reasoning_tokens_of_turns_counted_before_they_were_kept_are_kept() {
 async fn turns_kept_before_estimates_are_estimated_once_the_hub_opens() {
     let dir = fixture_of("corra-v41.db");
     let path = dir.path().join("corra.db");
-    let added = rusqlite::Connection::open(&path)
+    let added = corra_core::packed::open(&path)
         .unwrap()
         .execute(
             "INSERT INTO usage_turns (turn, ts, model, thread, project, agent, input_tokens, output_tokens,
@@ -1602,7 +1602,7 @@ async fn turns_kept_before_estimates_are_estimated_once_the_hub_opens() {
         .unwrap();
     assert_eq!(added, 2);
     migrate(dir.path()).await;
-    let mut turns: Vec<(String, Option<f64>, Option<f64>)> = rusqlite::Connection::open(&path)
+    let mut turns: Vec<(String, Option<f64>, Option<f64>)> = corra_core::packed::open(&path)
         .unwrap()
         .prepare("SELECT model, cost_usd, estimate_usd FROM usage_turns")
         .unwrap()
@@ -1696,7 +1696,7 @@ async fn an_older_database_gets_empty_field_clocks_and_delete_markers_work() {
     let dir = fixture_of("corra-v48.db");
     let hub = migrate(dir.path()).await;
     let path = dir.path().join("corra.db");
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let changed: i64 = c
         .query_row(
             "SELECT COUNT(*) FROM threads WHERE clocks <> '{}'",
@@ -1759,7 +1759,7 @@ fn old_tool_calls(path: &std::path::Path, data: &[String]) -> (String, i64) {
 }
 
 fn old_events(path: &std::path::Path, kind: &str, data: &[String]) -> (String, i64) {
-    let c = rusqlite::Connection::open(path).unwrap();
+    let c = corra_core::packed::open(path).unwrap();
     let (tid, last): (String, i64) = c
         .query_row(
             "SELECT id, last_seq FROM threads WHERE title = 'lead the fixture work'",
@@ -1803,7 +1803,7 @@ async fn turns_that_lost_their_conversation_are_marked_and_the_rest_stay_as_they
     );
     let hub = open(dir.path()).await.unwrap();
     drop(hub);
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let at = |seq: i64| -> String {
         c.query_row(
             "SELECT data FROM events WHERE thread = ?1 AND seq = ?2",
@@ -1828,7 +1828,7 @@ fn called(name: &str) -> String {
 }
 
 fn name_at(path: &std::path::Path, thread: &str, seq: i64) -> Option<String> {
-    rusqlite::Connection::open(path)
+    corra_core::packed::open(path)
         .unwrap()
         .query_row(
             "SELECT CASE WHEN json_valid(data) THEN json_extract(data, '$.item.name') END FROM events WHERE thread = ?1 AND seq = ?2",
@@ -1844,7 +1844,7 @@ async fn a_rename_leaves_an_event_that_took_over_its_seq_after_a_rewind() {
     let path = dir.path().join("corra.db");
     let (tid, last) = old_tool_calls(&path, &[called("acp:read"), called("acp:execute")]);
     let hub = open(dir.path()).await.unwrap();
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let page =
         corra_hub::schema::tool_call_page(&c, &tid, "item_completed", 0, usize::MAX).unwrap();
     assert_eq!(page.changes.len(), 2);
@@ -1854,7 +1854,7 @@ async fn a_rename_leaves_an_event_that_took_over_its_seq_after_a_rewind() {
     )
     .unwrap();
     c.execute(
-        "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, ?3, 'item_completed', ?4)",
+        "INSERT INTO events(thread, seq, ts, kind, packed) VALUES (?1, ?2, ?3, 'item_completed', ?4)",
         rusqlite::params![tid, last + 2, corra_proto::now_ms(), called("Read")],
     )
     .unwrap();
@@ -1882,7 +1882,7 @@ async fn an_unreadable_event_keeps_its_thread_readable_and_stays_as_it_was() {
     hub.thread_ready(tid.parse().unwrap()).await.unwrap();
     assert_eq!(name_at(&path, &tid, last + 1).as_deref(), Some("Bash"));
     assert_eq!(name_at(&path, &tid, last + 3).as_deref(), Some("Read"));
-    let kept: String = rusqlite::Connection::open(&path)
+    let kept: String = corra_core::packed::open(&path)
         .unwrap()
         .query_row(
             "SELECT data FROM events WHERE thread = ?1 AND seq = ?2",
@@ -1897,7 +1897,7 @@ async fn an_unreadable_event_keeps_its_thread_readable_and_stays_as_it_was() {
 async fn a_hub_from_before_the_change_log_lists_everything_it_had_for_laptop_copies() {
     let dir = fixture_of("corra-v48.db");
     let _hub = migrate(dir.path()).await;
-    let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let c = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     for (table, kind) in [
         ("machines", "machine"),
         ("projects", "project"),
@@ -1929,7 +1929,7 @@ async fn a_hub_from_before_the_change_log_lists_everything_it_had_for_laptop_cop
 async fn a_size_from_before_corra_kept_who_chose_it_counts_as_chosen_unless_it_was_the_usual_one() {
     let dir = fixture_of("corra-v66.db");
     let path = dir.path().join("corra.db");
-    rusqlite::Connection::open(&path)
+    corra_core::packed::open(&path)
         .unwrap()
         .execute_batch(
             "UPDATE projects SET size = '8x16' WHERE name = 'fixture-disk';
@@ -1943,7 +1943,7 @@ async fn a_size_from_before_corra_kept_who_chose_it_counts_as_chosen_unless_it_w
     };
     assert_eq!(chosen("fixture-disk").await, ("8x16".into(), true));
     assert_eq!(chosen("fixture").await, ("4x8".into(), false));
-    let told: i64 = rusqlite::Connection::open(&path)
+    let told: i64 = corra_core::packed::open(&path)
         .unwrap()
         .query_row(
             "SELECT COUNT(*) FROM changes c JOIN projects p ON p.id = c.id
@@ -1959,7 +1959,7 @@ async fn a_size_from_before_corra_kept_who_chose_it_counts_as_chosen_unless_it_w
 async fn a_merge_asked_before_the_yes_covered_its_base_has_to_be_asked_again() {
     let dir = fixture_of("corra-v68.db");
     let path = dir.path().join("corra.db");
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let thread: String = c
         .query_row("SELECT id FROM threads LIMIT 1", [], |r| r.get(0))
         .unwrap();
@@ -1983,7 +1983,7 @@ async fn a_merge_asked_before_the_yes_covered_its_base_has_to_be_asked_again() {
 async fn what_waited_on_a_yes_for_github_goes_and_other_access_stays() {
     let dir = fixture_of("corra-v87.db");
     let path = dir.path().join("corra.db");
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let thread: String = c
         .query_row(
             "SELECT id FROM threads WHERE settled_at IS NULL AND hidden_at IS NULL LIMIT 1",
@@ -2021,7 +2021,7 @@ async fn what_waited_on_a_yes_for_github_goes_and_other_access_stays() {
     )
     .unwrap();
     drop(Db::open(&path, corra_hub::db::Checkpoints::Sqlite, || {}).unwrap());
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let strings = |q: &str| -> Vec<String> {
         let mut found = c.prepare(q).unwrap();
         let found = found.query_map([], |r| r.get(0)).unwrap();
@@ -2056,7 +2056,7 @@ async fn what_waited_on_a_yes_for_github_goes_and_other_access_stays() {
 #[tokio::test]
 async fn threads_that_never_asked_in_the_cloud_still_dont_after_bypass_was_split() {
     let dir = fixture_of("corra-v71.db");
-    let old = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let old = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     let bypass = r#"{"model":"opus","permission_mode":"bypassPermissions"}"#;
     old.execute("UPDATE threads SET settings = ?1", [bypass])
         .unwrap();
@@ -2090,7 +2090,7 @@ async fn threads_that_never_asked_in_the_cloud_still_dont_after_bypass_was_split
 #[tokio::test]
 async fn a_thread_with_no_mode_keeps_what_it_ran_in_and_the_last_mode_picked_is_forgotten() {
     let dir = fixture_of("corra-v86.db");
-    let old = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let old = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     old.execute_batch(
         r#"UPDATE threads SET settings = '{"model":"opus"}';
            DELETE FROM agent_picks;
@@ -2119,7 +2119,7 @@ async fn a_thread_with_no_mode_keeps_what_it_ran_in_and_the_last_mode_picked_is_
 #[tokio::test]
 async fn a_projects_tools_and_packages_become_the_first_lines_of_its_script() {
     let dir = fixture_of("corra-v77.db");
-    rusqlite::Connection::open(dir.path().join("corra.db"))
+    corra_core::packed::open(dir.path().join("corra.db"))
         .unwrap()
         .execute_batch(
             "UPDATE projects SET packages = '[\"ripgrep\"]', script = '', provider = 'existing' WHERE name = 'fixture-disk';",
@@ -2150,7 +2150,7 @@ async fn a_projects_tools_and_packages_become_the_first_lines_of_its_script() {
 async fn threads_started_before_their_turn_was_kept_find_it_in_their_starters_history() {
     let dir = fixture_of("corra-v82.db");
     let path = dir.path().join("corra.db");
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let (project, lead): (String, String) = c
         .query_row(
             "SELECT project, started_by FROM threads WHERE started_by IS NOT NULL LIMIT 1",

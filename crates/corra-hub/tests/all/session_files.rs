@@ -80,7 +80,7 @@ pub fn put_old_rows(
     files: &[(&str, Vec<Vec<u8>>)],
     events: &[serde_json::Value],
 ) {
-    let c = rusqlite::Connection::open(db).unwrap();
+    let c = corra_core::packed::open(db).unwrap();
     for (path, parts) in files {
         for (i, part) in parts.iter().enumerate() {
             c.execute(
@@ -119,7 +119,7 @@ pub fn put_old_rows(
 }
 
 pub async fn shown(hub: &HubRef, db: &Path, thread: ThreadId) -> Vec<serde_json::Value> {
-    let rows: Vec<String> = rusqlite::Connection::open(db)
+    let rows: Vec<String> = corra_core::packed::open(db)
         .unwrap()
         .prepare("SELECT data FROM events WHERE thread = ?1 ORDER BY seq")
         .unwrap()
@@ -154,7 +154,7 @@ pub async fn shown(hub: &HubRef, db: &Path, thread: ThreadId) -> Vec<serde_json:
 }
 
 fn count(db: &Path, sql: &str, thread: &str) -> i64 {
-    rusqlite::Connection::open(db)
+    corra_core::packed::open(db)
         .unwrap()
         .query_row(sql, [thread], |r| r.get(0))
         .unwrap()
@@ -171,7 +171,7 @@ struct OldThread {
 fn old_thread() -> OldThread {
     let dir = fixture_of("corra-v28.db");
     let db = dir.path().join("corra.db");
-    let id: String = rusqlite::Connection::open(&db)
+    let id: String = corra_core::packed::open(&db)
         .unwrap()
         .query_row(
             "SELECT id FROM threads WHERE title = 'lead the fixture work'",
@@ -333,7 +333,7 @@ async fn an_old_thread_opened_before_the_move_reaches_it_shows_its_images() {
 async fn an_old_threads_images_count_toward_what_its_agent_holds_once_moved() {
     let dir = fixture_of("corra-v28.db");
     let db = dir.path().join("corra.db");
-    let id: String = rusqlite::Connection::open(&db)
+    let id: String = corra_core::packed::open(&db)
         .unwrap()
         .query_row(
             "SELECT id FROM threads WHERE title = 'lead the fixture work'",
@@ -378,7 +378,7 @@ async fn nine_old_threads_resumed_at_once_all_get_their_files() {
         .map(|i| format!("01a20000-0000-7000-8000-{i:012}"))
         .collect();
     {
-        let c = rusqlite::Connection::open(&db).unwrap();
+        let c = corra_core::packed::open(&db).unwrap();
         for id in &ids {
             c.execute_batch(&format!(
                 "CREATE TEMP TABLE copied AS SELECT * FROM threads LIMIT 1;
@@ -423,7 +423,7 @@ async fn a_database_mostly_emptied_shrinks_and_keeps_its_rows() {
     let old = old_thread();
     let db = old.dir.path().join("corra.db");
     let hub = migrate(old.dir.path()).await;
-    let big = rusqlite::Connection::open(&db).unwrap();
+    let big = corra_core::packed::open(&db).unwrap();
     big.execute_batch(
         "CREATE TABLE ballast (data BLOB);
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
@@ -722,7 +722,7 @@ async fn the_hub_keeps_only_chunks_that_match_their_hash_and_manifests_that_fit(
 async fn a_save_writes_only_the_pieces_that_changed() {
     let dir = tempfile::tempdir().unwrap();
     let r = rig(dir.path()).await;
-    let db = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let db = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     db.execute_batch(
         "CREATE TABLE wrote (idx INTEGER);
          CREATE TRIGGER wrote_a_piece AFTER INSERT ON session_chunks BEGIN INSERT INTO wrote VALUES (NEW.idx); END;",
@@ -833,7 +833,7 @@ async fn a_chunk_saved_while_its_stretch_is_packed_stays_the_new_one() {
     let chunk = CHUNK as usize;
     let before = noise(3 * chunk, 1);
     save_file(&r.hub, r.thread, "conv.db", &before).await;
-    let db = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let db = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     let waiting = files::to_pack(&db, now_ms() + DAY).unwrap();
     let shas: Vec<String> = before.chunks(chunk).map(sha256_hex).collect();
     let packed = corra_host::packs::pack(&before).unwrap();
@@ -906,7 +906,7 @@ async fn a_machine_reads_only_its_projects_files_and_writes_only_its_own_threads
 }
 
 fn lead_thread(db: &Path) -> String {
-    rusqlite::Connection::open(db)
+    corra_core::packed::open(db)
         .unwrap()
         .query_row(
             "SELECT id FROM threads WHERE title = 'lead the fixture work'",
@@ -929,7 +929,7 @@ fn stored(bytes: &[u8]) -> InputPart {
     })
 }
 
-fn said(id: &str, text: &str) -> serde_json::Value {
+pub fn said(id: &str, text: &str) -> serde_json::Value {
     json!({
         "kind": "item_completed",
         "turn": "t9",
@@ -992,12 +992,50 @@ async fn images_kept_inline_after_the_first_move_move_after_the_update_and_every
         "the newest message has no images, so none count as newest"
     );
 
-    rusqlite::Connection::open(&db)
+    corra_core::packed::open(&db)
         .unwrap()
         .execute("DELETE FROM held_images WHERE thread = ?1", [&id])
         .unwrap();
     assert!(hub.move_old_data().await.unwrap());
     assert_eq!(hub.db().held_images(thread).await.unwrap(), held);
+}
+
+#[tokio::test]
+async fn events_from_before_they_were_packed_are_packed_after_the_start_and_read_the_same() {
+    let dir = fixture_of("corra-v89.db");
+    let db = dir.path().join("corra.db");
+    let lead = lead_thread(&db);
+    let mut events: Vec<_> = (0..8)
+        .map(|i| {
+            said(
+                &format!("t9:{i}"),
+                &format!("line {i} of it\n").repeat(20_000),
+            )
+        })
+        .collect();
+    events.insert(4, said("t9:short", "hi"));
+    put_old_rows(&db, &lead, &[], &events);
+    let hub = migrate(dir.path()).await;
+    let c = corra_core::packed::open(&db).unwrap();
+    c.execute(
+        "UPDATE events SET packed = substr(packed, 1, 2000) WHERE thread = ?1 AND json_extract(data, '$.item.id') = 't9:6'",
+        [&lead],
+    )
+    .unwrap();
+    let rows = || -> Vec<(String, i64, String)> {
+        let mut q = c.prepare("SELECT thread, seq, data FROM events").unwrap();
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+        rows.unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    };
+    let number = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    let (before, size) = (rows(), "SELECT SUM(octet_length(packed)) FROM events");
+    assert!(number(size) > 1_900_000);
+    assert!(number("SELECT COUNT(*) FROM events_to_pack") > 1);
+
+    hub.pack_old_events().await.unwrap();
+    assert!(rows() == before);
+    assert!(number(size) < 100_000, "{} bytes", number(size));
+    assert_eq!(number("SELECT COUNT(*) FROM events_to_pack"), 0);
 }
 
 #[tokio::test]

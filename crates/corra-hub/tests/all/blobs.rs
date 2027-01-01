@@ -139,7 +139,7 @@ async fn an_image_an_event_names_is_kept_and_one_that_never_arrived_turns_into_a
         .unwrap();
     assert_eq!(last_event(&hub, thread).await, asked_with(thumbed));
     let db = dir.path().join("corra.db");
-    let linked: i64 = rusqlite::Connection::open(&db)
+    let linked: i64 = corra_core::packed::open(&db)
         .unwrap()
         .query_row(
             "SELECT COUNT(*) FROM event_blobs WHERE thread = ?1",

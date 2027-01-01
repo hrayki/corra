@@ -95,7 +95,7 @@ async fn a_machine_asleep_pays_only_its_disk_where_the_provider_bills_it() {
         MachineStatus::Asleep,
     )
     .await;
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     c.execute(
         "UPDATE machine_usage SET start_at = ?2, end_at = ?3 WHERE machine = ?1 AND state = 'asleep'",
         rusqlite::params![id.to_string(), T0, T0 + HOUR],
@@ -150,7 +150,7 @@ async fn an_awake_machine_survives_a_hub_restart_without_losing_or_doubling_its_
     let expected =
         pricing::machine_cost("modal", Some("vm"), "4x8", None, None, false, HOUR).unwrap();
     assert!((got.machines[0].usd - expected).abs() < 1e-12);
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     let rows: i64 = c
         .query_row(
             "SELECT COUNT(*) FROM machine_usage WHERE machine = ?1",
@@ -217,7 +217,7 @@ async fn machines_cost_what_the_provider_billed_shared_by_what_each_could_have_u
     assert!(before.machines.iter().all(|m| m.at_most && !m.billed));
 
     let bill = |hour: i64, usd: f64| {
-        rusqlite::Connection::open(&path)
+        corra_core::packed::open(&path)
             .unwrap()
             .execute(
                 "INSERT INTO machine_bills (provider, hour, usd) VALUES ('modal', ?1, ?2)",
@@ -273,7 +273,7 @@ async fn a_free_machine_shows_no_cost_and_neither_do_its_newest_hours() {
     .await;
     db.set_machine_awake(first, Some(T0)).await.unwrap();
     db.set_machine_awake(second, Some(T0 + HOUR)).await.unwrap();
-    let c = rusqlite::Connection::open(&path).unwrap();
+    let c = corra_core::packed::open(&path).unwrap();
     c.execute(
         "UPDATE machine_usage SET end_at = ?2 WHERE machine = ?1",
         rusqlite::params![first.to_string(), T0 + 2 * HOUR],
@@ -360,7 +360,7 @@ async fn reading_bills_skips_long_idle_gaps_and_unchanged_bills_keep_usage_cache
     hub.providers().add(biller.clone());
     let id = machine(hub.db(), "box", "modal", "vm", "4x8", MachineStatus::Asleep).await;
     let path = dir.path().join("corra.db");
-    rusqlite::Connection::open(&path)
+    corra_core::packed::open(&path)
         .unwrap()
         .execute(
             "INSERT INTO machine_usage (machine, provider, kind, size, state, start_at, end_at)
@@ -381,7 +381,7 @@ async fn reading_bills_skips_long_idle_gaps_and_unchanged_bills_keep_usage_cache
     biller.asked.lock().unwrap().clear();
 
     let rev = || -> i64 {
-        rusqlite::Connection::open(&path)
+        corra_core::packed::open(&path)
             .unwrap()
             .query_row("SELECT revision FROM usage_revision", [], |r| r.get(0))
             .unwrap()

@@ -549,6 +549,11 @@ async fn make_the_schema_fixture() {
     )
     .await
     .unwrap();
+    let long = super::session_files::said("t1:long", &"it goes on and on. ".repeat(300));
+    let long = serde_json::from_value(long).unwrap();
+    hub.append(lead.id, None, 1_764_000_003_500, long)
+        .await
+        .unwrap();
     super::session_files::save_file(&hub, lead.id, "s.jsonl", b"{}\n").await;
     let packed = b"{\"said\":\"again\"}\n".repeat(5000);
     super::session_files::save_file(&hub, lead.id, "packed.db", &packed).await;
@@ -619,7 +624,7 @@ async fn make_the_schema_fixture() {
         std::fs::remove_dir_all(&blobs).unwrap();
     }
     copy_tree(&dir.path().join("blobs"), &blobs);
-    let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let c = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     c.execute(
         "INSERT INTO tool_calls_to_upgrade (thread) VALUES (?1)",
         [lead.id.to_string()],

@@ -920,6 +920,16 @@ cache of a 64th of the box's memory (2 to 64 MiB each). The hub and the runner r
 its memory (the cgroup's limit when it has one), in `crates/corra-host`. `/healthz`, the app's pings and the lease
 renewal never touch the database.
 
+Events are most of the database, and most of their text is a few long tool outputs, so each event of 1 KiB or more that
+zstd makes at least a quarter smaller is stored that way, row by row. The table's `packed` column holds the text or its
+zstd bytes, written through the SQL function `pack`, and `data` is a virtual column that reads either as text, so every
+query, search and fork asks for `data` and never sees the difference. Both functions are in `corra-core` (`packed.rs`)
+and registered on each connection; the computer's copy keeps its events the same way. Another tool, like the `sqlite3`
+shell, can read every other column but needs an `unpack` function to read `data`, to check the file's integrity or to
+VACUUM it; Litestream copies pages and doesn't. Events from before this are packed in the background after a start,
+about 1 MiB of text per transaction with a pause after each, so other writes and Litestream keep up; a stop goes on at
+the next start.
+
 Large bytes live in a blob store instead: immutable objects named by their sha256, under `<prefix>/blobs/` in the bucket
 when there is one, otherwise in `blobs/` in the data folder. Each image an agent got is there twice, as the agent got it
 and as a thumbnail; the runner sends both the way it sends session-file chunks, before the event that names them, and
@@ -966,15 +976,15 @@ and up to the whole pool for one large event, so the move goes past the budget o
 it. Images are taken out on a blocking thread, not the async ones. Resuming a thread that hasn't moved yet first moves
 that thread's session files, and opening or reading it first moves its images; their transfers go ahead of the
 background move's, and while anyone waits the move runs at their priority so the part in flight finishes. Each chunk is
-in the store before its old rows go. Every 10 minutes, when more than half the database file, and at least 64 MiB, is
-free, the hub gives the space back. A file on incremental auto-vacuum, as new databases are, frees its pages in steps
-that each stop after 100 ms, with writes going on between them. An older file first needs one VACUUM, which holds every
-write until it ends (about 20 seconds for a 1.8 GB file on one CPU), so the hub waits until every thread has moved, no
-turn is running on a connected machine and the app hasn't been used for 10 minutes; a turn left showing on a machine
-that's away can't write, so it doesn't hold the shrink back. A hub that is never that quiet stops waiting for the move
-and the app after the shrink has been due for a day, and for turns after three; the count starts again whenever no
-shrink is needed. A VACUUM that fails starts that count again too, and the next one waits an hour, twice as long after
-each further failure, up to a day. That VACUUM also switches the file to incremental auto-vacuum.
+in the store before its old rows go. Every 10 minutes, when more than a quarter of the database file, and at least 64
+MiB, is free, the hub gives the space back. A file on incremental auto-vacuum, as new databases are, frees its pages in
+steps that each stop after 100 ms, with writes going on between them. An older file first needs one VACUUM, which holds
+every write until it ends (about 20 seconds for a 1.8 GB file on one CPU), so the hub waits until every thread has
+moved, no turn is running on a connected machine and the app hasn't been used for 10 minutes; a turn left showing on a
+machine that's away can't write, so it doesn't hold the shrink back. A hub that is never that quiet stops waiting for
+the move and the app after the shrink has been due for a day, and for turns after three; the count starts again whenever
+no shrink is needed. A VACUUM that fails starts that count again too, and the next one waits an hour, twice as long
+after each further failure, up to a day. That VACUUM also switches the file to incremental auto-vacuum.
 
 Once an hour the hub packs session files, because transcripts repeat themselves megabytes apart: a chunk compressed
 alone keeps about half its size, 8 MiB of them together about a quarter. A pack is one zstd blob with up to 128 chunks

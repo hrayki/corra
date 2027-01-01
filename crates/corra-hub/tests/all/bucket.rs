@@ -354,7 +354,7 @@ struct Old {
 async fn old_thread(fake: &Arc<FakeBucket>, db_parts: usize, images: usize) -> Old {
     let dir = fixture_of("corra-v28.db");
     let db = dir.path().join("corra.db");
-    let id: String = rusqlite::Connection::open(&db)
+    let id: String = corra_core::packed::open(&db)
         .unwrap()
         .query_row(
             "SELECT id FROM threads WHERE title = 'lead the fixture work'",
@@ -421,7 +421,7 @@ fn same_files(fake: &FakeBucket, listed: &[SessionFile], old: &Old) {
 }
 
 fn count(old: &Old, sql: &str) -> i64 {
-    rusqlite::Connection::open(old.dir.path().join("corra.db"))
+    corra_core::packed::open(old.dir.path().join("corra.db"))
         .unwrap()
         .query_row(sql, [&old.id], |r| r.get(0))
         .unwrap()
@@ -709,7 +709,7 @@ async fn a_reader_slower_than_two_minutes_still_gets_the_whole_blob_from_the_buc
 }
 
 fn blob_rows(old: &Old, sha: &str) -> i64 {
-    rusqlite::Connection::open(old.dir.path().join("corra.db"))
+    corra_core::packed::open(old.dir.path().join("corra.db"))
         .unwrap()
         .query_row("SELECT COUNT(*) FROM blobs WHERE sha256 = ?1", [sha], |r| {
             r.get(0)
@@ -798,7 +798,7 @@ async fn old_and_unrecorded(
 ) -> (Vec<u8>, String, Arc<tokio::sync::Semaphore>) {
     let bytes = noise(1000, seed);
     let sha = old.hub.put_blob(bytes.clone()).await.unwrap();
-    rusqlite::Connection::open(old.dir.path().join("corra.db"))
+    corra_core::packed::open(old.dir.path().join("corra.db"))
         .unwrap()
         .execute("DELETE FROM blobs WHERE sha256 = ?1", [&sha])
         .unwrap();

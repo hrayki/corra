@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
+import { openDatabase } from "../database.ts";
 import { App } from "./app.ts";
 import { Cloud } from "./cloud.ts";
 import { Computer } from "./computer.ts";
@@ -217,7 +218,7 @@ export class World {
   }
 
   db<T>(read: (db: DatabaseSync) => T): T {
-    const db = new DatabaseSync(path.join(this.hub.data, "corra.db"), {
+    const db = openDatabase(path.join(this.hub.data, "corra.db"), {
       readOnly: true,
       timeout: 10_000,
     });

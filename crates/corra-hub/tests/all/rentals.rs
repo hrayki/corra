@@ -72,7 +72,7 @@ impl Desk {
     }
 
     fn set(&self, sql: &'static str, at: i64) {
-        let c = rusqlite::Connection::open(self.dir.join("corra.db")).unwrap();
+        let c = corra_core::packed::open(self.dir.join("corra.db")).unwrap();
         c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
         c.execute(sql, [at]).unwrap();
     }

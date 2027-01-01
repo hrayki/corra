@@ -299,7 +299,7 @@ pub(super) fn open_copy(data_dir: &Path) -> Copy {
 }
 
 pub(super) fn copy_conn(data_dir: &Path) -> rusqlite::Connection {
-    let conn = rusqlite::Connection::open(copy_path(data_dir)).unwrap();
+    let conn = corra_core::packed::open(copy_path(data_dir)).unwrap();
     conn.busy_timeout(Duration::from_secs(5)).unwrap();
     conn
 }
@@ -447,7 +447,7 @@ pub(super) fn insert_copy_event(
 ) {
     copy_conn(data_dir)
         .execute(
-            "INSERT OR IGNORE INTO events(thread, seq, ts, kind, data, runner_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR IGNORE INTO events(thread, seq, ts, kind, packed, runner_seq) VALUES (?1, ?2, ?3, ?4, pack(?5), ?6)",
             rusqlite::params![
                 thread.to_string(),
                 seq,

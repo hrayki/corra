@@ -2,20 +2,84 @@ use std::collections::{HashMap, VecDeque};
 
 use anyhow::{Context, Result, bail};
 use axum::body::Bytes;
+use corra_core::packed::WORTH_PACKING;
 use corra_host::{Load, Priority, packs};
 use corra_proto::files::{CHUNK, InPack, PACK};
 use futures_util::TryStreamExt;
+use rusqlite::{Connection, params};
 
 use super::{Hub, blobs};
 use crate::blobs::{Content, sha256_hex};
 use crate::session_files::{self as files, Stretch};
 
 const QUIET_MS: i64 = 24 * 3600 * 1000;
+const EVENTS_AT_ONCE: i64 = 1 << 20;
+const BETWEEN_EVENTS: std::time::Duration = std::time::Duration::from_millis(25);
 
 #[derive(Default)]
 pub(super) struct Unpacked(tokio::sync::Mutex<VecDeque<(String, Bytes)>>);
 
+fn pack_events(c: &Connection, thread: &str, after: i64) -> rusqlite::Result<Option<i64>> {
+    let last: Option<i64> = c
+        .prepare_cached(
+            "SELECT seq, octet_length(packed) FROM events
+             WHERE thread = ?1 AND seq > ?2 AND typeof(packed) = 'text' AND octet_length(packed) >= ?3 ORDER BY seq",
+        )?
+        .query_map(params![thread, after, WORTH_PACKING], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .scan(0, |bytes, row| {
+            (*bytes < EVENTS_AT_ONCE).then(|| {
+                row.map(|(seq, size)| {
+                    *bytes += size;
+                    seq
+                })
+            })
+        })
+        .last()
+        .transpose()?;
+    match last {
+        Some(last) => c
+            .prepare_cached(
+                "UPDATE events SET packed = pack(packed)
+                 WHERE thread = ?1 AND seq > ?2 AND seq <= ?3 AND typeof(packed) = 'text' AND octet_length(packed) >= ?4",
+            )?
+            .execute(params![thread, after, last, WORTH_PACKING])?,
+        None => c.execute("DELETE FROM events_to_pack WHERE thread = ?1", [thread])?,
+    };
+    Ok(last)
+}
+
 impl Hub {
+    pub async fn pack_old_events(&self) -> Result<()> {
+        let shutdown = self.subscribe_shutdown();
+        let waiting: Vec<String> = self
+            .db
+            .read(|c| {
+                c.prepare("SELECT thread FROM events_to_pack ORDER BY thread")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()
+            })
+            .await?;
+        for thread in &waiting {
+            let mut after = Some(0);
+            while let Some(seq) = after {
+                if *shutdown.borrow() {
+                    return Ok(());
+                }
+                let thread = thread.clone();
+                after = self.db.write(move |c| pack_events(c, &thread, seq)).await?;
+                if after.is_some() {
+                    tokio::time::sleep(BETWEEN_EVENTS).await;
+                }
+            }
+        }
+        if !waiting.is_empty() {
+            tracing::info!("packed the events of {} threads", waiting.len());
+        }
+        Ok(())
+    }
+
     pub async fn pack_session_files(&self, now: i64) -> Result<usize> {
         self.unpacked.0.lock().await.clear();
         let shutdown = self.subscribe_shutdown();

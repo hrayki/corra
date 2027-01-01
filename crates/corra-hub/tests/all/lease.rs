@@ -208,13 +208,13 @@ async fn a_hub_starts_though_the_bucket_fails_for_a_moment() {
 }
 
 fn a_database(path: &std::path::Path, says: &str) {
-    let c = rusqlite::Connection::open(path).unwrap();
+    let c = corra_core::packed::open(path).unwrap();
     c.execute_batch("CREATE TABLE said (what TEXT)").unwrap();
     c.execute("INSERT INTO said VALUES (?1)", [says]).unwrap();
 }
 
 fn said(path: &std::path::Path) -> String {
-    let c = rusqlite::Connection::open(path).unwrap();
+    let c = corra_core::packed::open(path).unwrap();
     c.query_row("SELECT what FROM said", [], |r| r.get(0))
         .unwrap()
 }

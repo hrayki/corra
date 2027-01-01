@@ -407,7 +407,7 @@ fn settle_interrupted_uses_the_latest_placed_runner_seq_past_many_events() {
     let conn = copy_conn(&data);
     let tx = conn.unchecked_transaction().unwrap();
     tx.execute(
-        "INSERT INTO events(thread, seq, ts, kind, data, runner_seq) VALUES (?1, 1, 1, 'turn_started', ?2, 5)",
+        "INSERT INTO events(thread, seq, ts, kind, packed, runner_seq) VALUES (?1, 1, 1, 'turn_started', ?2, 5)",
         rusqlite::params![
             cut.to_string(),
             serde_json::to_string(&Event::TurnStarted {
@@ -427,7 +427,7 @@ fn settle_interrupted_uses_the_latest_placed_runner_seq_past_many_events() {
     .unwrap();
     for seq in 2..=201 {
         tx.execute(
-            "INSERT INTO events(thread, seq, ts, kind, data, runner_seq) VALUES (?1, ?2, ?2, 'notice', ?3, NULL)",
+            "INSERT INTO events(thread, seq, ts, kind, packed, runner_seq) VALUES (?1, ?2, ?2, 'notice', ?3, NULL)",
             rusqlite::params![cut.to_string(), seq, notice],
         )
         .unwrap();
@@ -481,7 +481,7 @@ fn an_old_local_store_cannot_smuggle_an_unsafe_session_id() {
     })
     .unwrap();
     {
-        let c = rusqlite::Connection::open(data.join("local.db")).unwrap();
+        let c = corra_core::packed::open(data.join("local.db")).unwrap();
         c.execute_batch(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE threads (

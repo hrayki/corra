@@ -53,7 +53,7 @@ async fn thread(hub: &HubRef) -> Thread {
 }
 
 fn hold_write_lock(dir: &std::path::Path, for_ms: u64) -> std::thread::JoinHandle<()> {
-    let other = rusqlite::Connection::open(dir.join("corra.db")).unwrap();
+    let other = corra_core::packed::open(dir.join("corra.db")).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     std::thread::spawn(move || {
         #[expect(

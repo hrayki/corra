@@ -1,6 +1,6 @@
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import type { StoredEvent } from "../../../web/src/proto/StoredEvent.ts";
+import { openDatabase } from "../database.ts";
 import { answerAll, busy, openRequests, say } from "./actions.ts";
 import { until, type World } from "./world.ts";
 
@@ -38,7 +38,7 @@ export async function questionsSurvive(w: World) {
   const before = asked.map((t) => [...openRequests(eventsOf(w, t)).keys()]);
 
   await w.hub.stop("SIGTERM");
-  const db = new DatabaseSync(path.join(w.hub.data, "corra.db"));
+  const db = openDatabase(path.join(w.hub.data, "corra.db"));
   for (const t of asked)
     db.prepare(
       "UPDATE threads SET updated_at = updated_at - 3600000 WHERE id = ?",

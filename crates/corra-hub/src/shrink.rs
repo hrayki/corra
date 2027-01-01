@@ -136,7 +136,7 @@ async fn shrink_with(
     rewrite: impl std::future::Future<Output = Result<Duration>>,
 ) -> Result<Shrink> {
     let at = db.read(space).await?;
-    if at.free * at.page < SHRINK_FROM || at.free * 2 < at.pages {
+    if at.free * at.page < SHRINK_FROM || at.free * 4 < at.pages {
         if at.due {
             db.write(|c| due_from(c, None)).await?;
         }

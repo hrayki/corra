@@ -239,7 +239,7 @@ async fn a_queued_message_that_cannot_be_sent_now_stays_in_the_queue() {
     hub.send(thread, text("first"), None, true).await.unwrap();
     hub.send(thread, text("second"), None, true).await.unwrap();
     let first = hub.queued(thread).await[0].id.clone();
-    let side = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let side = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     side.execute_batch(
         "CREATE TRIGGER full BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",
     )

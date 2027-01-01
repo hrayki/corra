@@ -244,7 +244,7 @@ async fn the_sweep_leaves_a_machine_alone_while_it_wakes() {
         .await
         .unwrap();
     let day_ago = now_ms() - 24 * 3600 * 1000;
-    rusqlite::Connection::open(dir.path().join("corra.db"))
+    corra_core::packed::open(dir.path().join("corra.db"))
         .unwrap()
         .execute(
             "UPDATE machines SET created_at = ?1 WHERE id = ?2",
@@ -521,7 +521,7 @@ async fn machines(hub: &HubRef) -> usize {
 }
 
 fn age(dir: &std::path::Path, m: MachineId, ms: i64) {
-    rusqlite::Connection::open(dir.join("corra.db"))
+    corra_core::packed::open(dir.join("corra.db"))
         .unwrap()
         .execute(
             "UPDATE machines SET created_at = ?1 WHERE id = ?2",
@@ -1491,7 +1491,7 @@ async fn a_lost_machine_is_put_to_sleep_not_deleted_or_only_marked_asleep() {
                 .await
                 .unwrap();
         }
-        rusqlite::Connection::open(dir.path().join("corra.db"))
+        corra_core::packed::open(dir.path().join("corra.db"))
             .unwrap()
             .execute(
                 "UPDATE machines SET last_seen = ?1 WHERE id = ?2",
@@ -1839,7 +1839,7 @@ async fn deleting_a_machine_while_its_create_is_in_flight_leaves_no_instance_or_
         "the in-flight instance was never deleted: {:?}",
         fake.calls.lock().unwrap()
     );
-    let open: i64 = rusqlite::Connection::open(dir.path().join("corra.db"))
+    let open: i64 = corra_core::packed::open(dir.path().join("corra.db"))
         .unwrap()
         .query_row(
             "SELECT COUNT(*) FROM machine_usage WHERE machine = ?1 AND end_at IS NULL",

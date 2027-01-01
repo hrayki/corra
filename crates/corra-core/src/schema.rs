@@ -47,8 +47,9 @@ CREATE TABLE events (
     seq INTEGER NOT NULL,
     ts INTEGER NOT NULL,
     kind TEXT NOT NULL,
-    data TEXT NOT NULL,
+    packed TEXT NOT NULL,
     runner_seq INTEGER,
+    {DATA},
     PRIMARY KEY (thread, seq)
 ) WITHOUT ROWID;
 CREATE INDEX events_by_kind ON events(thread, kind, seq);
@@ -85,5 +86,5 @@ CREATE INDEX waits_by_waiter ON waits(waiter);
 "#;
 
 pub fn create(c: &Connection) -> rusqlite::Result<()> {
-    c.execute_batch(SCHEMA)
+    c.execute_batch(&SCHEMA.replace("{DATA}", crate::packed::DATA_COLUMN))
 }

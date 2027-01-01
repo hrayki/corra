@@ -99,11 +99,11 @@ fn insert_event(
         )?;
     }
     tx.execute(
-        "INSERT INTO events(thread, seq, ts, kind, data, runner_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO events(thread, seq, ts, kind, packed, runner_seq) VALUES (?1, ?2, ?3, ?4, pack(?5), ?6)
          ON CONFLICT(thread, seq) DO UPDATE SET
            ts = excluded.ts,
            kind = excluded.kind,
-           data = excluded.data,
+           packed = excluded.packed,
            runner_seq = excluded.runner_seq",
         params![id, seq, ts, kind, data, runner_seq],
     )?;
@@ -323,8 +323,8 @@ impl Copy {
             corra_host::private::dir(parent)?;
         }
         corra_host::private::database(path)?;
-        let mut conn =
-            Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut conn = corra_core::packed::open(path)
+            .with_context(|| format!("opening {}", path.display()))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -368,7 +368,7 @@ impl Copy {
     }
 
     pub fn in_memory() -> Result<Copy> {
-        let mut conn = Connection::open_in_memory()?;
+        let mut conn = corra_core::packed::open(":memory:")?;
         super::schema::migrate(&mut conn)?;
         Ok(Copy {
             conn: Arc::new(Mutex::new(conn)),

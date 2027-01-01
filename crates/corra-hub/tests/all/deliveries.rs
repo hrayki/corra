@@ -220,7 +220,7 @@ async fn messages_waiting_with_an_old_inline_image_read_back_after_the_update() 
         },
     ])
     .to_string();
-    let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let c = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     c.execute(
         "INSERT INTO queue (thread, id, input, at) VALUES (?1, 'q1', ?2, 1)",
         rusqlite::params![thread.to_string(), old],

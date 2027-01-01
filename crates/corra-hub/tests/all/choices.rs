@@ -160,7 +160,7 @@ async fn a_new_model_reaches_every_app_and_names_the_agent_version_it_needs() {
 #[tokio::test]
 async fn the_models_an_older_hub_last_saw_are_there_before_any_machine_wakes() {
     let dir = super::schema::fixture_of("corra-v64.db");
-    let old = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let old = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     let last = serde_json::to_string(&super::schema_fixture::fixture_session(None)).unwrap();
     old.execute(
         "INSERT INTO events (thread, seq, ts, kind, data)

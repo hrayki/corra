@@ -298,7 +298,7 @@ async fn an_event_the_hub_never_acked_outlives_a_restart_and_goes_once_it_is_ack
     );
     r.log.acked(thread, 2);
     assert!(unsent_all(&r.log).is_empty());
-    let c = rusqlite::Connection::open(dir.path().join("events.db")).unwrap();
+    let c = corra_core::packed::open(dir.path().join("events.db")).unwrap();
     let rows: i64 = c
         .query_row("SELECT COUNT(*) FROM event_queue", [], |r| r.get(0))
         .unwrap();
@@ -643,9 +643,9 @@ fn a_gapped_ack_stays_visible_to_the_client_until_the_copy_has_it() {
     let mut r = test_runner(dir.path());
     let copy = r.log.copy().unwrap().clone();
     copy.seed_thread(&local_thread(thread)).unwrap();
-    let conn = rusqlite::Connection::open(dir.path().join("copy.db")).unwrap();
+    let conn = corra_core::packed::open(dir.path().join("copy.db")).unwrap();
     conn.execute(
-        "INSERT INTO events(thread, seq, ts, kind, data, runner_seq) VALUES (?1, 1, 1, 'notice', ?2, 1)",
+        "INSERT INTO events(thread, seq, ts, kind, packed, runner_seq) VALUES (?1, 1, 1, 'notice', ?2, 1)",
         rusqlite::params![
             thread.to_string(),
             serde_json::to_string(&notice_event("already in copy")).unwrap()
@@ -768,7 +768,7 @@ fn notice_text(event: &Event) -> String {
 }
 
 fn fail_seq(db: &std::path::Path, seq: i64, on: bool) {
-    let conn = rusqlite::Connection::open(db).unwrap();
+    let conn = corra_core::packed::open(db).unwrap();
     conn.busy_timeout(Duration::from_secs(5)).unwrap();
     if on {
         conn.execute(

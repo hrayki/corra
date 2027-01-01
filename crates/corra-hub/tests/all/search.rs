@@ -282,7 +282,7 @@ async fn only_what_people_and_agents_said_is_found_and_each_message_once() {
 }
 
 fn words_kept(dir: &std::path::Path) -> (i64, i64) {
-    let c = rusqlite::Connection::open(dir.join("corra.db")).unwrap();
+    let c = corra_core::packed::open(dir.join("corra.db")).unwrap();
     let count = |sql: &str| c.query_row(sql, [], |r| r.get(0)).unwrap();
     (
         count("SELECT COUNT(*) FROM search_words"),
@@ -351,7 +351,7 @@ async fn messages_from_before_the_index_are_found_once_it_catches_up_and_results
         )
         .unwrap();
     };
-    let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let c = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     behind(&c);
     let found = find(&hub, "narwhal").await;
     assert!(found.threads.is_empty());
@@ -369,7 +369,7 @@ async fn messages_from_before_the_index_are_found_once_it_catches_up_and_results
         .unwrap()
         .remove(0);
     hub.db().delete_events_after(t, during.0 - 1).await.unwrap();
-    let mut writer = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let mut writer = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     let tx = writer.transaction().unwrap();
     assert!(
         !corra_hub::search::index::keep(&tx, &batch).unwrap(),
@@ -387,10 +387,10 @@ async fn an_unreadable_event_or_a_broken_index_never_holds_up_the_log() {
     let hub = hub(dir.path()).await;
     let p = project(&hub, "orchard").await;
     let t = thread(&hub, p, "Torn").await;
-    let c = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let c = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     let id = new_id().to_string();
     add(&hub, t, asks(&id, "torn")).await;
-    c.execute("UPDATE events SET data = '{\"kind' WHERE seq = 1", [])
+    c.execute("UPDATE events SET packed = '{\"kind' WHERE seq = 1", [])
         .unwrap();
     let echo =
         json!({ "type": "user_message", "content": [{ "type": "text", "text": "the pangolin" }] });
@@ -527,7 +527,7 @@ async fn search_as_if(
 ) -> FoundThreads {
     let mut among = hub.db().threads().await.unwrap();
     among.retain(|t| !hidden.contains(&t.id));
-    let c = rusqlite::Connection::open(dir.join("corra.db")).unwrap();
+    let c = corra_core::packed::open(dir.join("corra.db")).unwrap();
     search(
         &c,
         &among,

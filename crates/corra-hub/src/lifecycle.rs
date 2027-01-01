@@ -140,6 +140,11 @@ pub async fn spawn(hub: Arc<Hub>) {
     once(&hub, Duration::from_secs(5), |hub| async move {
         hub.keep_messages_indexed().await;
     });
+    once(&hub, Duration::from_secs(30), |hub| async move {
+        if let Err(e) = hub.pack_old_events().await {
+            tracing::warn!("couldn't pack old events; the next start goes on: {e:#}");
+        }
+    });
     let moved = Arc::new(std::sync::atomic::AtomicBool::new(false));
     every(
         &hub,

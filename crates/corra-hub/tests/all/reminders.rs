@@ -193,7 +193,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
     .await
     .unwrap();
     let due_at = due(&fourth);
-    let side = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    let side = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
     side.execute_batch(&format!(
         "CREATE TRIGGER keep_reminders BEFORE DELETE ON reminders WHEN old.id = '{}' \
          BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END;",

@@ -1,10 +1,10 @@
 use corra_hub::db::{Checkpoints, Db};
 
-type TableShape = Vec<(i64, String, String, i64, Option<String>, i64)>;
+type TableShape = Vec<(i64, String, String, i64, Option<String>, i64, i64)>;
 type IndexShape = Vec<(String, i64, String, i64, Vec<(i64, i64, Option<String>)>)>;
 
 fn table_shape(c: &rusqlite::Connection, table: &str) -> TableShape {
-    c.prepare(&format!("PRAGMA table_info(\"{table}\")"))
+    c.prepare(&format!("PRAGMA table_xinfo(\"{table}\")"))
         .unwrap()
         .query_map([], |r| {
             Ok((
@@ -14,6 +14,7 @@ fn table_shape(c: &rusqlite::Connection, table: &str) -> TableShape {
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
             ))
         })
         .unwrap()
@@ -48,8 +49,8 @@ fn table_indexes(c: &rusqlite::Connection, table: &str) -> IndexShape {
 async fn a_copy_schema_has_exactly_the_hub_tables_corra_core_uses() {
     let dir = tempfile::tempdir().unwrap();
     let hub = Db::open(&dir.path().join("corra.db"), Checkpoints::Sqlite, || {}).unwrap();
-    let hub_conn = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
-    let copy = rusqlite::Connection::open_in_memory().unwrap();
+    let hub_conn = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
+    let copy = corra_core::packed::open(":memory:").unwrap();
     corra_core::schema::create(&copy).unwrap();
     for table in [
         "threads",

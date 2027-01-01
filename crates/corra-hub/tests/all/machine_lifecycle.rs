@@ -150,7 +150,7 @@ async fn orphans_do_not_destroy_a_live_machine_when_its_ref_cannot_be_read() {
         .await
         .unwrap();
     {
-        let conn = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+        let conn = corra_core::packed::open(dir.path().join("corra.db")).unwrap();
         conn.busy_timeout(Duration::from_secs(5)).unwrap();
         conn.execute_batch(
             "ALTER TABLE machines RENAME COLUMN provider_ref TO provider_ref_hidden",

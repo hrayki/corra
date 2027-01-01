@@ -100,7 +100,7 @@ pub(crate) async fn heard_once_quiet(ws: &mut Ws) -> Vec<String> {
 }
 
 pub(crate) fn db_file(data: &std::path::Path) -> rusqlite::Connection {
-    let c = rusqlite::Connection::open(data.join("corra.db")).unwrap();
+    let c = corra_core::packed::open(data.join("corra.db")).unwrap();
     c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
     c
 }

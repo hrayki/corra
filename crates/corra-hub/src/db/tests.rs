@@ -17,7 +17,7 @@ fn cost(t: &app::UsageTotals) -> f64 {
 async fn usage_fixture(db: &Db, path: &Path, now: i64) -> (ThreadId, ThreadId, ThreadId) {
     let hour = 3_600_000;
     let (project, a, b, c) = (new_id(), new_id(), new_id(), new_id());
-    let conn = Connection::open(path).unwrap();
+    let conn = corra_core::packed::open(path).unwrap();
     conn.execute(
         "INSERT INTO model_prices(provider, model, input, output, cache_read, cache_write) VALUES ('google', 'gemini-4-neon', 3.0, 15.0, 0.15, 3.0)",
         [],
@@ -258,7 +258,7 @@ async fn a_title_call_counts_in_the_cost_but_not_as_a_turn() {
     let (a, _, _) = usage_fixture(&db, &path, now_ms()).await;
     let before = usage(&db, app::UsageRange::All).await.totals;
     crate::usage_stats::record_aside(
-        &Connection::open(&path).unwrap(),
+        &corra_core::packed::open(&path).unwrap(),
         a,
         now_ms(),
         AgentKind::Claude,
@@ -378,7 +378,7 @@ async fn exa_and_machine_spend_group_and_clip_to_the_range() {
     let day = 24 * hour;
     let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
     let (a, b, _) = usage_fixture(&db, &path, now).await;
-    let conn = Connection::open(&path).unwrap();
+    let conn = corra_core::packed::open(&path).unwrap();
     let project: String = conn
         .query_row(
             "SELECT project FROM threads WHERE id = ?1",
@@ -510,7 +510,7 @@ async fn a_large_write_leaves_only_a_small_write_ahead_log() {
         };
         db.set_skill("big", vec![big], u64::MAX).await.unwrap();
         if mode == Checkpoints::Litestream {
-            let checkpointer = Connection::open(&path).unwrap();
+            let checkpointer = corra_core::packed::open(&path).unwrap();
             checkpointer
                 .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))
                 .unwrap();
@@ -567,7 +567,7 @@ async fn a_stored_failure_reads_back_in_plain_words_and_keeps_its_raw_text() {
     let path = dir.path().join("corra.db");
     let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
     let (project, thread) = (new_id(), new_id());
-    let conn = Connection::open(&path).unwrap();
+    let conn = corra_core::packed::open(&path).unwrap();
     conn.execute(
         "INSERT INTO projects(id, name, provider, size, created_at) VALUES (?1, 'corra', 'modal', '4x8', 1)",
         [project.to_string()],
@@ -580,7 +580,7 @@ async fn a_stored_failure_reads_back_in_plain_words_and_keeps_its_raw_text() {
     .unwrap();
     let raw = "unexpected status 429 Too Many Requests: Rate limit reached for gpt-5.5";
     conn.execute(
-        "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, 1, 1, 'turn_completed', ?2)",
+        "INSERT INTO events(thread, seq, ts, kind, packed) VALUES (?1, 1, 1, 'turn_completed', ?2)",
         params![
             thread.to_string(),
             serde_json::json!({ "kind": "turn_completed", "turn": "t1", "outcome": "failed", "error": raw })
@@ -589,7 +589,7 @@ async fn a_stored_failure_reads_back_in_plain_words_and_keeps_its_raw_text() {
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, 2, 2, 'turn_completed', ?2)",
+        "INSERT INTO events(thread, seq, ts, kind, packed) VALUES (?1, 2, 2, 'turn_completed', ?2)",
         params![
             thread.to_string(),
             serde_json::json!({ "kind": "turn_completed", "turn": "t2", "outcome": "failed", "error": "the sandbox said no" }).to_string()
@@ -653,7 +653,7 @@ fn a_thread_to_count(dir: &Path) -> (Db, Connection, ThreadId) {
     let path = dir.join("corra.db");
     let db = Db::open(&path, Checkpoints::Sqlite, || {}).unwrap();
     let (project, thread) = (new_id(), new_id());
-    let conn = Connection::open(&path).unwrap();
+    let conn = corra_core::packed::open(&path).unwrap();
     conn.execute(
         "INSERT INTO projects(id, name, provider, size, created_at) VALUES (?1, 'corra', 'modal', '4x8', 1)",
         [project.to_string()],
@@ -692,7 +692,7 @@ fn said(conn: &Connection, thread: ThreadId, seq: i64, image: bool) {
         .unwrap(),
     };
     conn.execute(
-        "INSERT INTO events(thread, seq, ts, kind, data) VALUES (?1, ?2, 1, 'item_completed', ?3)",
+        "INSERT INTO events(thread, seq, ts, kind, packed) VALUES (?1, ?2, 1, 'item_completed', ?3)",
         params![
             thread.to_string(),
             seq,
