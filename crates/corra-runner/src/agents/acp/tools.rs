@@ -15,6 +15,7 @@ pub(super) struct Tool {
     pub(super) name: String,
     pub(super) input: Value,
     pub(super) output: String,
+    pub(super) images: Vec<InputPart>,
     pub(super) subagent: Option<Subagent>,
 }
 
@@ -31,6 +32,8 @@ pub(super) fn tool_name(kind: &str, call: &Value) -> String {
         "switch_mode" => "SwitchMode".into(),
         _ => call["title"]
             .as_str()
+            .filter(|t| t.strip_prefix("Run ") != call["name"].as_str())
+            .or(call["name"].as_str())
             .filter(|t| !t.is_empty())
             .map_or_else(|| "Tool".into(), canonical_tool_name),
     }
@@ -57,6 +60,11 @@ pub(super) fn tool_input(kind: &str, call: &Value) -> Value {
                 .or_else(|| input["CommandLine"].as_str())
                 .or(title)
                 .map(String::from);
+            if let Some(said) = input["toolSummary"].as_str().map(String::from)
+                && input["description"].is_null()
+            {
+                input["description"] = json!(said);
+            }
             if let Some(c) = cmd {
                 if let Some(t) = title
                     && t != c
@@ -149,6 +157,20 @@ pub(super) fn output_text(update: &Value) -> String {
     out.join("\n")
 }
 
+pub(super) fn exit_code(u: &Value) -> i64 {
+    let raw = &u["rawOutput"];
+    [&raw["exit_code"], &raw["metadata"]["exit"]]
+        .into_iter()
+        .find_map(Value::as_i64)
+        .unwrap_or(0)
+}
+
+pub(super) fn only_adds(input: &Value) -> bool {
+    input["changes"]
+        .as_array()
+        .is_some_and(|all| all.iter().all(|c| c["kind"]["type"] == "add"))
+}
+
 pub(super) fn tool_view(st: &State, kind: &str, u: &Value) -> (String, Value, Option<Subagent>) {
     let raw = &u["rawInput"];
     if let (Some(server), Some(tool)) = (raw["server"].as_str(), raw["tool"].as_str()) {
@@ -193,7 +215,11 @@ pub(super) fn tool_view(st: &State, kind: &str, u: &Value) -> (String, Value, Op
     if let Some(name) = mcp {
         return (name, input(), None);
     }
-    (tool_name(kind, u), tool_input(kind, u), None)
+    let (name, input) = (tool_name(kind, u), tool_input(kind, u));
+    if name == "Edit" && only_adds(&input) {
+        return ("Write".into(), input, None);
+    }
+    (name, input, None)
 }
 
 pub(super) fn mcp_args(agent: &dyn AcpAgent, name: &str, raw: &Value) -> Value {

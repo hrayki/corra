@@ -46,6 +46,7 @@ pub(super) struct State {
     pub(super) finish: Option<String>,
     pub(super) spent: Usage,
     pub(super) context: Option<u64>,
+    pub(super) compacts_from: Option<u64>,
     pub(super) compact_at: Option<u64>,
     pub(super) compact_next: Option<u64>,
     pub(super) asked_to_compact: bool,
@@ -94,6 +95,7 @@ impl State {
             finish: None,
             spent: Usage::default(),
             context: None,
+            compacts_from: None,
             compact_at: threshold,
             compact_next: threshold,
             asked_to_compact: false,
@@ -759,7 +761,7 @@ async fn deliver(
         && now >= at
     {
         server.post(&st.path("/compact"), json!({})).await?;
-        st.context = None;
+        st.compacts_from = st.context.take();
     }
     let (text, files) = said(input);
     if let Some((name, rest)) = &word

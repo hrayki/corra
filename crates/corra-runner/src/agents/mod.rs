@@ -6,6 +6,7 @@ pub mod claude;
 pub mod codex;
 pub mod mcp;
 pub mod opencode;
+pub mod pictures;
 mod record;
 #[cfg(test)]
 mod replay;
@@ -205,6 +206,7 @@ pub async fn bring(
         "~".to_string()
     };
     let dir = crate::paths::expand(&cwd);
+    let folder = dir.clone();
     let loaded = h
         .bring_in(Wanted {
             session: session.clone(),
@@ -228,11 +230,16 @@ pub async fn bring(
     } else {
         vec![]
     };
+    let mut history = fit(loaded.history, HISTORY_ROOM);
+    let shelf = crate::images::Shelf::here();
+    for (_, event) in &mut history {
+        pictures::show(event, session.agent, &folder, &shelf).await;
+    }
     Ok(Brought {
         cwd,
         title: loaded.title,
         updated_at: session.updated_at,
-        history: fit(loaded.history, HISTORY_ROOM),
+        history,
         files,
     })
 }
@@ -720,53 +727,6 @@ async fn take_image(
         share: share?,
     };
     Some(crate::images::take_one(want, shelf).await)
-}
-
-pub async fn show_read_image(
-    event: &mut Event,
-    agent: AgentKind,
-    folder: &std::path::Path,
-    shelf: &crate::images::Shelf,
-) {
-    let Event::ItemCompleted { item, .. } = event else {
-        return;
-    };
-    let ItemBody::ToolCall {
-        name,
-        input,
-        output: Some(output),
-        status: ToolStatus::Completed,
-        ..
-    } = &mut item.body
-    else {
-        return;
-    };
-    let Some(path) = input["file_path"].as_str() else {
-        return;
-    };
-    let file = folder.join(crate::paths::expand(path));
-    if name != "Read"
-        || !output.images.is_empty()
-        || !file.is_file()
-        || crate::images::sniff(&file).is_none()
-    {
-        return;
-    }
-    let limits = HarnessInfo::of(agent).images.limits;
-    let Some(share) = crate::images::share(&limits, &HeldImages::default(), 1) else {
-        return;
-    };
-    let want = crate::images::Wanted {
-        path: &file,
-        name: path.rsplit('/').next().unwrap_or(path),
-        shown_path: path,
-        limits: &limits,
-        share,
-    };
-    match crate::images::take_one(want, shelf).await {
-        Ok(image) => output.images.push(InputPart::StoredImage(image)),
-        Err(e) => tracing::debug!("couldn't show the image {path} an agent read: {e:#}"),
-    }
 }
 
 fn prepare_sends(ctx: &mut SessionCtx) -> Arc<tokio::sync::Notify> {

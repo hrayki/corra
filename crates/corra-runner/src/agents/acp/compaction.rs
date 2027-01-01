@@ -11,6 +11,7 @@ pub(super) struct Compacting {
     trigger: &'static str,
     before: Option<u64>,
     took: Option<u64>,
+    done: bool,
 }
 
 impl Compacting {
@@ -49,6 +50,7 @@ pub(super) fn on_compaction(ctx: &SessionCtx, st: &mut State, u: &Value) {
             },
             before: st.context,
             took: None,
+            done: false,
         };
         if status == "in_progress" {
             ctx.out.started(c.turn.clone(), c.item(None, None));
@@ -60,6 +62,7 @@ pub(super) fn on_compaction(ctx: &SessionCtx, st: &mut State, u: &Value) {
     };
     match status {
         "completed" => {
+            c.done = true;
             c.took = Some(c.began.elapsed().as_millis() as u64).filter(|ms| *ms > 0);
             ctx.out.completed(c.turn.clone(), c.item(None, None));
         }
@@ -75,31 +78,27 @@ pub(super) fn on_compaction(ctx: &SessionCtx, st: &mut State, u: &Value) {
 }
 
 pub(super) fn context_now(ctx: &SessionCtx, st: &mut State, used: u64) {
+    if used == 0 {
+        return;
+    }
     if let Some(before) = st.last_context.replace(used).filter(|b| used < b / 2) {
         st.fell_from = Some(before);
     }
     st.context = Some(used);
-    if let Some(c) = st.compaction.take_if(|c| c.took.is_some()) {
+    if let Some(c) = st.compaction.take_if(|c| c.done) {
         let after = Some(used).filter(|now| Some(*now) != c.before);
         ctx.out.completed(c.turn.clone(), c.item(after, None));
     }
 }
 
-pub(super) fn compacted_unsaid(ctx: &SessionCtx, st: &mut State, turn: &str) {
+pub(super) fn compacted_unsaid(ctx: &SessionCtx, st: &mut State, turn: &str, took: Option<u64>) {
     if st.agent.reports_compactions() || st.compaction_shown {
         return;
     }
     st.compactions_told += 1;
     let before = st.before_compacting;
     let after = st.context.filter(|now| Some(*now) != before);
-    show(
-        ctx,
-        format!("compact:{turn}"),
-        turn,
-        "manual",
-        before,
-        after,
-    );
+    show(ctx, st, turn, "manual", (before, after), took);
 }
 
 pub(super) fn compacted(ctx: &SessionCtx, st: &mut State) {
@@ -110,40 +109,36 @@ pub(super) fn compacted(ctx: &SessionCtx, st: &mut State) {
     let Some(turn) = st.turns.open_or_last() else {
         return;
     };
-    let (before, after) = match st.fell_from.take() {
+    let sizes = match st.fell_from.take() {
         Some(from) => (Some(from), st.context),
         None => (st.last_context, None),
     };
     st.compaction_shown = st.asked_to_compact && st.turns.is_open();
-    let trigger = if st.compaction_shown {
-        "manual"
+    if st.compaction_shown {
+        let took = st.began.map(|at| at.elapsed().as_millis() as u64);
+        show(ctx, st, &turn, "manual", sizes, took);
     } else {
-        "auto"
-    };
-    let id = format!("compact:{}", uuid::Uuid::now_v7());
-    show(ctx, id, &turn, trigger, before, after);
+        show(ctx, st, &turn, "auto", sizes, None);
+    }
 }
 
 fn show(
     ctx: &SessionCtx,
-    id: String,
+    st: &mut State,
     turn: &str,
-    trigger: &str,
-    pre_tokens: Option<u64>,
-    post_tokens: Option<u64>,
+    trigger: &'static str,
+    (before, after): (Option<u64>, Option<u64>),
+    took: Option<u64>,
 ) {
-    ctx.out.completed(
-        turn.to_string(),
-        Item {
-            id,
-            parent: None,
-            body: ItemBody::Compaction {
-                trigger: Some(trigger.into()),
-                pre_tokens,
-                post_tokens,
-                duration_ms: None,
-                error: None,
-            },
-        },
-    );
+    let c = Compacting {
+        id: uuid::Uuid::now_v7().to_string(),
+        turn: turn.to_string(),
+        began: tokio::time::Instant::now(),
+        trigger,
+        before,
+        took: took.map(|ms| ms.max(1)),
+        done: true,
+    };
+    ctx.out.completed(c.turn.clone(), c.item(after, None));
+    st.compaction = after.is_none().then_some(c);
 }

@@ -406,7 +406,7 @@ async fn step(
     tokio::select! {
         msg = rpc.read() => {
             let Some(msg) = msg? else {
-                return Err(exited(ctx, st, driver));
+                return Err(exited(ctx, rpc, st, driver).await);
             };
             on_message(ctx, rpc, st, driver, msg).await?;
         }
@@ -418,10 +418,16 @@ async fn step(
     Ok(true)
 }
 
-fn exited(ctx: &SessionCtx, st: &mut State, driver: &mut Driver) -> anyhow::Error {
+async fn exited(
+    ctx: &SessionCtx,
+    rpc: &mut Rpc,
+    st: &mut State,
+    driver: &mut Driver,
+) -> anyhow::Error {
     give_back_all(ctx, st, driver);
     let open = st.turns.is_open();
-    let text = stopped("Codex", "");
+    let text = stopped("Codex", rpc.how_it_ended().await.trim());
+    st.commands.lose_unfinished();
     finish_turn(ctx, st, TurnOutcome::Failed, Some(text.clone()));
     nothing_runs(ctx, st);
     if open {
@@ -785,6 +791,7 @@ async fn on_command(
         }
         SessionCmd::Stop => {
             give_back_all(ctx, st, driver);
+            st.commands.lose_unfinished();
             finish_turn(ctx, st, TurnOutcome::Interrupted, None);
             nothing_runs(ctx, st);
             return Ok(false);
@@ -1129,8 +1136,7 @@ fn finish_turn_at(
 ) {
     st.close_text(ctx);
     st.retries = 0;
-    let failed = outcome == TurnOutcome::Failed;
-    st.complete_open_tools(ctx, failed);
+    st.complete_open_tools(ctx, outcome != TurnOutcome::Completed);
     let usage = st.usage();
     st.turns
         .end(&ctx.out, outcome, Some(usage), error, anchor, resets_at);
@@ -1547,13 +1553,15 @@ async fn turn_completed(
     Ok(())
 }
 
-fn count_tokens(ctx: &SessionCtx, st: &mut State, driver: &Driver, params: &Value) {
+fn count_tokens(ctx: &SessionCtx, st: &mut State, driver: &mut Driver, params: &Value) {
     let usage = &params["tokenUsage"];
     let turn = params["turnId"].as_str().unwrap_or_default();
     if let Some(child) = driver.child_of(params) {
         let model = driver.kids.model(child).unwrap_or_else(|| st.model_now());
         let running = driver.kids.runs(child, turn);
         st.meter.read(child, usage, &model, running);
+        let now = usage["last"]["totalTokens"].as_u64().filter(|n| *n > 0);
+        driver.kids.used(child, now);
         return;
     }
     let model = st.model_now();
@@ -1640,6 +1648,10 @@ async fn on_notification(
             if let Some(name) = params["threadName"].as_str().filter(|s| !s.is_empty()) {
                 ctx.out.title(name.trim());
             }
+            return Ok(());
+        }
+        "thread/goal/updated" if params["turnId"].is_string() => {
+            on_goal(ctx, st, &params["goal"]);
             return Ok(());
         }
         "warning" | "configWarning" => {
@@ -1803,11 +1815,17 @@ fn on_item_started(ctx: &SessionCtx, st: &mut State, thread: &str, item: &Value)
         "reasoning" => {
             st.reasoning.entry(id).or_default();
         }
-        "contextCompaction" => st.compacted_from = st.context,
+        "contextCompaction" => {
+            st.compacted_from = st.context;
+            st.compacts_since = Some(std::time::Instant::now());
+        }
         "userMessage" | "hookPrompt" => {}
         _ => {
             if let Some(view) = tool_view(item) {
                 let turn = st.current_turn(ctx);
+                if item["type"] == "sleep" {
+                    waits(ctx, st, &id, item["durationMs"].as_i64().unwrap_or(0));
+                }
                 st.commands.began(
                     Place {
                         thread,
@@ -1843,6 +1861,37 @@ fn on_item_started(ctx: &SessionCtx, st: &mut State, thread: &str, item: &Value)
             }
         }
     }
+}
+
+fn waits(ctx: &SessionCtx, st: &mut State, id: &str, ms: i64) {
+    let now = now_ms();
+    let wait = BackgroundWork {
+        id: id.to_string(),
+        kind: WorkKind::Wait,
+        label: None,
+        since: Some(now),
+        until: Some(now + ms),
+    };
+    st.work.add(&ctx.out, wait);
+}
+
+fn on_goal(ctx: &SessionCtx, st: &mut State, goal: &Value) {
+    let text = |k: &str| goal[k].as_str().unwrap_or_default().to_string();
+    let now = (text("objective"), text("status"));
+    if st.goal.as_ref() == Some(&now) {
+        return;
+    }
+    let said = match now.1.as_str() {
+        "active" => "Codex works towards a goal",
+        "complete" => "Codex reached its goal",
+        "blocked" => "Codex can't go on with its goal",
+        "paused" => "Codex paused its goal",
+        "usageLimited" | "budgetLimited" => "Codex ran out of budget for its goal",
+        _ => return,
+    };
+    let text = format!("{said}: {}", now.0.trim());
+    ctx.out.notice(NoticeLevel::Info, text);
+    st.goal = Some(now);
 }
 
 fn on_delta(ctx: &SessionCtx, st: &mut State, params: &Value, thought: bool) {

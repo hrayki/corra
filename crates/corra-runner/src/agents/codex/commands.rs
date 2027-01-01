@@ -112,6 +112,10 @@ impl Commands {
         }
     }
 
+    pub fn lose_unfinished(&mut self) {
+        self.open.retain(|_, c| c.left);
+    }
+
     pub fn process(&self, id: &str) -> Option<(String, String)> {
         let c = self.open.get(id)?;
         Some((c.thread.clone(), c.process.clone()))

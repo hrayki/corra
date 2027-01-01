@@ -4,7 +4,9 @@ use serde_json::Value;
 use super::turns::{background, finish_open_turn, mode_told};
 use super::{AgentMeta, BackgroundTask, Compacting, State, UNENDED_TURN};
 use crate::agents::SessionCtx;
-use crate::agents::session::{Lasts, ModelSwitch};
+use crate::agents::session::{AboutAgent, Lasts, ModelSwitch};
+
+const WAKES_EARLY_MS: i64 = 5_000;
 
 pub(super) fn effort_name(id: &str) -> String {
     if id == "xhigh" {
@@ -212,6 +214,7 @@ fn on_compact_boundary(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         show_compaction(ctx, c, None, None);
     }
     if let Some(after) = meta["post_tokens"].as_u64() {
+        st.context_used = Some(after);
         ctx.out.context(after, st.context_window);
     }
 }
@@ -425,21 +428,15 @@ pub(super) fn show_agent(ctx: &SessionCtx, st: &mut State, tool: &str, now: bool
         return;
     }
     m.shown = Some(std::time::Instant::now());
-    ctx.out.event(Event::ItemCompleted {
-        turn: m.turn.clone(),
-        item: Item {
-            id: format!("agent:{tool}"),
-            parent: Some(tool.to_string()),
-            body: ItemBody::AgentInfo {
-                background: m.background,
-                model: m.model.clone(),
-                kind: m.kind.clone(),
-                tokens: m.tokens,
-                tool_uses: m.tool_uses,
-                duration_ms: m.duration_ms,
-            },
-        },
-    });
+    let about = AboutAgent {
+        background: m.background,
+        model: m.model.clone(),
+        kind: m.kind.clone(),
+        tokens: m.tokens,
+        tool_uses: m.tool_uses,
+        duration_ms: m.duration_ms,
+    };
+    ctx.out.about_agent(&m.turn, tool, about);
 }
 
 pub(super) fn begin_compaction(ctx: &SessionCtx, st: &mut State, msg: &Value) {
@@ -502,9 +499,43 @@ pub(super) fn show_compaction(
     });
 }
 
+pub(super) fn window_known(ctx: &SessionCtx, st: &mut State, window: Option<u64>) {
+    let Some(window) = window.filter(|w| Some(*w) != st.context_window) else {
+        return;
+    };
+    st.context_window = Some(window);
+    if let Some(used) = st.context_used {
+        ctx.out.context(used, Some(window));
+    }
+}
+
 pub(super) fn context_seen(ctx: &SessionCtx, st: &mut State, used: u64) {
+    st.context_used = Some(used);
+    ctx.out.context(used, st.context_window);
     if let Some(c) = st.compaction.take_if(|c| c.done) {
         show_compaction(ctx, &c, Some(used), None);
+    }
+}
+
+pub(super) fn wakes_later(ctx: &SessionCtx, st: &mut State, id: &str, input: &Value, set: &Value) {
+    let wait = set["clampedDelaySeconds"].as_i64();
+    st.wakeup = wait.filter(|_| input["stop"] != true).map(|s| {
+        let now = now_ms();
+        BackgroundWork {
+            id: id.to_string(),
+            kind: WorkKind::Wait,
+            label: input["reason"].as_str().map(String::from),
+            since: Some(now),
+            until: Some(now + s * 1000),
+        }
+    });
+    running_agents(ctx, st);
+}
+
+pub(super) fn woke(ctx: &SessionCtx, st: &mut State) {
+    let due = |w: &mut BackgroundWork| w.until.is_none_or(|at| at <= now_ms() + WAKES_EARLY_MS);
+    if st.wakeup.take_if(due).is_some() {
+        running_agents(ctx, st);
     }
 }
 
@@ -541,6 +572,11 @@ pub(super) fn running_agents(ctx: &SessionCtx, st: &State) {
                 until: None,
             }
         })
+        .chain(st.wakeup.clone())
+        .collect();
+    let tools = tools
+        .into_iter()
+        .chain(st.wakeup.iter().map(|w| w.id.clone()))
         .collect();
     ctx.out.event(Event::Status {
         context: None,

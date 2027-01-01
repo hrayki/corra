@@ -38,7 +38,7 @@ use files::session_files;
 pub use files::{config_dir, session_base};
 pub(super) use install::adopt;
 use stream::{on_assistant, on_stream, on_user};
-use system::{drop_queued, models_of, on_lifecycle, on_system};
+use system::{drop_queued, models_of, on_lifecycle, on_system, window_known};
 use turns::{
     apply_settings, close_running_tools, close_tools, finish_open_turn, next_or_idle,
     on_mode_reply, on_result, send_user, start_turn,
@@ -441,6 +441,9 @@ struct State {
     interrupting: bool,
     tasks: Vec<(String, Todo)>,
     context_window: Option<u64>,
+    context_used: Option<u64>,
+    window_ask: Option<String>,
+    wakeup: Option<BackgroundWork>,
     unclaimed_usage: Option<Usage>,
     deferred: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     anchor: Option<String>,
@@ -487,6 +490,9 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         tasks: Vec::new(),
         unclaimed_usage: None,
         context_window: None,
+        context_used: None,
+        window_ask: None,
+        wakeup: None,
         deferred: None,
         anchor: None,
         permissions: Asks::default(),
@@ -778,7 +784,13 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
             st.knows_lifecycle = true;
             on_lifecycle(ctx, st, &msg)
         }
-        "system" => on_system(ctx, st, &msg),
+        "system" => {
+            on_system(ctx, st, &msg);
+            if msg["subtype"] == "init" && st.context_window.is_none() && st.window_ask.is_none() {
+                let ask = json!({ "subtype": "get_context_usage", "detail": "summary" });
+                st.window_ask = Some(proc.control(ask).await?);
+            }
+        }
         "stream_event" => on_stream(ctx, st, &msg),
         "assistant" => on_assistant(ctx, st, &msg),
         "user" => on_user(ctx, st, &msg),
@@ -802,6 +814,9 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
                     .is_some_and(|id| id.starts_with("corra-"))
             {
                 tracing::warn!("claude control error: {}", r["error"]);
+            }
+            if asked.is_some() && asked == st.window_ask.as_deref() {
+                window_known(ctx, st, r["response"]["rawMaxTokens"].as_u64());
             }
             for id in r["response"]["cancelled"].as_array().into_iter().flatten() {
                 drop_queued(ctx, st, id.as_str().unwrap_or_default());

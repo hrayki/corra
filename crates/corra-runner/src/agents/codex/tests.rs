@@ -130,15 +130,15 @@ fn codex_items_become_tool_calls() {
         "status": "failed", "exitCode": 2, "aggregatedOutput": "boom",
     }))
     .unwrap();
-    assert_eq!((cmd.name.as_str(), cmd.failed), ("Bash", true));
-    assert_eq!(cmd.output, "boom");
+    assert_eq!((cmd.name.as_str(), cmd.failed()), ("Bash", true));
+    assert_eq!(cmd.output, "boom\nExit code: 2");
     assert_eq!(cmd.input["command"], "ls -la");
     let edit = tool_view(&json!({
         "type": "fileChange", "id": "i2", "status": "completed",
         "changes": [{ "path": "/tmp/a.rs", "kind": "update", "diff": "@@" }],
     }))
     .unwrap();
-    assert_eq!((edit.name.as_str(), edit.failed), ("Edit", false));
+    assert_eq!((edit.name.as_str(), edit.failed()), ("Edit", false));
     let spawned = tool_view(&json!({
         "type": "collabAgentToolCall", "id": "c1", "tool": "spawnAgent",
         "status": "completed", "senderThreadId": "t0",
@@ -147,12 +147,45 @@ fn codex_items_become_tool_calls() {
         "agentsStates": { "t1": { "status": "completed", "message": "done" } },
     }))
     .unwrap();
-    assert_eq!((spawned.name.as_str(), spawned.failed), ("Agent", false));
+    assert_eq!((spawned.name.as_str(), spawned.failed()), ("Agent", false));
     assert_eq!(spawned.output, "done");
     let sub = spawned.subagent.unwrap();
     assert_eq!(sub.prompt, "Fix the build\nplease");
     assert_eq!(sub.session.as_deref(), Some("t1"));
     assert_eq!(sub.model.as_deref(), Some("gpt-6-luna"));
+}
+
+#[test]
+fn what_codex_did_shows_as_what_it_was() {
+    let view = |item: Value| tool_view(&item).unwrap();
+    let refused = view(json!({
+        "type": "commandExecution", "id": "i1", "command": "rm a", "cwd": "/w",
+        "status": "declined", "exitCode": null, "aggregatedOutput": null,
+    }));
+    assert_eq!(refused.status, ToolStatus::Denied);
+    let page = view(json!({
+        "type": "webSearch", "id": "i2", "query": "https://example.com/a",
+        "action": { "type": "openPage", "url": "https://example.com/a" },
+    }));
+    assert_eq!(page.name, "WebFetch");
+    assert_eq!(page.input["url"], "https://example.com/a");
+    let wrote = view(json!({
+        "type": "fileChange", "id": "i3", "status": "completed",
+        "changes": [{ "path": "/w/a", "kind": { "type": "add" }, "diff": "one\n" }],
+    }));
+    assert_eq!(wrote.name, "Write");
+    let drew = view(json!({
+        "type": "imageGeneration", "id": "i4", "status": "completed", "result": "",
+        "revisedPrompt": "A fox", "savedPath": "/w/fox.png", "failure": null,
+    }));
+    assert!(matches!(&drew.images[..], [InputPart::File { path, .. }] if path == "/w/fox.png"));
+    let limited = view(json!({
+        "type": "imageGeneration", "id": "i5", "status": "failed", "result": "",
+        "revisedPrompt": null, "savedPath": null,
+        "failure": { "type": "usageLimitExceeded", "limitId": "images" },
+    }));
+    assert_eq!(limited.status, ToolStatus::Failed);
+    assert!(!limited.output.is_empty());
 }
 
 use std::sync::{Arc, Mutex};

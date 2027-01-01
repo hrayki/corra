@@ -4,9 +4,9 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::super::SessionCtx;
-use super::super::session::{Turns, Work};
+use super::super::session::{AboutAgent, Turns, Work};
 use super::commands::{Commands, Place};
-use super::stream::{agent_name, plain_error, tool_view};
+use super::stream::{agent_name, plain_error, thought_of, tool_view};
 
 struct Owner {
     turn: String,
@@ -26,6 +26,8 @@ struct Kid {
     text: HashMap<String, String>,
     last: String,
     error: Option<String>,
+    steps: u64,
+    used: Option<u64>,
 }
 
 #[derive(Default)]
@@ -170,6 +172,8 @@ impl Kids {
                 text: HashMap::new(),
                 last: String::new(),
                 error: None,
+                steps: 0,
+                used: None,
             });
             if kid.owned {
                 move_to(ctx, work, child, kid, turn, anchor, item);
@@ -179,6 +183,12 @@ impl Kids {
 
     pub fn model(&self, child: &str) -> Option<String> {
         self.map.get(child)?.model.clone()
+    }
+
+    pub fn used(&mut self, child: &str, tokens: Option<u64>) {
+        if let (Some(kid), Some(tokens)) = (self.map.get_mut(child), tokens) {
+            kid.used = Some(tokens);
+        }
     }
 
     pub fn runs(&self, child: &str, turn: &str) -> bool {
@@ -261,6 +271,8 @@ impl Kids {
                     text: HashMap::new(),
                     last: String::new(),
                     error: None,
+                    steps: 0,
+                    used: None,
                 },
             );
         }
@@ -395,10 +407,21 @@ impl Kids {
             "interrupted" => ("stopped", String::new(), None),
             _ => ("completed", kid.last.clone(), None),
         };
-        let (owner_turn, owner) = match kid.owner.take() {
+        let owner = kid.owner.take();
+        let took = owner.as_ref().map(|o| (now_ms() - o.since).max(0) as u64);
+        let (owner_turn, owner) = match owner {
             Some(o) => (o.turn, o.anchor),
             None => (kid.turn.clone(), kid.anchor.clone()),
         };
+        let about = AboutAgent {
+            background: true,
+            model: kid.model.clone(),
+            tokens: kid.used,
+            tool_uses: Some(kid.steps),
+            duration_ms: took,
+            ..AboutAgent::default()
+        };
+        ctx.out.about_agent(&owner_turn, &owner, about);
         ctx.out.completed(
             owner_turn,
             Item {
@@ -521,25 +544,29 @@ fn completed(ctx: &SessionCtx, kid: &mut Kid, child: &str, item: &Value) {
             kid.last = text.clone();
             ItemBody::AgentMessage { text }
         }
+        "reasoning" => {
+            let Some(text) = thought_of(item) else {
+                return;
+            };
+            ItemBody::Reasoning { text }
+        }
         _ => {
             let Some(view) = tool_view(item) else {
                 return;
             };
-            let images = ctx.out.take_tool_image(&view.name, &view.input);
+            kid.steps += 1;
+            let images = view.pictures(&ctx.out);
+            let is_error = view.failed();
             ItemBody::ToolCall {
                 name: view.name,
                 input: view.input,
                 output: Some(ToolOutput {
                     text: view.output,
-                    is_error: view.failed,
+                    is_error,
                     images,
                     deferred: None,
                 }),
-                status: if view.failed {
-                    ToolStatus::Failed
-                } else {
-                    ToolStatus::Completed
-                },
+                status: view.status,
                 subagent: view.subagent.map(Box::new),
             }
         }

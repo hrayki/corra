@@ -55,6 +55,8 @@ pub(super) fn view(folder: &Path, tool: &str, input: &Value) -> (String, Value) 
         "grep" => "Grep",
         "webfetch" => "WebFetch",
         "websearch" => "WebSearch",
+        "fetch" => "WebFetch",
+        "search" => "ToolSearch",
         "skill" => {
             renamed(&mut input, &[("id", "skill"), ("name", "skill")]);
             "Skill"
@@ -130,6 +132,10 @@ fn change(folder: &Path, file: &Value) -> Option<Value> {
     Some(json!({ "path": path.to_string_lossy(), "kind": { "type": kind }, "diff": diff }))
 }
 
+pub(super) fn broke(metadata: &Value) -> bool {
+    metadata["exit"].as_f64().is_some_and(|code| code != 0.0)
+}
+
 pub(super) fn text_of(content: &Value) -> String {
     let parts = content.as_array().into_iter().flatten();
     let said: Vec<&str> = parts.filter_map(|p| p["text"].as_str()).collect();
@@ -151,7 +157,7 @@ pub(super) fn calls(folder: &Path, metadata: &Value) -> Vec<Call> {
             Some(Call {
                 name,
                 input,
-                failed: c["status"] != "completed",
+                failed: c["status"] != "completed" || broke(&c["metadata"]),
                 kid: c["metadata"]["sessionID"].as_str().map(String::from),
             })
         })

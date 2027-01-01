@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::child::{EndedTurn, GaveUp, JsonlChild, stopped, with_output};
-use super::session::{Asks, Turns, Work, add_usage};
+use super::session::{AboutAgent, Asks, Turns, Work, add_usage};
 use super::{Listed, Message, SessionCmd, SessionCtx, SessionLost, mcp};
 
 mod agent;
@@ -77,6 +77,11 @@ pub enum Side {
         tool: String,
         text: String,
         failed: bool,
+    },
+    Spent {
+        tool: String,
+        usage: Usage,
+        about: AboutAgent,
     },
 }
 
@@ -663,9 +668,13 @@ struct State {
     slash: Vec<String>,
     step_calls: HashSet<String>,
     last_reply: Option<String>,
+    denied: HashSet<String>,
+    model_spoke: bool,
+    spent_by_turn: u64,
     saw_usage: bool,
     reply_open: bool,
     turn_usage: Option<Usage>,
+    children_spent: Usage,
     session_cost: Option<f64>,
     quota: bool,
     quota_asked: Option<u64>,
@@ -733,9 +742,13 @@ impl State {
             slash: vec![],
             step_calls: HashSet::new(),
             last_reply: None,
+            denied: HashSet::new(),
+            model_spoke: false,
+            spent_by_turn: 0,
             saw_usage: false,
             reply_open: false,
             turn_usage: None,
+            children_spent: Usage::default(),
             session_cost: None,
             quota: false,
             quota_asked: None,

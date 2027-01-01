@@ -24,11 +24,15 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   when it messages its parent or when `agy` says it went idle, whichever comes first. ACP has no word for stopping one
   task, so Corra cancels a subagent's own session, and ends a command by the processes `agy` marked with its tool call
   (`ANTIGRAVITY_SOURCE_METADATA`). A command that outlives its turn, like a dev server, shows until those processes are
-  gone, also when a subagent started it. A fork or rewind passes the last message to keep in
-  `_meta.jetbrains.air.fork`, which `agy` takes from 1.5.28 on; an older one forks from the last turn and can't rewind.
-  `agy` can't rewind over ACP, so a rewound thread goes on in a fork of its conversation. `agy` doesn't tell ACP when it
-  compacts, so the runner reads the checkpoint from its transcript. The compaction size goes in
-  `AGY_CLI_AUTO_COMPACT_OVERRIDE`; above 786,432 tokens `agy` uses that number.
+  gone, also when a subagent started it. A fork or rewind passes the last message to keep in `_meta.jetbrains.air.fork`,
+  which `agy` takes from 1.5.28 on; an older one forks from the last turn and can't rewind. `agy` can't rewind over ACP,
+  so a rewound thread goes on in a fork of its conversation. `agy` doesn't tell ACP when it compacts, so the runner
+  reads the checkpoint from its transcript, which is also where a subagent's steps, pictures, model and tokens come
+  from. An error of the model's API reaches ACP as a reply that starts with "⚠", so the runner fails the turn when its
+  last reply does and came without a token count, which every real reply has. ACP gets no output for some of `agy`'s own
+  tools, such as a web search or its list of running commands, so those steps show only what was asked. `agy` answers an
+  MCP server's question with no by itself. The compaction size goes in `AGY_CLI_AUTO_COMPACT_OVERRIDE`; above 786,432
+  tokens `agy` uses that number.
 
 - **Codex** (`codex app-server`): supported directly through `@openai/codex`'s JSON-RPC app-server. The runner downloads
   Codex's build for the machine from npm into `~/.corra/codex/` the first time a thread needs it. It uses the ChatGPT
@@ -45,7 +49,8 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   with `thread/backgroundTerminals/terminate`; Stop ends the command the turn waited for and leaves earlier ones. Newer
   models ask questions without waiting (`request_user_input_async`). Corra shows the same card as for any question and
   keeps the turn open until it's answered; the answer goes to Codex as a message. Codex lists its skills, which Corra
-  offers after `/` and attaches to the message that names one.
+  offers after `/` and attaches to the message that names one. A goal Codex sets itself shows as a notice when it starts
+  and when it ends. Current models have no to-do tool in Codex, so its threads have no to-do list.
 - **OpenCode** (`opencode serve`): supported, through the [API of OpenCode's own
   server](https://opencode.ai/docs/build/api), some of which OpenCode still calls experimental. The runner downloads
   OpenCode's build for the machine from npm into `~/.corra/opencode/` the first time a thread needs it. It uses
@@ -83,8 +88,12 @@ Claude Code. Codex can't rewind a conversation it saved in its older format, so 
 (`history_mode` at the top of the session file) and refuses with the reason before anything changed. OpenCode forks and
 rewinds at any message, and each turn is marked with the message it ended on and its place in the conversation, since a
 fork gives every message a new ID. Antigravity forks from any message and rewinds by going on in such a fork. Subagents,
-background commands and waits reach the app in one shape whichever harness ran them, and Corra's MCP tools are named
-`corra.<tool>` in the timeline whatever name the harness gave them.
+background commands and waits reach the app in one shape whichever harness ran them. So do pictures
+(`agents/pictures.rs`) and how a step ended: a command that exits
+with anything but 0 is failed and shows its exit code, and one you declined is denied. Waits are Claude Code's
+`ScheduleWakeup`, Codex's `sleep` and `agy`'s `schedule`; OpenCode has no such tool. A subagent's row shows its model,
+its steps and the tokens its last request held. Corra's MCP tools are named `corra.<tool>` in the timeline whatever
+name the harness gave them.
 
 Claude Code and Codex say when they answer with another model than the thread's (`tells_model_switch`), and the thread
 shows a notice with both models and the reason the agent gave. Claude Code switches the whole session when a safety

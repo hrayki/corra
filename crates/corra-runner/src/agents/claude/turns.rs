@@ -2,6 +2,7 @@ use anyhow::Result;
 use corra_proto::*;
 use serde_json::{Value, json};
 
+use super::system::{window_known, woke};
 use super::{Proc, State, ToolInfo};
 use crate::agents::session::{self};
 use crate::agents::{Message, SessionCtx};
@@ -209,6 +210,7 @@ pub(super) fn current_turn(ctx: &SessionCtx, st: &mut State) -> String {
     st.interrupting = false;
     st.user_turn = false;
     st.turn_began = true;
+    woke(ctx, st);
     let causes = std::mem::take(&mut st.wake_causes);
     st.turns.wake(
         &ctx.out,
@@ -297,7 +299,7 @@ pub(super) fn on_result(ctx: &SessionCtx, st: &mut State, msg: &Value) {
             .filter_map(|m| m["contextWindow"].as_u64())
             .max()
     {
-        st.context_window = Some(w);
+        window_known(ctx, st, Some(w));
     }
     let users: Vec<&str> = msg["user_message_uuids"]
         .as_array()

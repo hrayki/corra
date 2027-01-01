@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::compaction::compacted_unsaid;
 use super::left::{Row, Task, leave};
 use super::{Acp, Slot, State, WAKE_MID_REPLY, WAKE_QUIET, WAKE_TOOL_HOLD};
-use crate::agents::session;
+use crate::agents::session::{self, add_usage};
 use crate::agents::{Message, SessionCtx};
 
 pub(super) const NOT_THE_USER: &str = "assistant";
@@ -47,6 +47,8 @@ pub(super) fn start_turn(ctx: &SessionCtx, st: &mut State, turn: String, input: 
     st.stop = None;
     st.failed = None;
     st.anchor = None;
+    st.model_spoke = false;
+    st.spent_by_turn = 0;
     st.retry_said = None;
     st.asked_to_compact = corra_core::find::typed(&input)
         .trim()
@@ -66,6 +68,8 @@ pub(super) fn start_wake(ctx: &SessionCtx, st: &mut State, cause: Option<String>
     st.stop = None;
     st.failed = None;
     st.anchor = None;
+    st.model_spoke = false;
+    st.spent_by_turn = 0;
     st.asked_to_compact = false;
     st.context = None;
     st.began = Some(tokio::time::Instant::now());
@@ -157,16 +161,27 @@ pub(super) fn finish_turn(
     outcome: TurnOutcome,
     error: Option<String>,
 ) {
+    let only_failed = |slot: &mut Slot| {
+        let said = st.agent.failure_in_reply(&slot.text);
+        said.is_some_and(|said| !said.contains("://"))
+    };
+    let unspoken = outcome == TurnOutcome::Completed && !st.model_spoke;
+    let broke = st.text.take_if(|slot| unspoken && only_failed(slot));
     close_text(ctx, st);
+    st.last_reply = broke.map(|slot| slot.text).or(st.last_reply.take());
     let Some(turn) = st.turns.open().cloned() else {
         return;
     };
     let answered = st.last_reply.is_some();
-    let limit = st
-        .last_reply
-        .take()
-        .and_then(|r| st.agent.limit_in_reply(&r, now_ms()))
+    let said = st.last_reply.take();
+    let limit = said
+        .as_ref()
+        .and_then(|r| st.agent.limit_in_reply(r, now_ms()))
         .filter(|_| outcome == TurnOutcome::Completed);
+    let broke = said
+        .filter(|_| outcome == TurnOutcome::Completed && !st.model_spoke)
+        .and_then(|r| st.agent.failure_in_reply(&r));
+    let limit = limit.or(broke.map(|why| (why, None)));
     let (outcome, error, resets_at) = match limit {
         Some((text, resets_at)) => (TurnOutcome::Failed, Some(text), resets_at),
         None => {
@@ -178,6 +193,9 @@ pub(super) fn finish_turn(
             )
         }
     };
+    if outcome == TurnOutcome::Failed {
+        st.failed.clone_from(&error);
+    }
     let usage = turn_usage(st);
     st.reply_open = false;
     st.timers.retain(|(_, id)| st.work.has(id, WorkKind::Wait));
@@ -228,7 +246,7 @@ pub(super) fn finish_turn(
         }
     }
     if st.asked_to_compact && !answered && outcome == TurnOutcome::Completed {
-        compacted_unsaid(ctx, st, &turn);
+        compacted_unsaid(ctx, st, &turn, usage.duration_ms);
     }
     let anchor = st
         .anchor
@@ -252,7 +270,7 @@ pub(super) fn turn_usage(st: &mut State) -> Usage {
     if let Some(model) = model {
         usage.models = vec![usage.of_model(model)];
     }
-    usage
+    add_usage(usage, std::mem::take(&mut st.children_spent))
 }
 
 pub(super) fn hold(ctx: &SessionCtx, st: &mut State, msg: Message) {

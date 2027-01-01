@@ -1222,8 +1222,9 @@ down while it decodes where the format allows. Images share the room a request h
 thread's agent holds (count, bytes and tokens), and after a compaction keeps counting the newest message's, since the
 agent may have compacted before reading it. Each new image gets an equal share of what's left of half the context window
 and of 90% of the request's bytes, and images past the agent's count or with too little room go as files, with a notice.
-The agent gets each image with its original's path. A step in which the agent read an image shows it. Only Claude Code
-sends the picture with the step, so for the others the runner takes it from the file (`show_read_image`). The runner
+The agent gets each image with its original's path. A step shows every picture its tool gave back: an image the agent read, a screenshot from an MCP tool, one it made, also
+in a subagent. `agents/pictures.rs` keeps the ones an agent sends along, whatever its shape for them, and takes the
+others from the file the agent read or saved. The runner
 keeps what it sent and a thumbnail of at most 384 px in `~/.corra/blobs` for 30 days, and for as long as an event not
 yet sent to the hub names them, which is also where Desktop shows a local thread's images from without the hub. Desktop
 keeps the other pictures it downloads in Electron's own disk cache until you sign out. A message to the hub over its 64

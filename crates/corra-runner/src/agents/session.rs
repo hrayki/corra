@@ -33,6 +33,16 @@ pub struct ToolResult {
     pub images: Vec<InputPart>,
 }
 
+#[derive(Default)]
+pub struct AboutAgent {
+    pub background: bool,
+    pub model: Option<String>,
+    pub kind: Option<String>,
+    pub tokens: Option<u64>,
+    pub tool_uses: Option<u64>,
+    pub duration_ms: Option<u64>,
+}
+
 pub enum Lasts {
     ThisThread,
     ThisTurn,
@@ -237,6 +247,24 @@ impl Out {
         self.event(Event::Unread {
             item: format!("{message}:input"),
         });
+    }
+
+    pub fn about_agent(&self, turn: &str, call: &str, about: AboutAgent) {
+        self.completed(
+            turn.to_string(),
+            Item {
+                id: format!("agent:{call}"),
+                parent: Some(call.to_string()),
+                body: ItemBody::AgentInfo {
+                    background: about.background,
+                    model: about.model,
+                    kind: about.kind,
+                    tokens: about.tokens,
+                    tool_uses: about.tool_uses,
+                    duration_ms: about.duration_ms,
+                },
+            },
+        );
     }
 
     pub fn todos(&self, turn: &str, todos: Vec<Todo>) {
@@ -498,6 +526,19 @@ pub fn after_note(parts: &[Value]) -> &[Value] {
         }
         _ => parts,
     }
+}
+
+pub fn with_exit_code(output: String, code: i64) -> String {
+    let said = [
+        format!("xit code: {code}"),
+        format!("xited with code {code}"),
+    ];
+    if code == 0 || said.iter().any(|s| output.contains(s)) {
+        return output;
+    }
+    format!("{}\nExit code: {code}", output.trim_end())
+        .trim_start()
+        .to_string()
 }
 
 const DICTATED: &str = "(The message below was dictated, so a word may be misheard. Read names, commands and punctuation the way that makes sense here.)";

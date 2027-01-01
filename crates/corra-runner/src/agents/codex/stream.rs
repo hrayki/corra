@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use super::super::SessionCtx;
-use super::super::session::{Asks, Turns, Work, after_note};
+use super::super::session::{Asks, Out, Turns, Work, after_note, with_exit_code};
+use super::super::{SessionCtx, pictures};
 use super::commands::Commands;
 use super::skills::Skill;
 use super::spend::{Limits, Meter};
@@ -51,9 +51,11 @@ pub struct State {
     pub limits: Limits,
     pub context: Option<u64>,
     pub compacted_from: Option<u64>,
+    pub compacts_since: Option<std::time::Instant>,
     pub began: Option<std::time::Instant>,
     pub compacting: bool,
     pub plan: Option<Item>,
+    pub goal: Option<(String, String)>,
 }
 
 impl State {
@@ -78,9 +80,11 @@ impl State {
             limits: Limits::default(),
             context: None,
             compacted_from: None,
+            compacts_since: None,
             began: None,
             compacting: false,
             plan: None,
+            goal: None,
         }
     }
 
@@ -136,6 +140,9 @@ impl State {
     }
 
     pub fn complete_open_tools(&mut self, ctx: &SessionCtx, failed: bool) {
+        for id in self.work.ids_of(WorkKind::Wait) {
+            self.work.end(&ctx.out, &id);
+        }
         let Some(turn) = self.turns.open_or_last() else {
             return;
         };
@@ -230,30 +237,8 @@ pub fn on_item_completed(ctx: &SessionCtx, st: &mut State, item: &Value) {
             });
         }
         "reasoning" => {
-            let joined = |k: &str| {
-                item[k]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-            let text = {
-                let content = joined("content");
-                if !content.is_empty() {
-                    content
-                } else {
-                    let summary = joined("summary");
-                    if !summary.is_empty() {
-                        summary
-                    } else {
-                        st.reasoning.remove(&id).unwrap_or_default()
-                    }
-                }
-            };
-            st.reasoning.remove(&id);
+            let said = st.reasoning.remove(&id);
+            let text = thought_of(item).or(said).unwrap_or_default();
             if text.is_empty() {
                 return;
             }
@@ -268,6 +253,7 @@ pub fn on_item_completed(ctx: &SessionCtx, st: &mut State, item: &Value) {
         }
         "contextCompaction" => {
             let from = st.compacted_from.take();
+            let took = st.compacts_since.take();
             ctx.out.event(Event::ItemCompleted {
                 turn,
                 item: Item {
@@ -277,7 +263,7 @@ pub fn on_item_completed(ctx: &SessionCtx, st: &mut State, item: &Value) {
                         trigger: Some(if was_compacting { "manual" } else { "auto" }.into()),
                         pre_tokens: from,
                         post_tokens: st.context.filter(|now| Some(*now) != from),
-                        duration_ms: None,
+                        duration_ms: took.map(|at| at.elapsed().as_millis().max(1) as u64),
                         error: None,
                     },
                 },
@@ -288,9 +274,20 @@ pub fn on_item_completed(ctx: &SessionCtx, st: &mut State, item: &Value) {
             if let Some(view) = tool_view(item) {
                 complete_tool(ctx, &turn, &id, view);
                 st.tools.remove(&id);
+                if st.work.has(&id, WorkKind::Wait) {
+                    st.work.end(&ctx.out, &id);
+                }
             }
         }
     }
+}
+
+pub fn thought_of(item: &Value) -> Option<String> {
+    ["content", "summary"].iter().find_map(|k| {
+        let parts = item[*k].as_array()?.iter().filter_map(Value::as_str);
+        let said: Vec<&str> = parts.filter(|s| !s.is_empty()).collect();
+        (!said.is_empty()).then(|| said.join("\n"))
+    })
 }
 
 fn wonders(item: &Value) -> bool {
@@ -361,7 +358,8 @@ fn plan_item(id: &str, plan: &str) -> Item {
 }
 
 pub fn complete_tool(ctx: &SessionCtx, turn: &str, id: &str, view: ToolView) {
-    let images = ctx.out.take_tool_image(&view.name, &view.input);
+    let images = view.pictures(&ctx.out);
+    let is_error = view.failed();
     ctx.out.event(Event::ItemCompleted {
         turn: turn.to_string(),
         item: Item {
@@ -372,15 +370,11 @@ pub fn complete_tool(ctx: &SessionCtx, turn: &str, id: &str, view: ToolView) {
                 input: view.input,
                 output: Some(ToolOutput {
                     text: view.output,
-                    is_error: view.failed,
+                    is_error,
                     images,
                     deferred: None,
                 }),
-                status: if view.failed {
-                    ToolStatus::Failed
-                } else {
-                    ToolStatus::Completed
-                },
+                status: view.status,
                 subagent: view.subagent.map(Box::new),
             },
         },
@@ -391,8 +385,24 @@ pub struct ToolView {
     pub name: String,
     pub input: Value,
     pub output: String,
-    pub failed: bool,
+    pub images: Vec<InputPart>,
+    pub status: ToolStatus,
     pub subagent: Option<Subagent>,
+}
+
+impl ToolView {
+    pub fn failed(&self) -> bool {
+        self.status != ToolStatus::Completed
+    }
+
+    pub fn pictures(&self, out: &Out) -> Vec<InputPart> {
+        let ours = out.take_tool_image(&self.name, &self.input);
+        if ours.is_empty() {
+            self.images.clone()
+        } else {
+            ours
+        }
+    }
 }
 
 fn text_of(v: &Value) -> String {
@@ -417,8 +427,13 @@ pub fn plain_error(raw: &str) -> String {
         .to_string()
 }
 
-fn failed_status(s: &str) -> bool {
-    matches!(s, "failed" | "declined" | "errored")
+fn status_of(item: &Value, failed: bool) -> ToolStatus {
+    match item["status"].as_str() {
+        Some("declined") => ToolStatus::Denied,
+        Some("failed" | "errored") => ToolStatus::Failed,
+        _ if failed => ToolStatus::Failed,
+        _ => ToolStatus::Completed,
+    }
 }
 
 pub fn tool_view(item: &Value) -> Option<ToolView> {
@@ -431,9 +446,12 @@ pub fn tool_view(item: &Value) -> Option<ToolView> {
         "subAgentActivity" => activity_view(item),
         "webSearch" => search_view(item),
         "imageView" => image_view(item),
+        "imageGeneration" => picture_view(item),
+        "sleep" => Some(sleep_view(item)),
         "agentMessage" | "plan" | "reasoning" | "userMessage" | "hookPrompt"
-        | "functionCallOutput" | "sleep" | "imageGeneration" | "enteredReviewMode"
-        | "exitedReviewMode" | "contextCompaction" => None,
+        | "functionCallOutput" | "enteredReviewMode" | "exitedReviewMode" | "contextCompaction" => {
+            None
+        }
         _ => None,
     }
 }
@@ -483,22 +501,22 @@ fn unquoted(word: &str) -> Option<String> {
 }
 
 fn command_view(item: &Value) -> Option<ToolView> {
-    let status = item["status"].as_str().unwrap_or("");
-    let exit = item["exitCode"].as_i64();
+    let exit = item["exitCode"].as_i64().unwrap_or(0);
+    let output = item["aggregatedOutput"].as_str().unwrap_or("").to_string();
     Some(ToolView {
         name: "Bash".into(),
         input: json!({
             "command": typed(&item["command"]),
             "cwd": item["cwd"],
         }),
-        output: item["aggregatedOutput"].as_str().unwrap_or("").to_string(),
-        failed: failed_status(status) || exit.is_some_and(|c| c != 0),
+        output: with_exit_code(output, exit),
+        images: vec![],
+        status: status_of(item, exit != 0),
         subagent: None,
     })
 }
 
 fn file_view(item: &Value) -> Option<ToolView> {
-    let status = item["status"].as_str().unwrap_or("");
     let changes = item["changes"].clone();
     let output = changes
         .as_array()
@@ -507,15 +525,18 @@ fn file_view(item: &Value) -> Option<ToolView> {
         .map(|c| format!("Changed {}", c["path"].as_str().unwrap_or("a file")))
         .collect::<Vec<_>>()
         .join("\n");
+    let all = changes.as_array().into_iter().flatten();
+    let wrote = all.clone().count() > 0 && all.clone().all(|c| c["kind"]["type"] == "add");
     let mut input = json!({ "changes": changes });
     if let Some(path) = changes[0]["path"].as_str() {
         input["file_path"] = json!(path);
     }
     Some(ToolView {
-        name: "Edit".into(),
+        name: if wrote { "Write" } else { "Edit" }.into(),
         input,
         output,
-        failed: failed_status(status),
+        images: vec![],
+        status: status_of(item, false),
         subagent: None,
     })
 }
@@ -540,7 +561,8 @@ fn mcp_view(item: &Value) -> Option<ToolView> {
         name: mcp_tool_name(server, tool),
         input: item["arguments"].clone(),
         output,
-        failed: failed_status(item["status"].as_str().unwrap_or("")) || !item["error"].is_null(),
+        images: pictures::in_result(&result["content"]),
+        status: status_of(item, !item["error"].is_null()),
         subagent: None,
     })
 }
@@ -556,7 +578,8 @@ fn dynamic_view(item: &Value) -> Option<ToolView> {
         name,
         input: item["arguments"].clone(),
         output,
-        failed: failed_status(item["status"].as_str().unwrap_or("")) || item["success"] == false,
+        images: pictures::in_result(&item["contentItems"]),
+        status: status_of(item, item["success"] == false),
         subagent: None,
     })
 }
@@ -576,7 +599,7 @@ fn collab_view(item: &Value) -> Option<ToolView> {
         .find(|l| !l.is_empty())
         .map(|l| l.chars().take(80).collect())
         .unwrap_or_else(|| tool.to_string());
-    let failed = failed_status(item["status"].as_str().unwrap_or(""));
+    let status = status_of(item, false);
     let spawns = tool == "spawnAgent";
     let subagent = Subagent {
         description: description.clone(),
@@ -584,7 +607,7 @@ fn collab_view(item: &Value) -> Option<ToolView> {
         kind: None,
         model: item["model"].as_str().map(String::from),
         effort: item["reasoningEffort"].as_str().map(String::from),
-        background: !failed,
+        background: status == ToolStatus::Completed,
         session: receivers.first().cloned(),
     };
     let states = item["agentsStates"]
@@ -607,7 +630,8 @@ fn collab_view(item: &Value) -> Option<ToolView> {
             "receivers": receivers,
         }),
         output: states,
-        failed,
+        images: vec![],
+        status,
         subagent: spawns.then_some(subagent),
     })
 }
@@ -645,17 +669,30 @@ fn activity_view(item: &Value) -> Option<ToolView> {
             json!({ "prompt": description, "receivers": [child] })
         },
         output: String::new(),
-        failed: false,
+        images: vec![],
+        status: ToolStatus::Completed,
         subagent: spawns.then_some(subagent),
     })
 }
 
 fn search_view(item: &Value) -> Option<ToolView> {
+    let action = &item["action"];
+    let (name, input) = match action["url"].as_str() {
+        Some(url) => {
+            let mut input = json!({ "url": url });
+            if let Some(pattern) = action["pattern"].as_str() {
+                input["pattern"] = json!(pattern);
+            }
+            ("WebFetch", input)
+        }
+        None => ("WebSearch", json!({ "query": item["query"] })),
+    };
     Some(ToolView {
-        name: "WebSearch".into(),
-        input: json!({ "query": item["query"], "action": item["action"] }),
+        name: name.into(),
+        input,
         output: String::new(),
-        failed: false,
+        images: vec![],
+        status: ToolStatus::Completed,
         subagent: None,
     })
 }
@@ -665,9 +702,39 @@ fn image_view(item: &Value) -> Option<ToolView> {
         name: "Read".into(),
         input: json!({ "file_path": item["path"] }),
         output: String::new(),
-        failed: false,
+        images: vec![],
+        status: ToolStatus::Completed,
         subagent: None,
     })
+}
+
+fn picture_view(item: &Value) -> Option<ToolView> {
+    let saved = item["savedPath"].as_str();
+    Some(ToolView {
+        name: "GenerateImage".into(),
+        input: json!({ "prompt": item["revisedPrompt"] }),
+        output: match item["failure"]["type"].as_str() {
+            Some("usageLimitExceeded") => "You've used up your image generation limit.".into(),
+            other => other.unwrap_or_default().to_string(),
+        },
+        images: match saved {
+            Some(path) => vec![pictures::saved_at(path)],
+            None => pictures::of_base64(item["result"].as_str().unwrap_or_default()),
+        },
+        status: status_of(item, !item["failure"].is_null()),
+        subagent: None,
+    })
+}
+
+fn sleep_view(item: &Value) -> ToolView {
+    ToolView {
+        name: "Wait".into(),
+        input: json!({ "seconds": item["durationMs"].as_f64().unwrap_or(0.0) / 1000.0 }),
+        output: String::new(),
+        images: vec![],
+        status: ToolStatus::Completed,
+        subagent: None,
+    }
 }
 
 pub fn input_of_turn(turn: &Value) -> Vec<InputPart> {

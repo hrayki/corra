@@ -15,7 +15,8 @@ use super::server::{Refused, part};
 use super::{asks, past, tools};
 use crate::agents::SessionCtx;
 use crate::agents::acp::{SCRIPT, retry_news};
-use crate::agents::session::{Out, add_usage};
+use crate::agents::pictures;
+use crate::agents::session::{AboutAgent, Out, add_usage};
 
 const MOST_CALLS: usize = 50;
 const MOST_OVER: usize = 500;
@@ -40,6 +41,7 @@ pub(super) struct Scope {
     pub(super) tools: HashMap<String, tools::Tool>,
     n: u64,
     last: String,
+    steps: u64,
 }
 
 type Key = (bool, String, u64);
@@ -57,6 +59,8 @@ pub(super) struct Kid {
     pub(super) stopped: bool,
     sub: Subagent,
     owned: bool,
+    began: i64,
+    used: Option<u64>,
     pub(super) scope: Scope,
 }
 
@@ -139,7 +143,7 @@ impl Scope {
     fn delta(&mut self, at: &Place, thought: bool, data: &Value) {
         let more = data["delta"].as_str().unwrap_or_default();
         let over = self.over.contains(&key(thought, data));
-        if more.is_empty() || over || thought && self.parent.is_some() {
+        if more.is_empty() || over {
             return;
         }
         let parent = self.parent.clone();
@@ -160,7 +164,7 @@ impl Scope {
         if !self.over.insert(key(thought, data)) {
             return;
         }
-        if text.is_empty() || thought && self.parent.is_some() {
+        if text.is_empty() {
             self.said.remove(&key(thought, data));
             return;
         }
@@ -274,7 +278,9 @@ impl Scope {
             return;
         };
         self.ended.insert(id.to_string());
+        self.steps += 1;
         let metadata = &data["metadata"];
+        let failed = failed || t.name == "Bash" && tools::broke(metadata);
         if t.name == "Edit" {
             tools::add_changes(at.folder, &mut t.input, metadata);
         }
@@ -290,7 +296,10 @@ impl Scope {
         let output = ToolOutput {
             text,
             is_error: failed,
-            images: at.out.take_tool_image(&t.name, &t.input),
+            images: match at.out.take_tool_image(&t.name, &t.input) {
+                ours if !ours.is_empty() => ours,
+                _ => pictures::in_result(&data["content"]),
+            },
             deferred: None,
         };
         let status = match data["error"]["type"].as_str() {
@@ -387,6 +396,10 @@ fn tokens(data: &Value, model: Option<&String>) -> Usage {
         usage.models = vec![usage.of_model(model.clone())];
     }
     usage
+}
+
+fn in_context(used: &Usage) -> u64 {
+    used.input_tokens + used.output_tokens + used.cache_read_tokens + used.cache_write_tokens
 }
 
 pub(super) async fn on_event(ctx: &SessionCtx, st: &mut State, event: &Value) {
@@ -558,10 +571,7 @@ async fn on_step(ctx: &SessionCtx, st: &mut State, data: &Value) {
     }
     if data["tokens"].is_object() {
         let used = tokens(data, st.model.as_ref());
-        let now = used.input_tokens
-            + used.output_tokens
-            + used.cache_read_tokens
-            + used.cache_write_tokens;
+        let now = in_context(&used);
         st.spent = add_usage(std::mem::take(&mut st.spent), used);
         if now > 0 {
             context_now(ctx, st, now);
@@ -572,7 +582,7 @@ async fn on_step(ctx: &SessionCtx, st: &mut State, data: &Value) {
     if full && st.finish.as_deref() == Some("tool-calls") && st.compacting.is_none() {
         let said = st.link.server.post(&st.path("/compact"), json!({})).await;
         if said.is_ok() {
-            st.context = None;
+            st.compacts_from = st.context.take();
         }
         quietly(said);
     }
@@ -701,7 +711,7 @@ fn compaction_began(ctx: &SessionCtx, st: &mut State, data: &Value) {
         } else {
             "auto"
         },
-        before: st.context,
+        before: st.context.or(st.compacts_from.take()),
         took: None,
     };
     ctx.out.started(c.turn.clone(), c.item(None, None));
@@ -803,6 +813,7 @@ fn kid_begins(ctx: &SessionCtx, st: &mut State, id: &str) {
         }
     };
     k.running = true;
+    k.began = now_ms();
     k.stopped = false;
     if k.owned {
         ctx.out.started(k.turn.clone(), stand_in(k, &anchor, None));
@@ -844,6 +855,15 @@ fn kid_ends(ctx: &SessionCtx, st: &mut State, id: &str, how: &str, error: Option
         ToolStatus::Failed
     };
     k.scope.close(&place, status);
+    let about = AboutAgent {
+        background: true,
+        model: k.sub.model.clone(),
+        kind: k.sub.kind.clone(),
+        tokens: k.used,
+        tool_uses: Some(k.scope.steps),
+        duration_ms: Some((now_ms() - k.began).max(0) as u64),
+    };
+    ctx.out.about_agent(&k.turn, &anchor, about);
     let text = match error {
         Some(error) => error,
         None if how == "stopped" => String::new(),
@@ -892,6 +912,9 @@ fn on_kid(ctx: &SessionCtx, st: &mut State, id: &str, kind: &str, data: &Value) 
             let step = data["assistantMessageID"].as_str().unwrap_or_default();
             if data["tokens"].is_object() && st.counted.insert(step.to_string()) {
                 let used = tokens(data, model.as_ref().or(st.model.as_ref()));
+                if let Some(k) = st.kids.get_mut(id) {
+                    k.used = Some(in_context(&used)).filter(|n| *n > 0);
+                }
                 st.spent = add_usage(std::mem::take(&mut st.spent), used);
             }
             return;

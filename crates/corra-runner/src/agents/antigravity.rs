@@ -16,6 +16,8 @@ use super::Harness;
 use super::SessionCtx;
 use super::acp::login::{Asks, Login};
 use super::acp::{ASKED, AcpAgent, Side, Task, Watch, WatchCall};
+use super::pictures::saved_at;
+use super::session::{AboutAgent, add_usage};
 use super::updates::{
     Download, MAX_DOWNLOAD, PART, Places, Release, fetch_checked, try_binary, unpack_one,
 };
@@ -220,7 +222,22 @@ impl AcpAgent for Antigravity {
     }
 
     fn known_as(&self, name: &str) -> Option<&'static str> {
-        (name == "ask_question").then_some(ASKED)
+        known(name)
+    }
+
+    fn spent_so_far(&self, usage: &Value) -> u64 {
+        let turn = &usage["_meta"]["antigravity"]["turnUsage"];
+        turn["totalTokens"].as_u64().unwrap_or(0)
+    }
+
+    fn failure_in_reply(&self, reply: &str) -> Option<String> {
+        let said = reply.trim().strip_prefix('⚠')?.trim();
+        let said = said.strip_prefix(EXECUTOR_ERROR).unwrap_or(said);
+        (!said.is_empty()).then(|| in_short(said))
+    }
+
+    fn pictures_in(&self, output: &str) -> Vec<String> {
+        pictures_in(output)
     }
 
     fn processes(&self, task: &Task) -> Vec<u32> {
@@ -501,6 +518,47 @@ pub fn session_files(session: &str) -> Vec<PathBuf> {
     out
 }
 
+const EXECUTOR_ERROR: &str = "agent executor error: generating and executing: ";
+
+fn in_short(error: &str) -> String {
+    let parts = || {
+        let (code, rest) = error.strip_prefix("Error ")?.split_once(", Message: ")?;
+        let (message, rest) = rest.rsplit_once(", Status: ")?;
+        let status = rest.split(", Details: ").next()?;
+        Some(format!("{} ({code} {status})", message.trim()))
+    };
+    parts().unwrap_or_else(|| error.to_string())
+}
+
+fn known(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "ask_question" => ASKED,
+        "search_web" => "WebSearch",
+        "generate_image" => "GenerateImage",
+        "schedule" => "Schedule",
+        "manage_task" => "ManageCommands",
+        "manage_subagents" => "ManageAgents",
+        "define_subagent" => "DefineAgent",
+        "send_message" => "MessageAgent",
+        "list_resources" => "ListResources",
+        "read_resource" => "ReadResource",
+        _ => return None,
+    })
+}
+
+fn pictures_in(output: &str) -> Vec<String> {
+    let of_line = |line: &str| {
+        let offloaded = line
+            .strip_prefix("[Resource offloaded to file://")
+            .and_then(|rest| rest.strip_suffix(']'));
+        let made = line
+            .strip_prefix("Generated image is saved at ")
+            .and_then(|rest| rest.strip_suffix('.'));
+        offloaded.or(made).map(String::from)
+    };
+    output.lines().filter_map(|l| of_line(l.trim())).collect()
+}
+
 fn arg(v: &Value) -> Value {
     match v {
         Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| v.clone()),
@@ -593,7 +651,7 @@ pub fn tool(name: &str, args: &Value) -> (String, Value) {
             set("url", first(&a, &["Url", "URL"]));
             "WebFetch".to_string()
         }
-        other => canonical_tool_name(other),
+        other => known(other).map_or_else(|| canonical_tool_name(other), String::from),
     };
     (canonical, input)
 }
@@ -625,7 +683,11 @@ pub enum Step {
     Thought(String),
     Text(String),
     Call(String, Value),
-    Output { text: String, running: bool },
+    Output {
+        text: String,
+        running: bool,
+        pictures: Vec<String>,
+    },
     Failed(String),
 }
 
@@ -666,15 +728,20 @@ pub fn parse_step(line: &str) -> Option<(u64, Vec<Step>)> {
         }
         "GENERIC" => {
             let body = output_body(v["content"].as_str().unwrap_or_default());
+            let media = v["media"].as_array().into_iter().flatten();
+            let pictures = media
+                .filter(|m| {
+                    m["mime_type"]
+                        .as_str()
+                        .is_some_and(|t| t.starts_with("image/"))
+                })
+                .filter_map(|m| m["uri"].as_str().map(String::from));
             out.push(match v["status"].as_str() {
                 Some("ERROR") => Step::Failed(body),
-                Some("RUNNING") => Step::Output {
+                status => Step::Output {
+                    pictures: pictures.chain(pictures_in(&body)).collect(),
                     text: body,
-                    running: true,
-                },
-                _ => Step::Output {
-                    text: body,
-                    running: false,
+                    running: status == Some("RUNNING"),
                 },
             });
         }
@@ -688,8 +755,59 @@ pub fn parse_step(line: &str) -> Option<(u64, Vec<Step>)> {
     Some((index, out))
 }
 
+fn exit_code(output: &str) -> i64 {
+    output
+        .strip_prefix("Command exited with code ")
+        .and_then(|rest| rest.lines().next()?.trim_end_matches('.').parse().ok())
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Meter {
+    usage: Usage,
+    model: Option<String>,
+    used: u64,
+    steps: u64,
+}
+
+impl Meter {
+    fn read(&mut self, line: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let n = |k: &str| v[k].as_u64().unwrap_or(0);
+        self.steps += v["tool_calls"].as_array().map_or(0, |c| c.len() as u64);
+        let Some(model) = v["model"].as_str().filter(|_| n("output_tokens") > 0) else {
+            return;
+        };
+        let level = ["-low", "-medium", "-high", "-xhigh"];
+        let model = level
+            .iter()
+            .find_map(|l| model.strip_suffix(l))
+            .unwrap_or(model);
+        let step = ModelUsage {
+            model: model.to_string(),
+            input_tokens: n("input_tokens"),
+            output_tokens: n("output_tokens"),
+            cache_read_tokens: n("cache_read_tokens"),
+            ..ModelUsage::default()
+        };
+        self.used = step.input_tokens + step.cache_read_tokens + step.output_tokens;
+        self.model = Some(model.to_string());
+        let usage = Usage {
+            input_tokens: step.input_tokens,
+            output_tokens: step.output_tokens,
+            cache_read_tokens: step.cache_read_tokens,
+            models: vec![step],
+            ..Usage::default()
+        };
+        self.usage = add_usage(std::mem::take(&mut self.usage), usage);
+    }
+}
+
 #[derive(Default)]
 pub struct Transcript {
+    meter: Meter,
     open: VecDeque<(String, String, Value)>,
     left: Vec<(String, u64, Option<String>)>,
     tail: Tail,
@@ -762,8 +880,13 @@ impl Transcript {
                     ));
                     self.open.push_back((id.clone(), name, input));
                 }
-                Step::Output { text, running } => {
+                Step::Output {
+                    text,
+                    running,
+                    pictures,
+                } => {
                     if let Some((call, name, input)) = self.open.pop_front() {
+                        let failed = name == "Bash" && exit_code(&text) != 0;
                         if running && name == "Bash" {
                             let command = input["command"].as_str().map(String::from);
                             self.left.push((call.clone(), index, command));
@@ -777,11 +900,15 @@ impl Transcript {
                                     input,
                                     output: Some(ToolOutput {
                                         text,
-                                        is_error: false,
-                                        images: vec![],
+                                        is_error: failed,
+                                        images: pictures.iter().map(|p| saved_at(p)).collect(),
                                         deferred: running.then_some(true),
                                     }),
-                                    status: ToolStatus::Completed,
+                                    status: if failed {
+                                        ToolStatus::Failed
+                                    } else {
+                                        ToolStatus::Completed
+                                    },
                                     subagent: None,
                                 },
                             },
@@ -819,6 +946,9 @@ impl Transcript {
 
     fn read(&mut self, parent: &str, path: &Path) -> Vec<(Item, bool)> {
         let lines = self.tail.lines(path);
+        for line in &lines {
+            self.meter.read(line);
+        }
         lines
             .iter()
             .flat_map(|line| self.feed(parent, line))
@@ -880,6 +1010,8 @@ pub fn claim(calls: &mut Vec<WatchCall>, s: &Spawned) -> Option<WatchCall> {
 
 struct Running {
     tool: String,
+    kind: Option<String>,
+    since: i64,
     log: Transcript,
 }
 
@@ -897,6 +1029,19 @@ impl Running {
         for (item, done) in self.log.read(&self.tool, &log) {
             let tool = self.tool.clone();
             send(tx, Side::Item { tool, item, done });
+        }
+        let usage = std::mem::take(&mut self.log.meter.usage);
+        if usage != Usage::default() {
+            let about = AboutAgent {
+                background: true,
+                model: self.log.meter.model.clone(),
+                kind: self.kind.clone(),
+                tokens: Some(self.log.meter.used),
+                tool_uses: Some(self.log.meter.steps),
+                duration_ms: Some((now_ms() - self.since).max(0) as u64),
+            };
+            let tool = self.tool.clone();
+            send(tx, Side::Spent { tool, usage, about });
         }
         for (item, step, command) in std::mem::take(&mut self.log.left) {
             let conversation = conversation.to_string();
@@ -975,6 +1120,8 @@ fn watch(session: &str) -> Watch {
                         s.conversation.clone(),
                         Running {
                             tool: c.tool,
+                            kind: c.subagent.kind,
+                            since: now_ms(),
                             log: Transcript::default(),
                         },
                     );
@@ -1229,6 +1376,20 @@ mod tests {
                 ("Edit", "failed", true),
             ]
         );
+        lines.iter().for_each(|l| t.meter.read(l));
+        assert_eq!(t.meter.used, 2225 + 8585 + 18);
+        assert_eq!(t.meter.steps, 3);
+        let spent = &t.meter.usage.models;
+        assert_eq!(spent.len(), 1);
+        assert_eq!(spent[0].model, "gemini-4-neon");
+        assert_eq!(
+            (
+                spent[0].input_tokens,
+                spent[0].cache_read_tokens,
+                spent[0].output_tokens
+            ),
+            (12_655, 8585, 188)
+        );
         let bash = &items[3].0;
         assert_eq!(bash.id, items[1].0.id);
         let ItemBody::ToolCall { input, output, .. } = &bash.body else {
@@ -1255,6 +1416,21 @@ mod tests {
         assert_eq!(
             output.as_ref().unwrap().text,
             "edit failed: target not found"
+        );
+    }
+
+    #[test]
+    fn a_picture_antigravity_saved_is_found_by_the_line_that_names_it() {
+        let made = "Duration: 12s\nGenerated image is saved at /w/brain/fox_1.jpg.";
+        let shot = "The page.\n[Resource offloaded to file:///w/steps/2/media_0.png]";
+        assert_eq!(pictures_in(made), ["/w/brain/fox_1.jpg"]);
+        assert_eq!(pictures_in(shot), ["/w/steps/2/media_0.png"]);
+        assert!(pictures_in("See file:///etc/a.png for more").is_empty());
+        let line = json!({ "step_index": 2, "type": "GENERIC", "status": "DONE", "content": made,
+            "media": [{ "mime_type": "text/plain", "uri": "/w/a.txt" }, { "mime_type": "image/png", "uri": "/w/b.png" }] });
+        let (_, steps) = parse_step(&line.to_string()).unwrap();
+        assert!(
+            matches!(&steps[..], [Step::Output { pictures, .. }] if *pictures == ["/w/b.png", "/w/brain/fox_1.jpg"])
         );
     }
 

@@ -11,6 +11,8 @@ use super::install::installed;
 use crate::agents::SignedOut;
 use crate::agents::child::JsonlChild;
 
+const ENDS_IN: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub struct Rpc {
     io: JsonlChild,
     next: u64,
@@ -147,6 +149,14 @@ impl Rpc {
 
     pub async fn tail(&mut self) -> String {
         self.io.stderr_tail().await
+    }
+
+    pub async fn how_it_ended(&mut self) -> String {
+        let status = match tokio::time::timeout(ENDS_IN, self.io.wait()).await {
+            Ok(Ok(status)) => status.to_string(),
+            _ => "its connection closed".into(),
+        };
+        format!("It ended with {status}.\n{}", self.tail().await)
     }
 
     pub async fn wait_code(&mut self) -> Option<i32> {

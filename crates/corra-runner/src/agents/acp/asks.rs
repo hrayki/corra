@@ -13,6 +13,7 @@ pub(super) struct Ask {
     pub(super) options: Vec<Value>,
     pub(super) question: bool,
     pub(super) form: Option<Vec<FormField>>,
+    pub(super) tool_call: String,
 }
 
 pub(super) struct FormField {
@@ -67,6 +68,9 @@ pub(super) async fn answer(
         Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
         None => json!({ "outcome": { "outcome": "cancelled" } }),
     };
+    if matches!(response, RequestResponse::Deny { .. }) {
+        st.denied.insert(ask.tool_call);
+    }
     acp.reply(&ask.rpc, outcome).await?;
     resolved(ctx, acp, st, request, response).await
 }
@@ -202,6 +206,7 @@ pub(super) fn on_form(ctx: &SessionCtx, st: &mut State, rpc: Value, params: &Val
             options: vec![],
             question: true,
             form: Some(fields),
+            tool_call: String::new(),
         },
     );
 }
@@ -235,7 +240,7 @@ pub(super) async fn on_permission(
     let request = if question {
         question_request(call, &options)
     } else {
-        approval_request(st, p, tool_call, &options)
+        approval_request(st, p, tool_call.clone(), &options)
     };
     st.asks.ask(
         &ctx.out,
@@ -247,6 +252,7 @@ pub(super) async fn on_permission(
             options,
             question,
             form: None,
+            tool_call,
         },
     );
     Ok(())

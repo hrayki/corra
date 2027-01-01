@@ -6,10 +6,14 @@ use super::children::{adopt, child_state, close_child_text};
 use super::compaction::{context_now, on_compaction};
 use super::left::{Left, over, row};
 use super::script::show_script_calls;
-use super::tools::{SCRIPT, Tool, mcp_args, object_or_empty, output_text, tool_input, tool_view};
+use super::tools::{
+    SCRIPT, Tool, exit_code, mcp_args, object_or_empty, only_adds, output_text, tool_input,
+    tool_view,
+};
 use super::turn::{close_for_step, close_slot, current, rearm_wake, show_todos};
 use super::{AcpAgent, Slot, State, announce};
-use crate::agents::SessionCtx;
+use crate::agents::session::with_exit_code;
+use crate::agents::{SessionCtx, pictures};
 
 const QUIET_RETRIES: u64 = 3;
 const QUIET_WAIT: i64 = 10;
@@ -46,6 +50,9 @@ pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
         }
         "usage_update" => {
             st.saw_usage = true;
+            let spent = st.agent.spent_so_far(u);
+            st.model_spoke |= spent > st.spent_by_turn;
+            st.spent_by_turn = spent.max(st.spent_by_turn);
             st.reply_open = false;
             rearm_wake(st);
             if let Some(used) = u["used"].as_u64() {
@@ -145,6 +152,9 @@ fn on_chunk(ctx: &SessionCtx, st: &mut State, u: &Value, thought: bool) {
         }
     });
     open.text.push_str(text);
+    if !thought && !st.model_spoke && st.agent.failure_in_reply(&open.text).is_some() {
+        return;
+    }
     let delta = if thought {
         Delta::Reasoning {
             text: text.to_string(),
@@ -174,7 +184,7 @@ fn on_steps(ctx: &SessionCtx, st: &mut State, u: &Value) {
                 content: e["title"].as_str().unwrap_or_default().to_string(),
                 status: match e["status"].as_str() {
                     Some("done" | "completed") => "completed",
-                    Some("in_progress") => "in_progress",
+                    Some(now @ ("in_progress" | "skipped" | "failed")) => now,
                     _ => "pending",
                 }
                 .to_string(),
@@ -237,6 +247,7 @@ fn on_tool_call(ctx: &SessionCtx, st: &mut State, u: &Value) {
             name: name.clone(),
             input: input.clone(),
             output: output_text(u),
+            images: pictures::in_result(&u["content"]),
             subagent: subagent.clone(),
         },
     );
@@ -260,7 +271,7 @@ fn on_tool_call(ctx: &SessionCtx, st: &mut State, u: &Value) {
     start_wait(ctx, st, id, u);
     let status = u["status"].as_str().unwrap_or("pending");
     if matches!(status, "completed" | "failed") {
-        complete_tool(ctx, st, &turn, id, status == "failed");
+        complete_tool(ctx, st, &turn, id, status == "failed", exit_code(u));
     }
 }
 
@@ -321,6 +332,13 @@ fn on_tool_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
     if !out.is_empty() {
         t.output = out;
     }
+    let images = pictures::in_result(&u["content"]);
+    if !images.is_empty() {
+        t.images = images;
+    }
+    if t.name == "Edit" && only_adds(&t.input) {
+        t.name = "Write".into();
+    }
     let child = matches!(u["status"].as_str(), Some("completed"))
         .then(|| agent.backgrounded(u))
         .flatten()
@@ -355,8 +373,8 @@ fn on_tool_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
         send_to_background(ctx, st, id, &child);
     }
     match u["status"].as_str() {
-        Some("completed") => complete_tool(ctx, st, &turn, id, false),
-        Some("failed") => complete_tool(ctx, st, &turn, id, true),
+        Some("completed") => complete_tool(ctx, st, &turn, id, false, exit_code(u)),
+        Some("failed") => complete_tool(ctx, st, &turn, id, true, exit_code(u)),
         _ => {}
     }
     show_script_calls(ctx, st, id, calls);
@@ -375,7 +393,7 @@ fn behind_update(ctx: &SessionCtx, st: &mut State, id: &str, u: &Value) {
         row.tool.output = out;
     }
     match u["status"].as_str() {
-        Some("completed") => over(ctx, st, id, false),
+        Some("completed") => over(ctx, st, id, exit_code(u) != 0),
         Some("failed") => over(ctx, st, id, true),
         _ => {}
     }
@@ -579,9 +597,23 @@ pub(super) fn on_timers(ctx: &SessionCtx, st: &mut State) {
     }
 }
 
-pub(super) fn complete_tool(ctx: &SessionCtx, st: &mut State, turn: &str, id: &str, failed: bool) {
+pub(super) fn complete_tool(
+    ctx: &SessionCtx,
+    st: &mut State,
+    turn: &str,
+    id: &str,
+    failed: bool,
+    exit: i64,
+) {
     let Some(t) = st.tools.remove(id) else {
         return;
+    };
+    st.model_spoke = false;
+    let failed = failed || exit != 0;
+    let status = match failed {
+        true if st.denied.remove(id) => ToolStatus::Denied,
+        true => ToolStatus::Failed,
+        false => ToolStatus::Completed,
     };
     for c in st.children.values_mut().filter(|c| c.anchor == id) {
         close_child_text(ctx, c);
@@ -592,7 +624,12 @@ pub(super) fn complete_tool(ctx: &SessionCtx, st: &mut State, turn: &str, id: &s
         .get(id)
         .cloned()
         .unwrap_or_else(|| turn.to_string());
-    let images = ctx.out.take_tool_image(&t.name, &t.input);
+    let mut images = ctx.out.take_tool_image(&t.name, &t.input);
+    if images.is_empty() {
+        images = t.images;
+        let named = st.agent.pictures_in(&t.output).into_iter();
+        images.extend(named.map(|path| pictures::saved_at(&path)));
+    }
     ctx.out.event(Event::ItemCompleted {
         turn,
         item: Item {
@@ -602,16 +639,12 @@ pub(super) fn complete_tool(ctx: &SessionCtx, st: &mut State, turn: &str, id: &s
                 name: t.name,
                 input: t.input,
                 output: Some(ToolOutput {
-                    text: t.output,
+                    text: with_exit_code(t.output, exit),
                     is_error: failed,
                     images,
                     deferred: None,
                 }),
-                status: if failed {
-                    ToolStatus::Failed
-                } else {
-                    ToolStatus::Completed
-                },
+                status,
                 subagent: t.subagent.map(Box::new),
             },
         },

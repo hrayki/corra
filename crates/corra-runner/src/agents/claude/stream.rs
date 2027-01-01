@@ -1,10 +1,10 @@
 use corra_proto::*;
 use serde_json::Value;
 
-use super::system::{agent_result, context_seen, show_agent};
+use super::system::{agent_result, context_seen, show_agent, wakes_later};
 use super::turns::{tool_body, turn_for};
 use super::{State, StreamState, ToolInfo};
-use crate::agents::SessionCtx;
+use crate::agents::{SessionCtx, pictures};
 
 pub(super) fn parent_of(msg: &Value) -> Option<String> {
     msg["parent_tool_use_id"].as_str().map(String::from)
@@ -72,7 +72,6 @@ pub(super) fn on_stream(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 .filter_map(|k| u.get(*k).and_then(|v| v.as_u64()))
                 .sum::<u64>();
                 if parent.is_none() && used > 0 {
-                    ctx.out.context(used, st.context_window);
                     context_seen(ctx, st, used);
                 }
             }
@@ -109,7 +108,6 @@ pub(super) fn on_assistant(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         .filter_map(|k| u[*k].as_u64())
         .sum::<u64>();
         if used > 0 {
-            ctx.out.context(used, st.context_window);
             context_seen(ctx, st, used);
         }
     }
@@ -194,41 +192,18 @@ pub(super) fn parse_todos(input: &Value) -> Option<Vec<Todo>> {
     )
 }
 
-fn tool_image(source: &Value) -> Option<InputPart> {
-    use base64::Engine;
-    let data = source["data"].as_str()?;
-    let media_type = source["media_type"].as_str().unwrap_or("image/png");
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data.as_bytes())
-        .ok()?;
-    match crate::images::keep(&bytes, media_type, &crate::images::Shelf::here()) {
-        Ok(image) => Some(InputPart::StoredImage(image)),
-        Err(e) => {
-            tracing::warn!("couldn't keep an image from a tool's result: {e:#}");
-            None
-        }
-    }
-}
-
 pub(super) fn tool_result_text(content: &Value) -> (String, Vec<InputPart>) {
     match content {
         Value::String(s) => (s.clone(), vec![]),
         Value::Array(parts) => {
             let mut text = String::new();
-            let mut images = vec![];
-            for p in parts {
-                match p["type"].as_str().unwrap_or("") {
-                    "text" => {
-                        if !text.is_empty() {
-                            text.push('\n');
-                        }
-                        text.push_str(p["text"].as_str().unwrap_or_default());
-                    }
-                    "image" => images.extend(tool_image(&p["source"])),
-                    _ => {}
+            for p in parts.iter().filter(|p| p["type"] == "text") {
+                if !text.is_empty() {
+                    text.push('\n');
                 }
+                text.push_str(p["text"].as_str().unwrap_or_default());
             }
-            (text, images)
+            (text, pictures::in_result(content))
         }
         Value::Null => (String::new(), vec![]),
         other @ (Value::Bool(_) | Value::Number(_) | Value::Object(_)) => {
@@ -278,6 +253,9 @@ pub(super) fn on_user(ctx: &SessionCtx, st: &mut State, msg: &Value) {
         };
         if name == "Agent" || name == "Task" {
             agent_result(ctx, st, &id, &turn, &msg["tool_use_result"]);
+        }
+        if !is_error && name == "ScheduleWakeup" {
+            wakes_later(ctx, st, &id, &input, &msg["tool_use_result"]);
         }
         if !is_error {
             track_tasks(

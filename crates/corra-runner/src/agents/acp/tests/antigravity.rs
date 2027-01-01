@@ -171,6 +171,57 @@ async fn a_quota_warning_fails_the_turn_with_its_reset_and_the_turn_keeps_its_to
 }
 
 #[tokio::test]
+async fn only_a_warning_no_model_wrote_fails_the_turn() {
+    let (mut agy, mut rx, cmd) = start(AgentSettings::default());
+    open(&mut agy).await;
+    let says = |text: &str| json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } });
+    let spends = json!({ "sessionUpdate": "usage_update", "used": 920, "size": 1_048_576, "_meta": { "antigravity": { "turnUsage": { "inputTokens": 900, "outputTokens": 20, "totalTokens": 920 } } } });
+    let p = agy.expect("session/prompt").await;
+    agy.update(says("⚠ Mind the gap.")).await;
+    agy.update(spends.clone()).await;
+    agy.answer(&p, json!({ "stopReason": "end_turn" })).await;
+    let outcome_of = |out: Vec<AgentOut>| {
+        out.into_iter().find_map(|o| {
+            if let AgentOut::Event(Event::TurnCompleted { outcome, error, .. }) = o {
+                Some((outcome, error))
+            } else {
+                None
+            }
+        })
+    };
+    let fine = outcome_of(drain(&mut rx, ended).await).unwrap();
+    assert_eq!(fine, (TurnOutcome::Completed, None));
+    cmd.send(SessionCmd::Send {
+        id: corra_proto::message_id(None),
+        input: vec![InputPart::Text {
+            text: "go on".into(),
+        }],
+        settings: None,
+    })
+    .unwrap();
+    let p = agy.expect("session/prompt").await;
+    agy.update(spends.clone()).await;
+    agy.update(json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "name": "run_command", "title": "ls", "kind": "execute", "status": "completed", "rawInput": { "CommandLine": "ls" } })).await;
+    agy.update(says(
+        "\n⚠ agent executor error: generating and executing: Error 503, Message: Try later., Status: UNAVAILABLE, Details: []\n",
+    ))
+    .await;
+    agy.update(spends).await;
+    agy.answer(&p, json!({ "stopReason": "end_turn" })).await;
+    let out = drain(&mut rx, |o| {
+        matches!(o, AgentOut::Status(ThreadStatus::Error))
+    })
+    .await;
+    assert_eq!(
+        outcome_of(out).unwrap(),
+        (
+            TurnOutcome::Failed,
+            Some("Try later. (503 UNAVAILABLE)".into())
+        )
+    );
+}
+
+#[tokio::test]
 async fn an_approval_shows_the_warning_of_the_option_it_offers_and_no_other() {
     let warning = json!({ "agy.security.warning": { "severity": "high", "message": "Untrusted files could re-run this action." } });
     for (once, always, shown) in [

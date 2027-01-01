@@ -152,6 +152,18 @@ pub trait AcpAgent: Harness {
         None
     }
 
+    fn spent_so_far(&self, usage: &Value) -> u64 {
+        usage["used"].as_u64().unwrap_or(0)
+    }
+
+    fn failure_in_reply(&self, _reply: &str) -> Option<String> {
+        None
+    }
+
+    fn pictures_in(&self, _output: &str) -> Vec<String> {
+        vec![]
+    }
+
     fn limit_in_reply(&self, _reply: &str, _now: i64) -> Option<(String, Option<i64>)> {
         None
     }

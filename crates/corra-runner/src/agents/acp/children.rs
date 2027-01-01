@@ -9,7 +9,8 @@ use super::left::leave;
 use super::tools::{Tool, output_text, tool_view};
 use super::turn::{close_text, current};
 use super::{Side, State};
-use crate::agents::SessionCtx;
+use crate::agents::session::add_usage;
+use crate::agents::{SessionCtx, pictures};
 
 pub(super) struct Child {
     pub(super) anchor: String,
@@ -242,6 +243,7 @@ fn child_tool(ctx: &SessionCtx, c: &mut Child, u: &Value, name: String, input: V
         name,
         input: json!({}),
         output: String::new(),
+        images: vec![],
         subagent: None,
     });
     if let (Value::Object(have), Value::Object(more)) = (&mut t.input, input) {
@@ -259,7 +261,7 @@ fn child_tool(ctx: &SessionCtx, c: &mut Child, u: &Value, name: String, input: V
         output: done.then(|| ToolOutput {
             text: t.output.clone(),
             is_error: status == "failed",
-            images: vec![],
+            images: pictures::in_result(&u["content"]),
             deferred: None,
         }),
         status: match status {
@@ -394,6 +396,11 @@ pub(super) fn on_side(ctx: &SessionCtx, st: &mut State, side: Side) {
                 let status = if failed { "failed" } else { "completed" };
                 task_over(ctx, st, &tool, status, text);
             }
+        }
+        Side::Spent { tool, usage, about } => {
+            st.children_spent = add_usage(std::mem::take(&mut st.children_spent), usage);
+            let turn = turn_of(ctx, st, &tool);
+            ctx.out.about_agent(&turn, &tool, about);
         }
         Side::Compacted => compacted(ctx, st),
         Side::Left {
