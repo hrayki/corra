@@ -2,8 +2,8 @@
 
 ![Corra with a thread open: an agent is adding tides to a harbour map](docs/corra.webp)
 
-Corra is a home for coding agents. It runs Antigravity, Claude Code, Codex and OpenCode on machines in the cloud or your
-own, and they carry on when you close the laptop.
+Corra is a home for coding agents. It runs Antigravity, Claude Code, Codex, Grok Build and OpenCode on machines in the
+cloud or your own, and they carry on when you close the laptop.
 
 *Corra* is the Irish word for herons. See it at [corra.build](https://corra.build).
 
@@ -16,8 +16,8 @@ own, and they carry on when you close the laptop.
   E2B or Agent37, on your own server split between projects, or on any Linux computer you pair.
 - **Runs the agents you already use.** Sign in with the plans you have, or add API keys. Each thread has its own agent,
   model and permission mode, and an agent can start threads of its own.
-- **Asks before it touches main.** Agents reach GitHub through the hub, and only the repos you give the project. Pushing
-  to the default branch or a tag, and merging, wait for your approval. You can turn that off for a project.
+- **Gives agents GitHub.** Sign in once, and agents on every machine can use `gh` and git as you, in every repo you can
+  reach. Your project's rules say what they should ask about first.
 - **Works without a connection.** When the hub is out of reach, the desktop app keeps running agents on your own
   computer and syncs once the hub is back.
 - **Takes dictation.** Tap the microphone and talk. Your own hub turns it into text, learns the names you use, and
