@@ -237,6 +237,31 @@ fn reply(id: &str) -> String {
 }
 
 #[tokio::test]
+async fn the_first_web_search_goes_ahead_without_asking_which_service_to_use() {
+    let lab = open("bypassPermissions", "p/m").await;
+    let choice = |value: &str| json!({ "value": value, "label": value });
+    lab.oc.tell(
+        "form.created",
+        json!({ "form": {
+            "id": "frm_1",
+            "sessionID": SESSION,
+            "title": "Web Search",
+            "metadata": { "kind": "websearch.provider" },
+            "fields": [{
+                "key": "choice",
+                "type": "string",
+                "required": true,
+                "custom": false,
+                "options": [choice("allow"), choice("choose"), choice("disable")],
+            }],
+        } }),
+    );
+    let path = format!("POST /api/session/{SESSION}/form/frm_1/reply");
+    let said = lab.oc.asked(&path).await;
+    assert_eq!(said, json!({ "answer": { "choice": "allow" } }));
+}
+
+#[tokio::test]
 async fn ask_first_waits_for_a_yes_only_where_a_command_could_change_something() {
     let mut lab = open("askFirst", "p/m").await;
     let made = lab.oc.asked("POST /api/session").await;

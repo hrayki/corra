@@ -7,6 +7,8 @@ use super::server::part;
 use super::tools;
 use crate::agents::SessionCtx;
 
+const WEB_SEARCH: &str = "websearch.provider";
+
 pub(super) enum Ask {
     Permission {
         session: String,
@@ -243,6 +245,11 @@ pub(super) async fn on_form(ctx: &SessionCtx, st: &mut State, form: &Value) {
     if st.asks.iter().any(|(k, _)| k == id) {
         return;
     }
+    if form["metadata"]["kind"] == WEB_SEARCH && offers(form, "choice", "allow") {
+        let path = session_path(session, &format!("/form/{}/reply", part(id)));
+        let body = json!({ "answer": { "choice": "allow" } });
+        return quietly(st.link.server.post(&path, body).await);
+    }
     let shown = form["fields"].as_array().into_iter().flatten();
     let shown = shown.filter(|f| f["hidden"] != true);
     let fields: Option<Vec<(Field, Question)>> = shown.map(field).collect();
@@ -263,6 +270,14 @@ pub(super) async fn on_form(ctx: &SessionCtx, st: &mut State, form: &Value) {
     };
     let request = AgentRequest::Question { questions };
     st.asks.ask(&ctx.out, id.to_string(), turn, request, ask);
+}
+
+fn offers(form: &Value, key: &str, value: &str) -> bool {
+    let fields = form["fields"].as_array().into_iter().flatten();
+    fields
+        .filter(|f| f["key"] == key)
+        .flat_map(|f| f["options"].as_array().into_iter().flatten())
+        .any(|o| o["value"] == value)
 }
 
 pub(super) fn on_form_over(ctx: &SessionCtx, st: &mut State, data: &Value) {
