@@ -1,10 +1,11 @@
 import { For, Show, createMemo, createSignal } from 'solid-js'
 import { call } from '../../lib/transport'
 import { hubConnected, state } from '../../lib/state'
+import { PLANS } from '../../lib/hub'
 import { useAction } from '../../lib/action'
 import type { AgentAccount } from '../../proto/AgentAccount'
 import type { AgentKind } from '../../proto/AgentKind'
-import type { ChatgptSignIn } from '../../proto/ChatgptSignIn'
+import type { PlanSignIn } from '../../proto/PlanSignIn'
 import type { Tone } from '../../lib/status'
 import { Btn, InlineConfirm, inputClass, takesFocus } from '../controls'
 import { Row } from '../kit'
@@ -24,13 +25,17 @@ const LOGINS: Record<AgentKind, Login[]> = {
   ],
   opencode: [{ key: 'opencode.api_key', name: 'API key', paste: 'OpenCode API key' }],
   antigravity: [{ key: 'gemini.api_key', name: 'API key', paste: 'Gemini API key' }],
+  grok: [
+    { key: 'grok.plan', name: 'Grok plan' },
+    { key: 'xai.api_key', name: 'API key', paste: 'xAI API key' },
+  ],
 }
 
 const loginOf = (a: AgentAccount) => LOGINS[a.agent].find((l) => l.key === a.key)
 
 function standing(a: AgentAccount): { tone: Tone; text: string } {
   const s = a.sign_in
-  if (s?.state === 'waiting') return { tone: 'accent', text: 'Waiting for ChatGPT' }
+  if (s?.state === 'waiting') return { tone: 'accent', text: `Waiting for ${PLANS[a.agent]}` }
   if (s?.state === 'ended') return { tone: 'warn', text: 'Sign-in ended' }
   if (s?.state === 'signed_in') return { tone: 'ok', text: s.email }
   return a.ready ? { tone: 'ok', text: loginOf(a)?.name ?? 'Saved' } : { tone: 'off', text: 'Not signed in' }
@@ -121,7 +126,7 @@ function AddAccount(props: { agent: AgentKind; done: () => void }) {
           )}
         </Show>
         <Btn kind="primary" type="submit" class="max-md:h-10" disabled={!ready() || !hubConnected()}>
-          {login().paste ? 'Save' : 'Sign in with ChatGPT'}
+          {login().paste ? 'Save' : `Sign in with ${PLANS[props.agent]}`}
         </Btn>
       </div>
       <Show when={error()}>
@@ -131,7 +136,7 @@ function AddAccount(props: { agent: AgentKind; done: () => void }) {
   )
 }
 
-type Waiting = Extract<ChatgptSignIn, { state: 'waiting' }>
+type Waiting = Extract<PlanSignIn, { state: 'waiting' }>
 
 function OneAccount(props: { account: AgentAccount }) {
   const { run, busy, error } = useAction()
@@ -228,7 +233,7 @@ function OneAccount(props: { account: AgentAccount }) {
         </div>
       </Show>
       <Show when={waiting()}>
-        {(w) => <SignInCode code={w().code} url={w().url} expires={w().expires_at} note="and approve Corra. It finishes on its own." />}
+        {(w) => <SignInCode code={w().code} url={w().url} expires={w().expires_at} note="and approve. It finishes on its own." />}
       </Show>
       <Show when={why()}>
         <p class={problem}>{why()}</p>

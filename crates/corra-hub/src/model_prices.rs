@@ -8,7 +8,14 @@ use serde::Deserialize;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 
 pub const MODELS_DEV: &str = "https://models.dev/api.json";
-const PROVIDERS: [&str; 5] = ["anthropic", "openai", "google", "opencode", "opencode-go"];
+const PROVIDERS: [&str; 6] = [
+    "anthropic",
+    "openai",
+    "google",
+    "xai",
+    "opencode",
+    "opencode-go",
+];
 pub const SEED: &str = "corra-seed";
 const MAX_BYTES: u64 = 64 << 20;
 const DAY_MS: i64 = 24 * 3600 * 1000;
@@ -349,6 +356,7 @@ mod tests {
             listed("google", "gemini-3.1-pro", 2.0),
             listed("openai", "gpt-6.2-sol", 2.5),
             listed("openai", "gpt-6.2", 1.5),
+            listed("xai", "grok-4.7", 2.0),
             listed("opencode", "big-pickle", 0.0),
             listed("opencode", "claude-opus-5-5", 9.0),
             listed("opencode-go", "deepseek-v4.1-flash", 0.15),
@@ -364,6 +372,7 @@ mod tests {
         assert_eq!(input("gemini-3.1-pro-preview"), Some(2.0));
         assert_eq!(input("gpt-6.2-sol"), Some(2.5));
         assert_eq!(input("gpt-6.2-sol/high"), Some(2.5));
+        assert_eq!(input("grok-4.7"), Some(2.0));
         assert_eq!(input("opencode/big-pickle"), Some(0.0));
         assert_eq!(input("opencode/claude-opus-5-5"), Some(9.0));
         assert_eq!(input("anthropic/claude-opus-5-5"), Some(4.0));

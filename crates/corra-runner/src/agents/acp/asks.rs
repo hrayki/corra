@@ -79,7 +79,11 @@ pub(super) async fn resolved(
 }
 
 pub(super) fn asked_in(params: &Value) -> Option<(Form, Vec<Question>)> {
-    forms::of_schema(&params["requestedSchema"], &Value::Null)
+    let schema = &params["requestedSchema"];
+    if params["serverName"].is_string() {
+        return forms::of_tool(&params["message"], &params["url"], schema, &Value::Null);
+    }
+    forms::of_schema(schema, &Value::Null)
 }
 
 pub(super) fn on_form(ctx: &SessionCtx, st: &mut State, rpc: Value, params: &Value) {
@@ -131,8 +135,11 @@ pub(super) async fn on_permission(
     let turn = current(ctx, st);
     st.wake_until = None;
     let id = format!("acp-{}", uuid::Uuid::now_v7());
+    let plan = call["rawInput"]["plan"].as_str();
     let request = if question {
         question_request(call, &options)
+    } else if let Some(plan) = plan.filter(|_| call["kind"] == "switch_mode") {
+        AgentRequest::PlanApproval { plan: plan.into() }
     } else {
         approval_request(st, p, tool_call.clone(), &options)
     };

@@ -35,8 +35,20 @@ pub async fn choices(agent: &'static dyn AcpAgent, launch: AgentLaunch) -> Resul
     st.session.clone_from(&open.session);
     st.choices.read(&open.made);
     absorb_choice_updates(&mut open.acp, &mut st);
+    let mut all = listed(&st);
+    if agent.lists_efforts_by_model() {
+        for model in &mut all.models {
+            let settings = AgentSettings {
+                model: Some(model.id.clone()),
+                ..Default::default()
+            };
+            apply_settings(&open.ctx, &mut open.acp, &mut st, settings, true).await?;
+            let efforts = st.choices.efforts_of(&model.id);
+            model.efforts = (!efforts.is_empty()).then_some(efforts);
+        }
+    }
     open.acp.kill().await;
-    Ok(listed(&st))
+    Ok(all)
 }
 
 struct Open {

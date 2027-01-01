@@ -579,7 +579,8 @@ impl Runner {
                 error,
                 account_id,
                 plan_type,
-            } => self.on_agent_token(id, token, error, account_id, plan_type),
+                expires_at,
+            } => self.on_agent_token(id, token, error, account_id, plan_type, expires_at),
             HubMsg::Github { sign_in } => apply_gh(&sign_in),
             HubMsg::Pulled { items, last, more } => self.on_pulled(items, last, more, out),
             HubMsg::Fetched {
@@ -601,6 +602,7 @@ impl Runner {
         error: Option<String>,
         account_id: Option<String>,
         plan_type: Option<String>,
+        expires_at: Option<i64>,
     ) {
         self.tokens.finish(
             id,
@@ -609,6 +611,7 @@ impl Runner {
                     token,
                     account_id,
                     plan_type,
+                    expires_at,
                 }),
                 None => Err(error.unwrap_or_else(|| "the hub gave no token".into())),
             },

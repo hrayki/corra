@@ -26,7 +26,9 @@ export class Issuer {
   url = "";
   private server = http.createServer((q, r) => {
     q.resume();
-    const [status, body] = this.answer(q.url ?? "");
+    const [status, body] = (q.url ?? "").startsWith("/oauth2/")
+      ? this.grok(q.url ?? "")
+      : this.answer(q.url ?? "");
     r.writeHead(status, { "content-type": "application/json" });
     r.end(JSON.stringify(body));
   });
@@ -36,6 +38,26 @@ export class Issuer {
     await new Promise<void>((ok) => i.server.listen(0, "127.0.0.1", ok));
     i.url = `http://127.0.0.1:${(i.server.address() as { port: number }).port}`;
     return i;
+  }
+
+  private grok(url: string): [number, unknown] {
+    if (url === "/oauth2/device/code")
+      return [
+        200,
+        {
+          device_code: "device-1",
+          user_code: DEVICE_CODE,
+          verification_uri: `${this.url}/device`,
+          expires_in: 900,
+          interval: 1,
+        },
+      ];
+    return this.allowed
+      ? [
+          200,
+          { access_token: token(), refresh_token: "again", expires_in: 3600 },
+        ]
+      : [400, { error: "authorization_pending" }];
   }
 
   private answer(url: string): [number, unknown] {

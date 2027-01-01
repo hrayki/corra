@@ -45,8 +45,11 @@ impl Hub {
                 .map(|(_, value)| value.trim())
                 .filter(|value| !value.is_empty());
             let value = match given {
-                Some("1") if login.on_hub => self.chatgpt().account_part().await,
-                Some(id) if login.on_hub => self.account_chatgpt(id).account_part().await,
+                Some("1") if login.on_hub => match self.plan(agent) {
+                    Some(plan) => plan.account_part().await,
+                    None => None,
+                },
+                Some(id) if login.on_hub => self.account_plan(agent, id).account_part().await,
                 other => other.map(String::from),
             };
             if let Some(value) = value {

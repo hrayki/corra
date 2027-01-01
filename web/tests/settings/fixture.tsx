@@ -153,6 +153,7 @@ setState({
   harnesses: [
     { ...blankHarness('claude'), name: 'Claude Code' },
     { ...blankHarness('codex'), name: 'Codex' },
+    { ...blankHarness('grok'), name: 'Grok Build' },
     { ...blankHarness('opencode'), name: 'OpenCode' },
     { ...blankHarness('antigravity'), name: 'Antigravity' },
   ],

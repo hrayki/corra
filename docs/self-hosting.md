@@ -63,6 +63,8 @@ Open the address, sign in with the key, and in Settings add:
 - Codex: press Sign in beside it in Settings › Accounts and enter the code it shows at
   `auth.openai.com/codex/device`; Corra finishes on its own. Or paste a `codex.access_token`, or add `openai.api_key`
   (which OpenCode uses too).
+- Grok Build: press Sign in beside it in Settings › Accounts and enter the code it shows on the page it links to; Corra
+  finishes on its own. Or add `xai.api_key`, billed by use.
 - A second subscription or key: open the agent in Settings › Accounts and choose Another account. Pick it in the model
   menu, where each account and agent has its own icon.
 - `opencode.api_key` (OpenCode Go and Zen), optional, for OpenCode. Without any key it runs free models.
@@ -99,7 +101,7 @@ there and installs the tools their own mise files name. `corra-runner pair --ser
 with a local socket, so Corra Desktop can talk to it directly when offline; started by hand, pass `--local-socket PATH`,
 or `--local` for `~/.corra/local.sock`. `CORRA_PARK_MINUTES` sets how long an idle agent process with nothing running in
 the background is kept (default 30), and `CORRA_AGY_BIN`, `CORRA_CLAUDE_BIN`,
-`CORRA_CODEX_BIN` and `CORRA_OPENCODE_BIN` where to find an agent. Settings › Machines removes a
+`CORRA_CODEX_BIN`, `CORRA_GROK_BIN` and `CORRA_OPENCODE_BIN` where to find an agent. Settings › Machines removes a
 paired machine and revokes its token.
 
 ## A server split into machines

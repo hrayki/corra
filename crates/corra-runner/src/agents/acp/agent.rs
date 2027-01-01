@@ -8,6 +8,7 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use super::Watch;
+use super::dialect::Dialect;
 use super::left::Task;
 use crate::agents::Harness;
 use crate::agents::SessionCtx;
@@ -30,6 +31,14 @@ pub trait AcpAgent: Harness {
     fn args(&self, cmd: &mut Command, ctx: &SessionCtx, bypass: bool);
 
     fn env(&self, _cmd: &mut Command, _ctx: &SessionCtx) {}
+
+    fn dialect(&self, _ctx: &SessionCtx) -> Option<Box<dyn Dialect>> {
+        None
+    }
+
+    fn lists_efforts_by_model(&self) -> bool {
+        false
+    }
 
     fn bypass_flag(&self) -> bool {
         false
@@ -106,6 +115,10 @@ pub trait AcpAgent: Harness {
 
     fn processes(&self, _task: &Task) -> Vec<u32> {
         vec![]
+    }
+
+    fn stop_command(&self, _session: &str, _task: &str) -> Option<(&'static str, Value)> {
+        None
     }
 
     fn stops_children(&self) -> bool {

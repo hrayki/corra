@@ -19,6 +19,8 @@ const CLAUDE_RELEASES: &str = "https://downloads.claude.ai/claude-code-releases"
 const AGY_MANIFESTS: &str =
     "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
 
+const GROK_RELEASES: &str = "https://x.ai/cli/unified";
+
 const NPM_REGISTRY: &str = "https://registry.npmjs.org";
 
 const EVERY_MS: i64 = 60 * 60 * 1000;
@@ -41,6 +43,7 @@ pub struct Places {
     pub managed: bool,
     pub claude_releases: String,
     pub agy_manifests: String,
+    pub grok_releases: String,
     pub npm_registry: String,
 }
 
@@ -51,6 +54,7 @@ impl Places {
             managed,
             claude_releases: CLAUDE_RELEASES.into(),
             agy_manifests: AGY_MANIFESTS.into(),
+            grok_releases: GROK_RELEASES.into(),
             npm_registry: NPM_REGISTRY.into(),
         }
     }
@@ -128,6 +132,22 @@ impl Places {
 
     pub fn agy_bin(&self) -> PathBuf {
         self.agy_dir().join("agy")
+    }
+
+    pub(super) fn grok_dir(&self) -> PathBuf {
+        self.corra().join("grok")
+    }
+
+    pub(super) fn grok_auth(&self) -> PathBuf {
+        self.grok_dir().join("auth.json")
+    }
+
+    pub(super) fn grok_versions(&self) -> PathBuf {
+        self.grok_dir().join("versions")
+    }
+
+    pub fn grok_bin(&self) -> PathBuf {
+        self.grok_dir().join("grok")
     }
 }
 
@@ -321,6 +341,7 @@ fn asked_version(bin: &Path, wait: Duration) -> Option<String> {
             .env("DISABLE_AUTOUPDATER", "1")
             .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
             .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
+            .env("GROK_DISABLE_AUTOUPDATER", "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -1365,6 +1386,7 @@ mod tests {
             managed,
             claude_releases: format!("{base}/claude"),
             agy_manifests: format!("{base}/agy"),
+            grok_releases: format!("{base}/grok"),
             npm_registry: format!("{base}/npm"),
         }
     }
@@ -1893,6 +1915,35 @@ mod tests {
             installed_version(&p.agy_bin(), RUN_WAIT).as_deref(),
             Some("1.5.20")
         );
+    }
+
+    #[tokio::test]
+    async fn grok_build_updates_to_the_build_its_checksum_names_and_refuses_a_tampered_one() {
+        let home = tempfile::tempdir().unwrap();
+        let files: Files = Default::default();
+        let base = serve(files.clone()).await;
+        let p = places(home.path(), &base, false);
+        put(&p.grok_versions().join("2.0.31"), &script("2.0.31", true));
+        point(&p.grok_bin(), &p.grok_versions().join("2.0.31")).unwrap();
+        let build = format!("/grok/agent-host-2.0.33-linux-{}", std::env::consts::ARCH);
+        let good = script("2.0.33", true);
+        let sum = hex(&sha2::Sha256::digest(&good));
+        files.lock().unwrap().extend([
+            ("/grok/latest".to_string(), b"2.0.33\n".to_vec()),
+            (build.clone(), script("6.6.66", true)),
+            (
+                format!("{build}.sha256"),
+                format!("{sum}  agent-host-2.0.33\n").into_bytes(),
+            ),
+        ]);
+        assert!(updated(AgentKind::Grok, &p).await.is_err());
+        let now = || installed_version(&p.grok_bin(), RUN_WAIT);
+        assert_eq!(now().as_deref(), Some("2.0.31"));
+        assert_eq!(leftovers(home.path()), Vec::<PathBuf>::new());
+
+        files.lock().unwrap().insert(build, good);
+        assert_eq!(updated(AgentKind::Grok, &p).await.unwrap(), "2.0.33");
+        assert_eq!(now().as_deref(), Some("2.0.33"));
     }
 
     #[tokio::test]

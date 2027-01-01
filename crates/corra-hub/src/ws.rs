@@ -10,6 +10,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use corra_proto::app::{AppCall, AppRequest, HubToApp};
+use corra_proto::newer::without_newer_agents;
 use corra_proto::reply::{PushKey, Subscribed};
 use corra_proto::runner::{HUB_PING_INTERVAL, HubMsg, MAX_MESSAGE, RunnerMsg};
 use corra_proto::*;
@@ -290,6 +291,17 @@ fn known_to_older_runners(msg: &HubToApp) -> Option<Value> {
     Some(msg)
 }
 
+const READS_WHOLE: u32 = 16;
+
+fn names_a_newer_agent(text: &str) -> bool {
+    let newer = AgentKind::ALL
+        .into_iter()
+        .filter(|a| a.since() > READS_WHOLE);
+    newer
+        .map(|a| format!("\"{}\"", a.as_str()))
+        .any(|name| text.contains(&name))
+}
+
 struct Queued {
     frame: Message,
     news: u64,
@@ -327,10 +339,17 @@ async fn encode_frame(text: String, deflate: bool) -> Option<Message> {
 impl AppTx {
     async fn frame(&self, msg: &HubToApp) -> Option<Message> {
         let older = (!self.reads.news).then(|| known_to_older_runners(msg));
-        let text = match older.flatten() {
+        let mut text = match older.flatten() {
             Some(msg) => msg.to_string(),
             None => serde_json::to_string(msg).ok()?,
         };
+        if !self.reads.news && names_a_newer_agent(&text) {
+            let mut told: Value = serde_json::from_str(&text).ok()?;
+            if !without_newer_agents(&mut told, READS_WHOLE) {
+                return None;
+            }
+            text = told.to_string();
+        }
         encode_frame(text, self.reads.deflate).await
     }
 

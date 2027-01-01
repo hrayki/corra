@@ -5,8 +5,8 @@ use ts_rs::TS;
 use crate::app::{Found, HubSettings, LastReply, Searched, SkillDetails, UsageReport};
 use crate::files::SessionFile;
 use crate::{
-    AgentAccount, AgentKind, AgentPick, AgentUsage, ChatgptSignIn, EnvSecret, Event, FoldBlock,
-    GithubSignIn, HubVersion, MachineId, Project, ProviderInfo, Queued, Server, ServerLine,
+    AgentAccount, AgentKind, AgentPick, AgentUsage, EnvSecret, Event, FoldBlock, GithubSignIn,
+    HubVersion, MachineId, PlanSignIn, Project, ProviderInfo, Queued, Server, ServerLine,
     ServerOffers, SetupLog, StoredEvent, Thread, ThreadId,
 };
 
@@ -438,10 +438,10 @@ pub struct AppReplies {
     pub github_sign_in: GithubSignIn,
     pub github_cancel_sign_in: GithubSignIn,
     pub github_sign_out: GithubSignIn,
-    pub chatgpt_auth: ChatgptSignIn,
-    pub chatgpt_sign_in: ChatgptSignIn,
-    pub chatgpt_cancel_sign_in: ChatgptSignIn,
-    pub chatgpt_sign_out: ChatgptSignIn,
+    pub plan_auth: PlanSignIn,
+    pub plan_sign_in: PlanSignIn,
+    pub plan_cancel_sign_in: PlanSignIn,
+    pub plan_sign_out: PlanSignIn,
     pub list_providers: Vec<ProviderInfo>,
     pub phone_status: crate::PhoneStatus,
     pub phone_open: crate::PhoneStatus,

@@ -85,6 +85,7 @@ const AGENT_NAMES: Record<AgentKind, string> = {
   antigravity: 'Antigravity',
   codex: 'Codex',
   opencode: 'OpenCode',
+  grok: 'Grok Build',
 }
 
 const machine = (project: string, agents: AgentKind[]): Machine => ({

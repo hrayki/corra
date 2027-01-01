@@ -93,7 +93,7 @@ Pick one. You can add the other later.
 Press **New thread**, type something, and send it. With no login saved, Corra picks OpenCode, which has free models.
 
 To use the plans you pay for, sign in to them under **Settings › Accounts**. For Claude Code, run `claude setup-token`
-on any computer that has it and paste the token. For Codex, press **Sign in**. For Antigravity,
+on any computer that has it and paste the token. For Codex and Grok Build, press **Sign in**. For Antigravity,
 sign in from its first thread or paste a Gemini API key. A paired computer uses the logins it already has.
 
 To work on a repo, press **Sign in** beside GitHub under **Settings › Accounts**, then **New project**.

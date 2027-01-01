@@ -109,14 +109,18 @@ fn is_append_only(rel: &str) -> bool {
     rel.ends_with(".jsonl")
 }
 
+fn is_database(rel: &str) -> bool {
+    rel.ends_with(".db") || rel.ends_with(".sqlite")
+}
+
 fn is_sqlite_shm(rel: &str) -> bool {
-    rel.ends_with(".db-shm")
+    rel.strip_suffix("-shm").is_some_and(is_database)
 }
 
 fn sqlite_sidecar_parent(rel: &str) -> Option<&str> {
     rel.strip_suffix("-wal")
         .or_else(|| rel.strip_suffix("-journal"))
-        .filter(|base| base.ends_with(".db"))
+        .filter(|base| is_database(base))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -344,7 +348,7 @@ fn lacking(base: &Path, remote: HashMap<String, SessionFile>) -> std::io::Result
             continue;
         }
         let path = base.join(&rel);
-        if rel.ends_with(".db") {
+        if is_database(&rel) {
             if !path.exists() {
                 for suffix in ["-shm", "-wal", "-journal"] {
                     remove_stale(&base.join(format!("{rel}{suffix}")))?;
@@ -503,7 +507,7 @@ impl Syncer {
         let mut changed = vec![];
         let mut dbs = vec![];
         for (rel, file) in items {
-            if rel.ends_with(".db") {
+            if is_database(&rel) {
                 dbs.push(rel.clone());
             }
             let sent = match self.get_sent(thread, &rel) {
@@ -1167,6 +1171,37 @@ pub(crate) mod tests {
         }
         assert!(sent == before);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn an_old_wal_never_lands_beside_a_database_that_is_already_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = || -> HashMap<String, SessionFile> {
+            ["s/session.sqlite", "s/session.sqlite-wal", "s/meta.json"]
+                .map(|path| {
+                    let f = SessionFile {
+                        path: path.into(),
+                        size: 10,
+                        chunks: vec!["c".into()],
+                    };
+                    (path.to_string(), f)
+                })
+                .into()
+        };
+        let wanted = |l: Lacking| -> Vec<String> {
+            let all = l.files.into_iter().chain(l.databases.into_iter().flatten());
+            all.map(|f| f.path).collect()
+        };
+        assert_eq!(
+            wanted(lacking(dir.path(), held()).unwrap()),
+            ["s/meta.json", "s/session.sqlite-wal", "s/session.sqlite"]
+        );
+        std::fs::create_dir(dir.path().join("s")).unwrap();
+        std::fs::write(dir.path().join("s/session.sqlite"), b"newer").unwrap();
+        assert_eq!(
+            wanted(lacking(dir.path(), held()).unwrap()),
+            ["s/meta.json"]
+        );
     }
 
     fn noise(n: usize, seed: u32) -> Vec<u8> {

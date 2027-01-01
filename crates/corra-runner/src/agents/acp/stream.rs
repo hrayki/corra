@@ -2,7 +2,7 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use super::agent::Retry;
-use super::children::{adopt, child_state, close_child_text};
+use super::children::{adopt, child_spent, child_state, close_child_text};
 use super::compaction::{context_now, on_compaction};
 use super::left::{Left, over, row};
 use super::script::show_script_calls;
@@ -11,8 +11,8 @@ use super::tools::{
     tool_view,
 };
 use super::turn::{close_for_step, close_slot, current, rearm_wake, show_todos};
-use super::{AcpAgent, Slot, State, announce};
-use crate::agents::session::with_exit_code;
+use super::{AcpAgent, PLAN, Slot, State, announce, prompt_usage};
+use crate::agents::session::{add_usage, with_exit_code};
 use crate::agents::{SessionCtx, pictures};
 
 const QUIET_RETRIES: u64 = 3;
@@ -59,6 +59,11 @@ pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                 ctx.out.context(used, u["size"].as_u64());
                 context_now(ctx, st, used);
             }
+            if u["usage"].is_object() {
+                let so_far = st.turn_usage.take().unwrap_or_default();
+                let more = prompt_usage(st.agent, &u["usage"]);
+                st.turn_usage = Some(add_usage(so_far, more));
+            }
             add_session_cost(st, u);
         }
         "available_commands_update" => {
@@ -71,10 +76,12 @@ pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
             announce(ctx, st);
         }
         "current_mode_update" => {
-            if st
-                .choices
-                .mode_is(u["currentModeId"].as_str().map(String::from))
-            {
+            let planned = st.choices.mode_now.as_deref() == Some(PLAN);
+            let now = u["currentModeId"].as_str().map(String::from);
+            if st.choices.mode_is(now.clone()) {
+                if planned && let Some(mode) = now {
+                    left_plan(ctx, st, &mode);
+                }
                 announce(ctx, st);
             }
         }
@@ -94,6 +101,7 @@ pub(super) fn on_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
                 ctx.out.title(title.trim());
             }
         }
+        "commands_update" => commands_now(ctx, st, &u["background"]),
         "state_update" => {
             if let Some(list) = u["background"].as_array() {
                 let work = list.iter().filter_map(|w| background_item(st, w)).collect();
@@ -222,6 +230,9 @@ fn on_subagent_update(ctx: &SessionCtx, st: &mut State, u: &Value) {
     adopt(ctx, st, child, title, description);
     if let Some(state) = u.get("state").filter(|s| s.is_object()) {
         child_state(ctx, st, child, state);
+    }
+    if let Some(spent) = u.get("spent").filter(|s| s.is_object()) {
+        child_spent(ctx, st, child, spent);
     }
 }
 
@@ -532,6 +543,21 @@ pub fn retry_news(
     ))
 }
 
+fn commands_now(ctx: &SessionCtx, st: &mut State, list: &Value) {
+    let list = list.as_array().into_iter().flatten();
+    let now: Vec<BackgroundWork> = list.filter_map(|w| background_item(st, w)).collect();
+    for id in st.work.ids_of(WorkKind::Command) {
+        if !now.iter().any(|w| w.id == id) {
+            st.work.end(&ctx.out, &id);
+        }
+    }
+    for w in now {
+        if !st.work.has(&w.id, WorkKind::Command) {
+            st.work.add(&ctx.out, w);
+        }
+    }
+}
+
 pub(super) fn background_item(st: &State, w: &Value) -> Option<BackgroundWork> {
     let (id, kind) = match w["type"].as_str()? {
         "subagent" => {
@@ -556,7 +582,8 @@ pub(super) fn background_item(st: &State, w: &Value) -> Option<BackgroundWork> {
                 .map(String::from)
                 .unwrap_or_else(|| t.name.clone())
         })
-        .or_else(|| st.subagents.get(&id).map(|s| s.description.clone()));
+        .or_else(|| st.subagents.get(&id).map(|s| s.description.clone()))
+        .or_else(|| w["title"].as_str().map(String::from));
     Some(BackgroundWork {
         id,
         kind,
@@ -595,6 +622,18 @@ pub(super) fn on_timers(ctx: &SessionCtx, st: &mut State) {
             st.work.end(&ctx.out, &id);
         }
     }
+}
+
+fn left_plan(ctx: &SessionCtx, st: &mut State, mode: &str) {
+    if !st.turns.is_open() || st.settings.permission_mode.as_deref() != Some(PLAN) {
+        return;
+    }
+    let settings = AgentSettings {
+        permission_mode: Some(st.choices.to_corra(mode)),
+        ..Default::default()
+    };
+    st.settings.merge(&settings);
+    ctx.out.event(Event::SettingsChanged { settings });
 }
 
 pub(super) fn complete_tool(

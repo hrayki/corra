@@ -89,8 +89,8 @@ impl Hub {
 
     async fn shown(&self, a: Stored) -> AgentAccount {
         let (ready, sign_in) = if a.login.on_hub {
-            let chatgpt = self.account_chatgpt(&a.id);
-            (chatgpt.usable().await, Some(chatgpt.status().await))
+            let plan = self.account_plan(a.agent, &a.id);
+            (plan.usable().await, Some(plan.status().await))
         } else {
             let saved = self.secrets.get(&crate::keys::account(&a.id)).await;
             (saved.is_ok_and(|v| v.is_some()), None)
@@ -115,11 +115,11 @@ impl Hub {
         self.login_account(a.agent, &[login]).await
     }
 
-    pub(crate) async fn chatgpt_sign_ins(&self) -> Vec<crate::chatgpt::Chatgpt> {
-        let mut all = vec![self.chatgpt()];
+    pub(crate) async fn plan_sign_ins(&self, agent: AgentKind) -> Vec<crate::plan::Plan> {
+        let mut all: Vec<_> = self.plan(agent).into_iter().collect();
         for a in self.stored_accounts().await.unwrap_or_default() {
-            if a.login.on_hub {
-                all.push(self.account_chatgpt(&a.id));
+            if a.login.on_hub && a.agent == agent {
+                all.push(self.account_plan(agent, &a.id));
             }
         }
         all
@@ -143,7 +143,7 @@ impl Hub {
         }));
     }
 
-    pub(crate) fn account_chatgpt(&self, id: &str) -> crate::chatgpt::Chatgpt {
+    pub(crate) fn account_plan(&self, agent: AgentKind, id: &str) -> crate::plan::Plan {
         let auth = self
             .account_sign_ins
             .lock()
@@ -151,14 +151,14 @@ impl Hub {
             .entry(id.to_string())
             .or_insert_with(|| {
                 let me = self.me.clone();
-                std::sync::Arc::new(self.chatgpt.like(move |_| {
+                std::sync::Arc::new(self.plans[&agent].like(move |_| {
                     if let Some(hub) = me.upgrade() {
                         tokio::spawn(async move { hub.publish_accounts().await });
                     }
                 }))
             })
             .clone();
-        crate::chatgpt::Chatgpt::new(
+        crate::plan::Plan::new(
             auth,
             crate::keys::account(id),
             self.secrets.clone(),
@@ -167,8 +167,10 @@ impl Hub {
     }
 
     pub(crate) async fn keep_sign_ins_fresh(&self) {
-        for chatgpt in self.chatgpt_sign_ins().await {
-            chatgpt.keep_fresh().await;
+        for agent in self.plans.keys() {
+            for plan in self.plan_sign_ins(*agent).await {
+                plan.keep_fresh().await;
+            }
         }
     }
 
@@ -183,7 +185,7 @@ impl Hub {
         }
         let var = a.login.var.to_string();
         if a.login.on_hub {
-            if !self.account_chatgpt(id).usable().await {
+            if !self.account_plan(agent, id).usable().await {
                 bail!(
                     "{} isn't signed in; sign in under Settings › Accounts",
                     a.name
@@ -257,7 +259,7 @@ impl Hub {
             })
             .await?;
         if login.on_hub
-            && let Err(e) = self.account_chatgpt(&stored.id).start().await
+            && let Err(e) = self.account_plan(agent, &stored.id).start().await
         {
             self.remove_account(&stored.id).await?;
             return Err(e);
@@ -284,7 +286,7 @@ impl Hub {
         let a = self.stored_account(id).await?;
         let value = pasted(value);
         if a.login.on_hub && value.is_some() {
-            bail!("{} signs in with ChatGPT, not a key", a.name);
+            bail!("{} signs in to a plan, not with a key", a.name);
         }
         if let Some(name) = name {
             let (id, name) = (a.id.clone(), named(name)?);
@@ -312,7 +314,7 @@ impl Hub {
         if !a.login.on_hub {
             bail!("{} uses a key, not a sign-in", a.name);
         }
-        let login = self.account_chatgpt(&a.id);
+        let login = self.account_plan(a.agent, &a.id);
         if cancel {
             login.cancel().await;
         } else {
@@ -325,7 +327,7 @@ impl Hub {
     pub async fn remove_account(&self, id: &str) -> Result<()> {
         let a = self.stored_account(id).await?;
         if a.login.on_hub {
-            self.account_chatgpt(&a.id).cancel().await;
+            self.account_plan(a.agent, &a.id).cancel().await;
         }
         self.account_sign_ins.lock().unwrap().remove(&a.id);
         let row = a.id.clone();

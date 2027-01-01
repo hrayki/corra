@@ -105,6 +105,12 @@ impl Hub {
         self.runner_api(machine).is_some_and(|api| !takes_work(api))
     }
 
+    pub(super) fn runner_behind_for(&self, machine: MachineId, agent: Option<AgentKind>) -> bool {
+        let needs = agent.map_or(0, |a| a.since());
+        self.runner_api(machine)
+            .is_some_and(|api| !takes_work(api) || api < needs)
+    }
+
     pub(super) fn runner_outdated(&self, machine: MachineId) -> bool {
         self.runner_api(machine)
             .is_some_and(|api| api != RUNNER_API)
@@ -403,8 +409,9 @@ impl Hub {
         &self,
         machine: MachineId,
         project: ProjectId,
+        agent: Option<AgentKind>,
     ) -> Result<()> {
-        if !self.runner_behind(machine) {
+        if !self.runner_behind_for(machine, agent) {
             return Ok(());
         }
         let name = self
@@ -413,7 +420,7 @@ impl Hub {
             .await?
             .map(|m| m.name)
             .unwrap_or_default();
-        let waited = self.wait_for_update(machine, project, &name).await;
+        let waited = self.wait_for_update(machine, project, agent, &name).await;
         self.set_project_stage(project, None).await;
         waited
     }
@@ -422,6 +429,7 @@ impl Hub {
         &self,
         machine: MachineId,
         project: ProjectId,
+        agent: Option<AgentKind>,
         name: &str,
     ) -> Result<()> {
         let mut behind_at = Instant::now();
@@ -430,7 +438,7 @@ impl Hub {
             let up = self.runner_up();
             tokio::pin!(up);
             up.as_mut().enable();
-            if self.runner_behind(machine) {
+            if self.runner_behind_for(machine, agent) {
                 behind_at = Instant::now();
                 if asked.is_none_or(|a| a.elapsed() >= NUDGE_EVERY) {
                     asked = Some(Instant::now());

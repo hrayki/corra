@@ -1,88 +1,33 @@
 use std::cmp::Ordering::Equal;
 
 use anyhow::{Context, Result, bail};
-use corra_proto::{AgentKind, AgentUsage, ThreadStatus, UsageWindow, now_ms};
+use corra_proto::{AgentKind, UsageWindow};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use super::{DURING_TURNS_MS, ON_OPEN_MS, accounts, ingest_usage};
-use crate::chatgpt::ChatgptCredentials;
+use super::{accounts, plans};
 use crate::hub::HubRef;
+use crate::plan::{Plan, PlanCredentials, Service};
 
 pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
-    Box::pin(async move {
-        let mut sign_ins = vec![];
-        for chatgpt in hub.chatgpt_sign_ins().await {
-            if chatgpt.usable().await {
-                sign_ins.push(chatgpt);
-            }
-        }
-        if sign_ins.is_empty() {
-            return;
-        }
-        if during_turns && !working(hub).await {
-            return;
-        }
-        let gap = if during_turns {
-            DURING_TURNS_MS
-        } else {
-            ON_OPEN_MS
-        };
-        if !hub.claim_usage_check(AgentKind::Codex, now_ms(), gap) {
-            return;
-        }
-        for chatgpt in sign_ins {
-            let hub = hub.clone();
-            tokio::spawn(async move {
-                match load(&hub, &chatgpt).await {
-                    Ok((account, windows)) => {
-                        ingest_usage(
-                            &hub,
-                            account,
-                            AgentUsage {
-                                source: Some("chatgpt-usage".into()),
-                                account: None,
-                                agent: AgentKind::Codex,
-                                updated_at: now_ms(),
-                                windows,
-                                error: None,
-                                refreshable: true,
-                                complete: true,
-                            },
-                        )
-                        .await;
-                    }
-                    Err(e) => tracing::debug!("checking Codex usage failed: {e:#}"),
-                }
-            });
-        }
-    })
+    plans::check(hub, during_turns, Service::Chatgpt, "chatgpt-usage", load)
 }
 
-async fn working(hub: &HubRef) -> bool {
-    hub.db().threads().await.is_ok_and(|threads| {
-        threads.iter().any(|t| {
-            t.agent == AgentKind::Codex
-                && t.hidden_at.is_none()
-                && matches!(t.status, ThreadStatus::Running | ThreadStatus::Waiting)
-        })
-    })
-}
-
-fn account_of(credentials: &ChatgptCredentials) -> Result<String> {
+fn account_of(credentials: &PlanCredentials) -> Result<String> {
     accounts::of_sign_in(AgentKind::Codex, credentials.account_id.as_deref())
         .context("the ChatGPT sign-in names no account")
 }
 
-async fn load(
-    hub: &HubRef,
-    chatgpt: &crate::chatgpt::Chatgpt,
-) -> Result<(String, Vec<UsageWindow>)> {
-    let first = chatgpt.credentials(false).await?;
-    let backend = chatgpt.backend();
+fn load(hub: HubRef, plan: Plan) -> BoxFuture<'static, Result<(String, Vec<UsageWindow>)>> {
+    Box::pin(read(hub, plan))
+}
+
+async fn read(hub: HubRef, plan: Plan) -> Result<(String, Vec<UsageWindow>)> {
+    let first = plan.credentials(false).await?;
+    let backend = plan.backend();
     let (status, body) = fetch_once(hub.http(), &backend, &first).await?;
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        let refreshed = chatgpt
+        let refreshed = plan
             .credentials_stale(true, Some(&first.access_token))
             .await?;
         let (status, body) = fetch_once(hub.http(), &backend, &refreshed).await?;
@@ -117,7 +62,7 @@ fn windows_of_response(
 pub async fn fetch_once(
     http: &reqwest::Client,
     backend: &str,
-    credentials: &ChatgptCredentials,
+    credentials: &PlanCredentials,
 ) -> Result<(reqwest::StatusCode, Value)> {
     let url = format!("{}/wham/usage", backend.trim_end_matches('/'));
     let mut request = http

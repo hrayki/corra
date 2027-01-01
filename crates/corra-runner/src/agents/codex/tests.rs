@@ -228,6 +228,7 @@ fn hub_tokens() -> (
                     token: if ask.force_refresh { "at-2" } else { "at-1" }.into(),
                     account_id: Some("acct-1".into()),
                     plan_type: Some("plus".into()),
+                    expires_at: None,
                 }))
                 .is_err()
             {

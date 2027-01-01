@@ -5,6 +5,7 @@ pub mod files;
 pub mod images;
 pub mod inline;
 pub mod launcher;
+pub mod newer;
 pub mod paths;
 pub mod reply;
 pub mod runner;
@@ -115,13 +116,15 @@ pub enum AgentKind {
     Antigravity,
     Codex,
     Opencode,
+    Grok,
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 4] = [
+    pub const ALL: [AgentKind; 5] = [
         AgentKind::Antigravity,
         AgentKind::Claude,
         AgentKind::Codex,
+        AgentKind::Grok,
         AgentKind::Opencode,
     ];
 
@@ -131,6 +134,7 @@ impl AgentKind {
             AgentKind::Antigravity => "antigravity",
             AgentKind::Codex => "codex",
             AgentKind::Opencode => "opencode",
+            AgentKind::Grok => "grok",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -142,6 +146,15 @@ impl AgentKind {
             AgentKind::Antigravity => "Antigravity",
             AgentKind::Codex => "Codex",
             AgentKind::Opencode => "OpenCode",
+            AgentKind::Grok => "Grok Build",
+        }
+    }
+    pub fn since(&self) -> u32 {
+        match self {
+            AgentKind::Claude | AgentKind::Antigravity | AgentKind::Codex | AgentKind::Opencode => {
+                RELEASED_RUNNER_API
+            }
+            AgentKind::Grok => 17,
         }
     }
     pub fn harness(&self) -> HarnessInfo {
@@ -156,11 +169,14 @@ impl AgentKind {
             LoginKey::new("codex.access_token", "CODEX_ACCESS_TOKEN");
         const CHATGPT: LoginKey = LoginKey::on_hub("codex.chatgpt", "CORRA_CHATGPT_AUTH");
         const OPENCODE: LoginKey = LoginKey::new("opencode.api_key", "OPENCODE_API_KEY");
+        const GROK: LoginKey = LoginKey::on_hub("grok.plan", "CORRA_GROK_AUTH");
+        const XAI: LoginKey = LoginKey::new("xai.api_key", "XAI_API_KEY");
         match self {
             AgentKind::Claude => &[&[CLAUDE_TOKEN, ANTHROPIC]],
             AgentKind::Antigravity => &[&[GEMINI]],
             AgentKind::Codex => &[&[CHATGPT, CODEX_ACCESS_TOKEN, OPENAI]],
             AgentKind::Opencode => &[&[OPENCODE], &[ANTHROPIC], &[OPENAI], &[GEMINI]],
+            AgentKind::Grok => &[&[GROK, XAI]],
         }
     }
 }
@@ -561,6 +577,37 @@ impl HarnessInfo {
                 custom_modes: true,
                 ..base
             },
+            AgentKind::Grok => HarnessInfo {
+                vendor: "SpaceXSI".into(),
+                model_provider: "SpaceXSI".into(),
+                titles_itself: true,
+                sessions_change_account: true,
+                images: images::grok(),
+                supports_fork: true,
+                supports_fork_at_turn: true,
+                supports_rewind: true,
+                supports_stop_task: true,
+                supports_usage: true,
+                supports_effort: true,
+                installs_itself: true,
+                shared: SharedReach::new(Files, Session, Missing, Session),
+                compaction: Compaction::of("/compact", None, None, false, true),
+                modes: vec![
+                    Choice {
+                        hint: Some("Asks before edits and commands that could change something".into()),
+                        ..mode("default", "Ask first", Read)
+                    },
+                    Choice {
+                        hint: Some("Edits the project's files; asks before other changes".into()),
+                        ..mode("acceptEdits", "Accept edits", Edits)
+                    },
+                    mode("plan", "Plan", Read),
+                    mode("auto", "Auto", Reviewed),
+                    mode("bypassPermissions", "Bypass permissions", Full),
+                ],
+                default_mode: "bypassPermissions".into(),
+                ..base
+            },
         }
     }
 
@@ -692,7 +739,7 @@ pub struct AgentAccount {
     pub ready: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
-    pub sign_in: Option<ChatgptSignIn>,
+    pub sign_in: Option<PlanSignIn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub usage: Option<AgentUsage>,
@@ -1388,7 +1435,7 @@ pub enum GithubSignIn {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "state", rename_all = "snake_case")]
 #[cfg_attr(feature = "ts", ts(export))]
-pub enum ChatgptSignIn {
+pub enum PlanSignIn {
     SignedOut {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
@@ -1810,6 +1857,10 @@ mod tests {
             (AgentKind::Antigravity, "tells_model_switch"),
             (AgentKind::Claude, "access workspace"),
             (AgentKind::Codex, "auto_off"),
+            (AgentKind::Grok, "access workspace"),
+            (AgentKind::Grok, "auto_off"),
+            (AgentKind::Grok, "compacts idle"),
+            (AgentKind::Grok, "tells_model_switch"),
             (AgentKind::Opencode, "access reviewed"),
             (AgentKind::Opencode, "access workspace"),
             (AgentKind::Opencode, "compacts idle"),

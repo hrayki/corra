@@ -25,6 +25,8 @@ const SHAPES: &[(Cause, &[&str])] = &[
             "exceeds the maximum number of tokens allowed",
             "request_too_large",
             "the input or output tokens must be reduced",
+            "prompt is too long for this model's context window",
+            "exceeds the model context size",
         ],
     ),
     (
@@ -33,6 +35,8 @@ const SHAPES: &[(Cause, &[&str])] = &[
             "insufficient_quota",
             "credit balance is too low",
             "insufficient balance",
+            "you ran out of credits",
+            "run out of credits",
         ],
     ),
     (
@@ -49,6 +53,8 @@ const SHAPES: &[(Cause, &[&str])] = &[
             "exhausted your capacity on this model",
             "you exceeded your current quota",
             "subscription_sharing_usage_limit_exceeded",
+            "subscription:free-usage-exhausted",
+            "grok build usage balance exhausted",
         ],
     ),
     (
@@ -68,6 +74,7 @@ const SHAPES: &[(Cause, &[&str])] = &[
             "\"invalid_api_key\"",
             "api key not valid",
             "provided authentication token is expired",
+            "unauthorized (401) from http",
         ],
     ),
     (
@@ -76,6 +83,7 @@ const SHAPES: &[(Cause, &[&str])] = &[
             "overloaded_error",
             "529 overloaded",
             "the model is overloaded",
+            "model is temporarily overloaded",
             "is experiencing high load",
             "no capacity available for model",
             "model_capacity_exhausted",
@@ -130,6 +138,7 @@ const SHAPES: &[(Cause, &[&str])] = &[
 const CODE_AFTER: &[&str] = &[
     "api error: ",
     "api error (",
+    "api error (status ",
     "unexpected status ",
     "last status: ",
     "(code ",
@@ -407,6 +416,47 @@ mod tests {
             None,
             &[
                 r#"[API Error: {"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota"}}]"#,
+            ],
+        ),
+        (
+            Cause::SignIn,
+            None,
+            &[
+                "Unauthorized (401) from https://api.x.ai/v1/responses: Incorrect API key provided\n\n  Model:     grok-4.7\n  Auth:      ApiKey",
+            ],
+        ),
+        (
+            Cause::RateLimited,
+            Some(429),
+            &["API error (status 429 Too Many Requests): too many requests for this model"],
+        ),
+        (
+            Cause::ServerError,
+            Some(502),
+            &["API error (status 502 Bad Gateway): upstream connect error"],
+        ),
+        (
+            Cause::Overloaded,
+            None,
+            &["Model is temporarily overloaded. Try again in a moment."],
+        ),
+        (
+            Cause::UsageLimit,
+            Some(429),
+            &[
+                "API error (status 429 Too Many Requests): subscription:free-usage-exhausted: You have used all your free usage.",
+            ],
+        ),
+        (
+            Cause::UsageLimit,
+            Some(402),
+            &["API error (status 402 Payment Required): Grok Build usage balance exhausted"],
+        ),
+        (
+            Cause::NoCredit,
+            Some(429),
+            &[
+                "API error (status 429 Too Many Requests): You ran out of credits. [WKE=personal-team-blocked:spending-limit]",
             ],
         ),
     ];

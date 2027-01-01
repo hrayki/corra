@@ -75,8 +75,9 @@ async function one(agent: AgentKind, a: Ability) {
   if (why) return console.log(`  -  ${agent}: ${a.name}: ${why}`);
   const began = Date.now();
   const took = () => `${((Date.now() - began) / 1000).toFixed(1)} s`;
+  const own = lab.aside();
   try {
-    await a.run(lab, agent);
+    await a.run(own, agent);
     console.log(`  ok ${agent}: ${a.name} (${took()})`);
   } catch (e) {
     const said = (e instanceof Error ? e.message : String(e))
@@ -84,6 +85,8 @@ async function one(agent: AgentKind, a: Ability) {
       .slice(0, 300);
     broken.push(`${agent}: ${a.name}`);
     console.log(`  NO ${agent}: ${a.name} (${took()}): ${said}`);
+  } finally {
+    await own.done();
   }
 }
 

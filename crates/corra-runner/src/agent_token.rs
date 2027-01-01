@@ -11,6 +11,7 @@ pub struct AgentCredentials {
     pub token: String,
     pub account_id: Option<String>,
     pub plan_type: Option<String>,
+    pub expires_at: Option<i64>,
 }
 
 pub type Reply = oneshot::Sender<Result<AgentCredentials, String>>;

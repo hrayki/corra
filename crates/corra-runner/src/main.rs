@@ -222,6 +222,12 @@ fn main() -> Result<()> {
             .build()?
             .block_on(corra_runner::agents::mcp::bridge(path));
     }
+    if args.get(1).map(String::as_str) == Some("grok-token") {
+        let path = args
+            .get(2)
+            .ok_or_else(|| anyhow!("grok-token needs a socket path"))?;
+        return corra_runner::agents::grok::token::print(path);
+    }
     let cli = Cli::parse();
     match cli.command {
         Some(Cmd::Pair(p)) => return pair(p),

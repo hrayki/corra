@@ -80,12 +80,18 @@ fn add_started_in(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+fn hear_everything_again(tx: &Transaction) -> Result<()> {
+    tx.execute("UPDATE copy_cursor SET cursor = 0", [])?;
+    Ok(())
+}
+
 type Migration = fn(&Transaction) -> Result<()>;
 const MIGRATIONS: &[Migration] = &[
     add_queued_sends,
     add_local_tables,
     add_messages,
     add_started_in,
+    hear_everything_again,
 ];
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<bool> {

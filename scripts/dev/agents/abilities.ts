@@ -317,14 +317,14 @@ export const ABILITIES: Ability[] = [
         "say Ready.",
       );
       await t.over();
-      await t.send(`do: ask touch ${file}\ndo: say Tried.`);
+      await t.send(`do: ask echo ran > ${file}\ndo: say Tried.`);
       const ask = await until("it asks", () => t.asks()[0]);
       assert.equal(ask.request.type, "tool_approval");
       await t.answer(ask.id, { type: "deny" });
       await t.over();
       assert.ok(!fs.existsSync(file), "it didn't run");
       assert.equal((await row(t, "Bash")).status, "denied");
-      await t.send(`do: ask touch ${file}\ndo: say Tried again.`);
+      await t.send(`do: ask echo ran > ${file}\ndo: say Tried again.`);
       const again = await until("it asks again", () => t.asks()[0]);
       await t.answer(again.id, { type: "allow", always: false });
       await t.over();
@@ -466,7 +466,7 @@ export const ABILITIES: Ability[] = [
       const t = await lab.talk(
         agent,
         { permission_mode: mode(lab, agent, "read") },
-        `ask touch ${file}`,
+        `ask echo ran > ${file}`,
         "say Did it.",
       );
       await until("it asks", () => t.asks()[0]);
@@ -580,7 +580,7 @@ export const ABILITIES: Ability[] = [
       const ran = path.join(lab.home, `${agent}-ran.txt`);
       await t.say(`write ${wrote} hi`, "say Wrote it.");
       assert.ok(fs.existsSync(wrote), "it wrote without asking");
-      await t.send(`do: ask touch ${ran}\ndo: say Ran it.`);
+      await t.send(`do: ask echo ran > ${ran}\ndo: say Ran it.`);
       const ask = await until("it asks for the command", () => t.asks()[0]);
       await t.answer(ask.id, { type: "deny" });
       await t.over();
@@ -635,6 +635,30 @@ export const ABILITIES: Ability[] = [
     },
   },
   {
+    name: "runs on the plan you signed in to on the hub, never on a key",
+    alone: true,
+    without: {
+      antigravity: "signs in to Google on each machine",
+      claude: "takes its plan's token in Settings",
+      opencode: "has no plan to sign in to on the hub",
+    },
+    run: async (lab, agent) => {
+      const asks = await lab.signInToPlan(agent);
+      assert.equal(asks.code, DEVICE_CODE);
+      const before = lab.models.asked.length;
+      const t = await lab.talk(agent, {}, "remember APPLE", "say Hello.");
+      await t.over();
+      assert.match(await t.say("recall"), /APPLE/);
+      const bearers = lab.models.asked.slice(before).map((a) => a.bearer);
+      assert.ok(bearers.length, "the model was asked");
+      assert.ok(
+        bearers.every((b) => b.split(".").length === 3),
+        `every request carries the plan's token: ${bearers}`,
+      );
+      await lab.app.call({ op: "plan_sign_out", agent });
+    },
+  },
+  {
     name: "names every step it took in words",
     alone: true,
     run: async (lab, agent) => {
@@ -651,6 +675,7 @@ export const ABILITIES: Ability[] = [
     without: {
       antigravity: "Google's sign-in page can't be scripted",
       claude: "Anthropic's sign-in page can't be scripted",
+      grok: "signs in on the hub",
       opencode: "runs its free models without a sign-in",
     },
     run: async (lab, agent) => {

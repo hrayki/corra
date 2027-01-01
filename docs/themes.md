@@ -87,7 +87,7 @@ Set these on `:root`. One you leave out keeps Corra's own for that mode, from th
 | `--bad` | errors and failed threads |
 | `--done` | a finished thread you haven't read |
 | `--step-read`, `--step-find`, `--step-edit`, `--step-run`, `--step-test`, `--step-web`, `--step-agent`, `--step-ask` | the icon of each kind of step an agent takes |
-| `--series-1` to `--series-4` | each agent's colour in usage charts |
+| `--series-1` to `--series-5` | each agent's colour in usage charts |
 | `--selection` | the background of selected text |
 | `--shadow` | the shadow under menus, popovers and the command palette |
 | `--ansi-0` to `--ansi-15` | the terminal's 16 colours; without them it uses its own |

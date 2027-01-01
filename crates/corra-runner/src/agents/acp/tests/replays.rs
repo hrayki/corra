@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use super::*;
+use crate::agents::grok::Grok;
 use crate::agents::opencode::Opencode;
 
 fn recorded(name: &str) -> Vec<Value> {
@@ -18,7 +19,13 @@ async fn replay(agent: &'static dyn AcpAgent, name: &str) -> Vec<AgentOut> {
     let entries = recorded(name);
     let settings: AgentSettings =
         serde_json::from_value(entries[0]["settings"].clone()).unwrap_or_default();
-    let (mut fake, mut rx, cmd) = launch(agent, corra_server(), |spec| spec.settings = settings);
+    let (mut fake, mut rx, cmd) = launch(agent, corra_server(), |spec| {
+        spec.settings = settings;
+        if let Some(cwd) = entries[0]["cwd"].as_str() {
+            spec.cwd = cwd.into();
+            spec.agent_env = serde_json::from_value(entries[0]["env"].clone()).unwrap();
+        }
+    });
     let mut ids: HashMap<u64, Value> = HashMap::new();
     let mut out = vec![];
     for e in &entries[1..] {
@@ -199,4 +206,112 @@ async fn antigravity_asks_to_use_corras_tool_by_name_edits_twice_and_asks_a_ques
     assert_eq!(diffs[0].matches("@@ -").count(), 2);
     assert!(diffs[0].contains("-// filler line 12\n+// line 12, edited\n"));
     assert_eq!(said(&out), ["Going with that."]);
+}
+
+#[tokio::test]
+async fn grok_build_edits_asks_compacts_and_leaves_a_command_and_a_subagent_behind() {
+    let out = replay(&Grok, "grok").await;
+    assert_eq!(
+        names(&out),
+        [
+            "Write",
+            "Edit",
+            "Read",
+            "Bash",
+            "AskUserQuestion",
+            "Bash",
+            "Agent",
+            "Bash"
+        ]
+    );
+    let (asked, diffs) = asked_and_diffs(&out);
+    assert_eq!(asked[0].question, "Which colour?");
+    assert_eq!(diffs, ["one", "@@ -1,1 +1,1 @@\n-one\n+two\n"]);
+    let evs = events(&out);
+    let approvals: Vec<&str> = evs
+        .iter()
+        .filter_map(|e| {
+            let Event::Request { request, .. } = e else {
+                return None;
+            };
+            let AgentRequest::ToolApproval { tool, .. } = request else {
+                return None;
+            };
+            Some(tool.as_str())
+        })
+        .collect();
+    assert_eq!(approvals, ["Bash", "Agent"]);
+    let tools = finished(&out);
+    assert_eq!(tools[7].2, Some(tools_id(&evs, "Agent")));
+    let compactions: Vec<_> = completed(&evs)
+        .into_iter()
+        .filter_map(|i| {
+            let ItemBody::Compaction { trigger, error, .. } = &i.body else {
+                return None;
+            };
+            Some((i.id.clone(), trigger.clone(), error.clone()))
+        })
+        .collect();
+    assert!(!compactions.is_empty());
+    assert!(
+        compactions
+            .iter()
+            .all(|c| c.0 == compactions[0].0 && c.1.as_deref() == Some("manual") && c.2.is_none())
+    );
+    let spent: Vec<u64> = evs
+        .iter()
+        .filter_map(|e| {
+            let Event::TurnCompleted { usage, .. } = e else {
+                return None;
+            };
+            usage.as_ref().map(|u| u.input_tokens)
+        })
+        .collect();
+    assert_eq!(spent[0], 5400);
+    let result = completed(&evs).into_iter().find_map(|i| {
+        let ItemBody::TaskResult { status, text, .. } = &i.body else {
+            return None;
+        };
+        Some((status.clone(), text.clone()))
+    });
+    assert_eq!(result, Some(("completed".into(), "Kid looked.".into())));
+}
+
+#[tokio::test]
+async fn a_plan_you_approve_in_grok_build_goes_on_with_edits_allowed() {
+    let out = replay(&Grok, "grok_plan").await;
+    let evs = events(&out);
+    let requests: Vec<&AgentRequest> = evs
+        .iter()
+        .filter_map(|e| {
+            let Event::Request { request, .. } = e else {
+                return None;
+            };
+            Some(request)
+        })
+        .collect();
+    assert_eq!(requests.len(), 1);
+    let AgentRequest::PlanApproval { plan } = requests[0] else {
+        panic!("{requests:?}");
+    };
+    assert_eq!(plan, "# Hats\n\n1. Wear one.");
+    let modes: Vec<&str> = evs
+        .iter()
+        .filter_map(|e| {
+            let Event::SettingsChanged { settings } = e else {
+                return None;
+            };
+            settings.permission_mode.as_deref()
+        })
+        .collect();
+    assert_eq!(modes, ["acceptEdits"]);
+    assert_eq!(said(&out).last().map(String::as_str), Some("Built."));
+}
+
+fn tools_id(evs: &[&Event], name: &str) -> String {
+    completed(evs)
+        .into_iter()
+        .find(|i| matches!(&i.body, ItemBody::ToolCall { name: n, .. } if n == name))
+        .map(|i| i.id.clone())
+        .unwrap()
 }

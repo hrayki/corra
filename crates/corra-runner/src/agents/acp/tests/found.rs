@@ -1,7 +1,8 @@
 use super::*;
 use crate::agents::Wanted;
-use crate::agents::acp::found::load_in;
+use crate::agents::acp::found::{detached, load_in};
 use corra_proto::reply::FoundSession;
+use corra_proto::runner::AgentLaunch;
 
 fn said(e: &Event) -> Option<String> {
     if let Event::TurnStarted { input, .. } = e {
@@ -70,7 +71,8 @@ async fn a_loaded_session_comes_back_as_turns_that_start_with_the_users_words() 
         }
         agy.answer(&load, json!({})).await;
     });
-    let mut acp = Acp::piped(Box::new(our_r), Box::new(our_w));
+    let (ctx, _seen) = detached(&Antigravity, "/tmp".into(), AgentLaunch::default());
+    let mut acp = Acp::piped(&Antigravity, &ctx, Box::new(our_r), Box::new(our_w));
     let b = load_in(
         &mut acp,
         &Antigravity,

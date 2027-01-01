@@ -5,6 +5,7 @@ mod child;
 pub mod claude;
 pub mod codex;
 mod forms;
+pub mod grok;
 pub mod mcp;
 pub mod opencode;
 pub mod pictures;
@@ -417,10 +418,11 @@ pub async fn choices(
     })
 }
 
-const HARNESSES: [&dyn Harness; 4] = [
+const HARNESSES: [&dyn Harness; 5] = [
     &antigravity::Antigravity,
     &claude::Claude,
     &codex::Codex,
+    &grok::Grok,
     &opencode::Opencode,
 ];
 

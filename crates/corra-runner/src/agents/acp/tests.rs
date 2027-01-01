@@ -180,7 +180,7 @@ fn launch_bin(
     let (their_r, their_w) = tokio::io::split(theirs);
     let exit = ctx.out.clone();
     tokio::spawn(async move {
-        let mut acp = Acp::piped(Box::new(our_r), Box::new(our_w));
+        let mut acp = Acp::piped(agent, &ctx, Box::new(our_r), Box::new(our_w));
         let r = talk(&mut ctx, &mut acp, agent, &bin, servers, Default::default()).await;
         exit.exited(r.err().map(|e| format!("{e:#}")));
     });

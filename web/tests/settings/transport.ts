@@ -160,9 +160,9 @@ function answer(c: Call): unknown {
     case 'github_auth':
     case 'github_cancel_sign_in':
     case 'github_sign_out':
-    case 'chatgpt_auth':
-    case 'chatgpt_cancel_sign_in':
-    case 'chatgpt_sign_out':
+    case 'plan_auth':
+    case 'plan_cancel_sign_in':
+    case 'plan_sign_out':
       return { state: 'signed_out' }
     case 'sessions':
       return devices

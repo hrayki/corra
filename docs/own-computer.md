@@ -10,7 +10,7 @@ open no ports.
 - The computer must reach your hub's address and, if the hub keeps its data in a bucket, the bucket's endpoint.
 - It needs `git`, and systemd to keep the runner going in the background.
 - You don't need any agent installed. Corra downloads its own copy of each from its maker when a thread first needs it.
-  All four take up to about 2 GB.
+  All five take up to about 3 GB.
 
 Agents can reach whatever your user can, including SSH keys and saved logins. To keep your own files out of reach, log
 in as a separate Linux user and do every step below as that user.

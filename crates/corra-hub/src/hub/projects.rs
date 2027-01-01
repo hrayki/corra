@@ -1041,7 +1041,7 @@ impl Hub {
         if hub.makes_machine(machine).await {
             hub.providers.owe_setup(machine);
         }
-        hub.current_runner(machine, p.id).await?;
+        hub.current_runner(machine, p.id, None).await?;
         hub.set_project_stage(p.id, Some("Setting up repos and tools…".into()))
             .await;
         let result = hub

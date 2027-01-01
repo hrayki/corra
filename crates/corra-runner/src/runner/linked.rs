@@ -1104,7 +1104,7 @@ impl Runner {
                 | HubToApp::HubUpdate { .. }
                 | HubToApp::Notify { .. }
                 | HubToApp::SignedOut
-                | HubToApp::ChatgptAuth { .. }
+                | HubToApp::PlanAuth { .. }
                 | HubToApp::GithubAuth { .. }
                 | HubToApp::PhoneStatus { .. }
                 | HubToApp::PhoneVideo { .. }

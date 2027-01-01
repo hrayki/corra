@@ -67,18 +67,58 @@ Corra runs an agent harness on a sandbox. This is what it supports, and what it 
   server (`opencode acp`) and with less: no rewind, no fork from an earlier turn, no Ask first or Accept edits, and
   nothing stops on its own.
 
-The runner keeps its own copies of all four up to date, under `~/.corra/`. An agent a cloud project's setup installed is
+- **Grok Build** (`grok agent stdio`): supported, through `grok`'s Agent Client Protocol server and its own `_x.ai/…`
+  extensions, which aren't documented as stable. Written against `grok` 2.0.31. The runner downloads xAI's build for the
+  machine from `x.ai/cli` into `~/.corra/grok/`, checks it against the published SHA-256, and keeps `grok`'s own updater
+  off. The build is about 370 MB, needs glibc, and unpacks another 390 MB into `~/.grok/runtime` at its first start. A
+  thread's process takes about 500 MB of memory for as long as Corra keeps it.
+  - **Sign-in.** It uses the Grok plan the hub signed in to, else `xai.api_key`, or on a paired computer that keeps its
+    own logins, the login `grok` has there. `grok`'s own sign-in needs a browser on the same computer and shows no code,
+    so a thread can't start it. The hub's sign-in is the device-code sign-in xAI's own server offers, with the client
+    and scopes of `grok` itself. The machine gets only short-lived access tokens, through the hook `grok` has for that:
+    it runs `GROK_AUTH_PROVIDER_COMMAND` when it needs a token and again once one is refused, and keeps it in memory.
+  - **What it counts as.** With the hub's token, `grok` sends its model requests to the same address as after its own
+    sign-in (`cli-chat-proxy.grok.com`), with the same client, mode and token headers, so they count against the plan
+    and not as API use. The command has to name `https://auth.x.ai` as the token's issuer; `grok` then treats it as its
+    own session and reads the account from xAI. Against `grok`'s own sign-in, 1.0.122's, two things differ: 2.0.31 also
+    repeats the token in `x-api-key`, and sends no user ID or email headers. Its error messages call any token it didn't
+    fetch itself `Auth: ApiKey`, and `grok usage` can't read the plan with it. With `xai.api_key` the requests go to
+    `api.x.ai` and are billed by use.
+  - **Never both.** A thread on the plan starts without `XAI_API_KEY` and the other variables `grok` takes a key from,
+    and never falls back to one. A model in the user's `~/.grok/config.toml` with a key of its own would win over the
+    plan without a word, so a thread on the plan refuses to start and names that model.
+  - **Images**: [JPEG, PNG and WebP](https://docs.grok.com/developers/model-capabilities/images/understanding).
+  - **Stopping.** One background command or subagent stops on its own. A message sent now is read at `grok`'s next step,
+    and Stop gives it back when `grok` hadn't read it. Saying no to a request ends the turn: `grok` has no way to refuse
+    and go on.
+  - **Fork and rewind** work at any message. `grok` forks the whole session and the runner takes the turns after the
+    message out of the copy; files are Corra's to restore, as for Claude Code.
+  - **Compaction.** `/compact` and `grok`'s own compaction show in the timeline. The size `grok` compacts at can only be
+    set in its config file, so the runner sends `/compact` itself once a turn has used the size picked in Settings.
+  - **Sessions** are a folder each in `~/.grok/agent-host/sessions`. `grok` takes rules only for a new session, so
+    before it reopens one the runner puts the current rules and folder into that session's files. It reopens a session
+    only with the extra folders it began with, so the runner names it none; its tools reach them by path anyway.
+  - **What a step shows.** `grok` calls a command that exits with an error completed, puts what a search found in fields
+    of its own, and a picture from an MCP server as base64 in the answer's text; `grok/tools.rs` sorts that out. How
+    full a subagent's context was is only in its session's database, so the runner reads it there.
+  - **Folder trust.** `grok` reads a folder's `AGENTS.md`, skills, hooks and MCP servers only once you trust it. A
+    thread started there says as much, as with every other agent, so the runner turns that question off
+    (`GROK_FOLDER_TRUST=0`).
+
+The runner keeps its own copies of all five up to date, under `~/.corra/`. An agent a cloud project's setup installed is
 used instead and left alone; the project page says when a newer version is out. One that a provider's image ships is
 passed over. See Updates
 in [architecture.md](architecture.md).
 
-Antigravity and OpenCode 1 share one ACP client in the runner (`agents/acp/`); what differs between them is in each
-one's own file: how it's installed and updated, behind the `Harness` trait, and how it speaks ACP, behind `AcpAgent`.
-Claude Code (`agents/claude/`), Codex (`agents/codex/`) and OpenCode (`agents/opencode/`) each have their own native
-driver. Each harness describes what it can do in a `HarnessInfo` (fork, rewind, stopping one task, usage, effort,
-permission modes and the access each allows, the images each of its models takes, and how it takes each shared agent
-setting), and the app shows only what the thread's harness supports. Of the shared agent settings, Codex's attribution
-follows its signed-in account, Antigravity and OpenCode have no memory or attribution to turn off, and OpenCode sends no
+Antigravity, Grok Build and OpenCode 1 share one ACP client in the runner (`agents/acp/`); what differs between them is
+in each one's own file: how it's installed and updated, behind the `Harness` trait, and how it speaks ACP, behind
+`AcpAgent`. Where Grok Build says something in its own way, `grok/dialect.rs` turns it into the standard message on the
+way in and back on the way out (`Dialect`), so the client knows only one way. Claude Code (`agents/claude/`), Codex
+(`agents/codex/`) and OpenCode (`agents/opencode/`) each have their own native driver. Each harness describes what it
+can do in a `HarnessInfo` (fork, rewind, stopping one task, usage, effort, permission modes and the access each allows,
+the images each of its models takes, and how it takes each shared agent setting), and the app shows only what the
+thread's harness supports. Of the shared agent settings, Codex's attribution follows its signed-in account, Antigravity
+and OpenCode have no memory or attribution to turn off, Grok Build has no attribution to turn off, and OpenCode sends no
 telemetry. Codex takes telemetry off as `-c analytics.enabled=false`, `-c feedback.enabled=false` and `-c
 otel.metrics_exporter="none"` passed directly to `codex app-server`. Telemetry off also stops Claude Code fetching its
 feature flags, which a few of its features need. Claude Code forks from any turn and rewinds. Codex forks from the last
@@ -87,13 +127,13 @@ rewinds with `thread/revert`, which takes turns out of the conversation; Corra u
 Claude Code. Codex can't rewind a conversation it saved in its older format, so the runner looks at the format first
 (`history_mode` at the top of the session file) and refuses with the reason before anything changed. OpenCode forks and
 rewinds at any message, and each turn is marked with the message it ended on and its place in the conversation, since a
-fork gives every message a new ID. Antigravity forks from any message and rewinds by going on in such a fork. Subagents,
-background commands and waits reach the app in one shape whichever harness ran them. So do pictures
+fork gives every message a new ID. Antigravity and Grok Build fork from any message and rewind by going on in such a
+fork. Subagents, background commands and waits reach the app in one shape whichever harness ran them. So do pictures
 (`agents/pictures.rs`), the questions an MCP server asks (`agents/forms.rs`), and how a step ended: a command that exits
 with anything but 0 is failed and shows its exit code, and one you declined is denied. Waits are Claude Code's
-`ScheduleWakeup`, Codex's `sleep` and `agy`'s `schedule`; OpenCode has no such tool. A subagent's row shows its model,
-its steps and the tokens its last request held. Corra's MCP tools are named `corra.<tool>` in the timeline whatever
-name the harness gave them.
+`ScheduleWakeup`, Codex's `sleep`, `agy`'s `schedule` and Grok Build's `Await` with nothing to wait for; OpenCode has no
+such tool. A subagent's row shows its model, its steps and the tokens its last request held. Corra's MCP tools are named
+`corra.<tool>` in the timeline whatever name the harness gave them.
 
 Claude Code and Codex say when they answer with another model than the thread's (`tells_model_switch`), and the thread
 shows a notice with both models and the reason the agent gave. Claude Code switches the whole session when a safety
@@ -101,11 +141,11 @@ filter stops a reply, so the thread's model becomes the new one. Codex switches 
 the new model, the thread moves to it as well; otherwise the next turn asks for the thread's own model again. A
 subagent's switch shows as a notice only.
 
-What's still missing, which a test in `corra-proto` keeps to exactly this list: Codex and Antigravity can't turn off
-compacting when a conversation is full. Antigravity and OpenCode aren't compacted while idle, since neither says how long
-its models keep a conversation cached, and don't say when another model answers. OpenCode has no model that reviews
-actions, so no Reviewed mode. Only Codex runs in Workspace access: Claude Code and Antigravity have sandboxes that Corra
-doesn't use yet, and OpenCode has none.
+What's still missing, which a test in `corra-proto` keeps to exactly this list: Codex, Antigravity and Grok Build can't
+turn off compacting when a conversation is full. Antigravity, Grok Build and OpenCode aren't compacted while idle, since
+none says how long its models keep a conversation cached, and don't say when another model answers. OpenCode has no
+model that reviews actions, so no Reviewed mode. Only Codex runs in Workspace access: Claude Code, Antigravity and Grok
+Build have sandboxes that Corra doesn't use yet, and OpenCode has none.
 
 ## Permission modes
 
@@ -125,6 +165,7 @@ Each permission mode has an access level: what it lets the agent do without aski
 | Claude Code | Manual, Plan      | Accept edits |                  | Auto            |                 | Bypass permissions, **Bypass everything** |
 | Antigravity | Default, Plan     | Accept edits |                  | Auto            |                 | **Bypass permissions** |
 | Codex       | Read-only, Plan   | Accept edits | Workspace access | Auto review     |                 | Full access, **Bypass everything** |
+| Grok Build  | Ask first, Plan   | Accept edits |                  | Auto            |                 | **Bypass permissions** |
 | OpenCode    | Ask first, Plan   | Accept edits |                  |                 | Build           | **Bypass permissions** |
 
 Every new thread starts in the mode in bold, which never asks, also on a paired computer. Another mode picked for a
@@ -140,6 +181,13 @@ Antigravity's Plan is placed with Default from its description. Its Auto edits t
 key, and only where its sandbox works, so the app shows it only when `agy` lists it. A thread set to Auto where it
 isn't offered runs in Accept edits and says so. Codex's Read-only runs commands that only read inside its sandbox
 without asking.
+
+Grok Build's Bypass permissions is its always-approve, which asked nothing in any test, an `rm` and a git hook included.
+In its Ask first, `grok` also runs commands it finds harmless without asking, a plain `touch` or `mkdir` among them.
+Accept edits is Corra's own: `grok` asks, and the runner says yes to an edit that stays in the workspace and out of
+`.git`, like Codex's. Plan refuses edits to anything but Markdown; the plan it proposes waits in the thread for a yes. Approving it moves the
+thread to Accept edits, as in Claude Code.
+`grok` doesn't say whether Auto is offered to an account; where it isn't, `grok` asks instead.
 
 Codex has no mode of its own for taking edits and asking for the rest. In **Accept edits** it runs in the read-only
 sandbox, where it asks for each edit, and the runner says yes to one that stays in the workspace and out of `.git`,

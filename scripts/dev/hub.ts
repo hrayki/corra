@@ -642,6 +642,48 @@ const THREADS = [
     ],
   },
   {
+    n: 24,
+    project: 2,
+    title: "Trace the slow invoice query",
+    agent: "grok",
+    settings: { model: "grok-4.7", effort: "high" },
+    status: "idle",
+    ago: 5 * HOUR,
+    turns: [
+      {
+        text: "The invoice list takes two seconds. Find out why and fix it.",
+        items: [
+          tool(
+            "Grep",
+            { pattern: "FROM invoices", path: "~/projects/api/api/src" },
+            "src/billing/invoices.rs:41: FROM invoices JOIN customers",
+          ),
+          tool(
+            "Bash",
+            {
+              command: "sqlite3 dev.db 'EXPLAIN QUERY PLAN SELECT * FROM invoices'",
+              description: "Show the query plan",
+            },
+            "SCAN invoices",
+          ),
+          tool(
+            "Edit",
+            {
+              file_path: "~/projects/api/api/migrations/0042_invoices.sql",
+              old_string: "",
+              new_string:
+                "CREATE INDEX invoices_by_customer ON invoices (customer_id);\n",
+            },
+            "Edited",
+          ),
+          {
+            text: "The list read every invoice because `customer_id` had no index. With one it takes 12 ms.",
+          },
+        ],
+      },
+    ],
+  },
+  {
     n: 12,
     project: 3,
     title: "Rewrite the getting started guide",
@@ -956,6 +998,7 @@ function seedAgents(m) {
   const others = [
     { kind: "antigravity", version: "1.6.2", latest: "1.6.2" },
     { kind: "opencode", version: "2.6.7", latest: "2.6.7" },
+    { kind: "grok", version: "2.0.31", latest: "2.0.31" },
   ];
   if (m.provider === "existing")
     return [
@@ -1206,6 +1249,7 @@ const PRICES = {
   "gpt-6-luna": ["openai", "GPT-6 Luna", 0.1, 0.5, 0.01, 0.125],
   "gemini-4-neon": ["google", "Gemini 4 Neon", 3, 15, 0.15, 3],
   "gemini-4-hydrogen": ["google", "Gemini 4 Hydrogen", 1.5, 7.5, 0.075, 1.5],
+  "grok-4.7": ["xai", "Grok 4.7", 2, 6, 0.5, 2],
   "opencode-go/kimi-k3": ["opencode-go", "Kimi K3", 3, 15, 0.3, 3],
 };
 
@@ -1345,6 +1389,7 @@ function seedUsage(t, salt) {
       ...(rnd() < 0.5 ? [part("gpt-6-luna", 0.4)] : []),
     ],
     antigravity: () => [part("gemini-4-neon", 1)],
+    grok: () => [part("grok-4.7", 1)],
     opencode: () => [
       part(rnd() < 0.5 ? "opencode-go/kimi-k3" : "lmstudio/qwen3-coder-30b", 1),
     ],
@@ -1446,6 +1491,7 @@ const LIMITS = {
       left: 4.8 * DAY,
     },
   ],
+  grok: [{ key: "weekly", label: "Weekly", used: 31, left: 3.2 * DAY }],
   opencode: [
     { key: "five_hour", label: "Go · 5-hour", used: 0, left: 5 * HOUR },
     { key: "seven_day", label: "Go · Weekly", used: 3, left: 6 * DAY },

@@ -560,6 +560,89 @@ const gemini: Wire = {
   },
 };
 
+const opencode = (c: Call): [string, Json] => {
+  if (c.do === "run")
+    return [
+      "shell",
+      { command: c.command, ...(c.left ? { background: true } : {}) },
+    ];
+  if (c.do === "write") return ["write", { path: c.path, content: c.text }];
+  if (c.do === "look") return ["read", { path: c.path }];
+  if (c.do === "edit")
+    return ["edit", { path: c.path, oldString: c.from, newString: c.to }];
+  if (c.do === "shots" || c.do === "corra")
+    return ["execute", { code: `return await tools.${c.do}.${c.tool}({})` }];
+  if (c.do === "find")
+    return [
+      "execute",
+      { code: `return await search(${JSON.stringify(c.tool)})` },
+    ];
+  if (c.do === "wait") return ["shell", { command: `sleep ${c.seconds}` }];
+  if (c.do === "wonder")
+    return [
+      "question",
+      {
+        questions: [
+          {
+            question: c.question,
+            header: "Choice",
+            options: c.options.map((label) => ({ label, description: label })),
+          },
+        ],
+      },
+    ];
+  return [
+    "subagent",
+    { agent: "general", description: c.name, prompt: c.prompt },
+  ];
+};
+
+const grok = (c: Call): [string, Json] => {
+  if (c.do === "run")
+    return [
+      "Shell",
+      {
+        command: c.command,
+        description: "Run it",
+        ...(c.left ? { block_until_ms: 0 } : {}),
+      },
+    ];
+  if (c.do === "write") return ["Write", { path: c.path, contents: c.text }];
+  if (c.do === "look") return ["Read", { path: c.path }];
+  if (c.do === "edit")
+    return [
+      "StrReplace",
+      { path: c.path, old_string: c.from, new_string: c.to },
+    ];
+  if (c.do === "shots" || c.do === "corra")
+    return ["CallMcpTool", { server: c.do, toolName: c.tool }];
+  if (c.do === "find")
+    return ["GetMcpTools", { server: "corra", toolName: c.tool }];
+  if (c.do === "wait") return ["Await", { block_until_ms: c.seconds * 1000 }];
+  if (c.do === "wonder")
+    return [
+      "AskQuestion",
+      {
+        questions: [
+          {
+            id: "choice",
+            prompt: c.question,
+            options: c.options.map((label) => ({ id: label, label })),
+          },
+        ],
+      },
+    ];
+  return [
+    "Task",
+    { description: c.name, prompt: c.prompt, run_in_background: true },
+  ];
+};
+
+const called = (c: Call, body: Json): [string, Json] => {
+  const has = (name: string) => chat.tools(body).some((t) => t.name === name);
+  return has("Shell") ? grok(c) : opencode(c);
+};
+
 const chat: Wire = {
   fits: (url) => url.startsWith("/v1/chat/completions"),
   tools: (b) => (b.tools ?? []).map((t: Json) => t.function),
@@ -580,8 +663,8 @@ const chat: Wire = {
     };
     const delta = (() => {
       if ("text" in reply) return { role: "assistant", content: reply.text };
-      const c = reply.calls[0];
-      const tool = (name: string, args: Json) => ({
+      const [name, args] = called(reply.calls[0], b);
+      return {
         role: "assistant",
         tool_calls: [
           {
@@ -591,49 +674,7 @@ const chat: Wire = {
             function: { name, arguments: JSON.stringify(args) },
           },
         ],
-      });
-      if (c.do === "run")
-        return tool("shell", {
-          command: c.command,
-          ...(c.left ? { background: true } : {}),
-        });
-      if (c.do === "write")
-        return tool("write", { path: c.path, content: c.text });
-      if (c.do === "look") return tool("read", { path: c.path });
-      if (c.do === "edit")
-        return tool("edit", {
-          path: c.path,
-          oldString: c.from,
-          newString: c.to,
-        });
-      if (c.do === "shots" || c.do === "corra")
-        return tool("execute", {
-          code: `return await tools.${c.do}.${c.tool}({})`,
-        });
-      if (c.do === "find")
-        return tool("execute", {
-          code: `return await search(${JSON.stringify(c.tool)})`,
-        });
-      if (c.do === "wait")
-        return tool("shell", { command: `sleep ${c.seconds}` });
-      if (c.do === "wonder")
-        return tool("question", {
-          questions: [
-            {
-              question: c.question,
-              header: "Choice",
-              options: c.options.map((label) => ({
-                label,
-                description: label,
-              })),
-            },
-          ],
-        });
-      return tool("subagent", {
-        agent: "general",
-        description: c.name,
-        prompt: c.prompt,
-      });
+      };
     })();
     const says = (delta: Json): [null, Json] => [
       null,
@@ -667,10 +708,31 @@ const chat: Wire = {
   },
 };
 
+const OFFERED = {
+  object: "list",
+  data: [
+    {
+      id: "scripted",
+      model: "scripted",
+      object: "model",
+      context_length: 200000,
+      context_window: 200000,
+      api_backend: "chat_completions",
+    },
+  ],
+};
+const GROK_KEY = {
+  name: "scripted",
+  acls: ["api-key:model:*", "api-key:endpoint:*"],
+  api_key_blocked: false,
+  api_key_disabled: false,
+  team_blocked: false,
+};
+
 const WIRES = [anthropic, responses, gemini, chat];
 
 export class Models {
-  readonly asked: { url: string; seen: Seen }[] = [];
+  readonly asked: { url: string; seen: Seen; bearer: string }[] = [];
   readonly tools = new Map<string, string>();
   url = "";
   private server = http.createServer((q, r) => void this.answer(q, r));
@@ -685,17 +747,20 @@ export class Models {
   private async answer(q: http.IncomingMessage, r: http.ServerResponse) {
     const chunks: Buffer[] = [];
     for await (const c of q) chunks.push(c as Buffer);
-    const url = q.url ?? "";
+    const url = (q.url ?? "").replace(/^\/plan/, "");
     const wire = WIRES.find((w) => w.fits(url));
     const text = Buffer.concat(chunks).toString();
     if (!wire || q.method !== "POST" || url.includes("count_tokens")) {
       r.writeHead(200, { "content-type": "application/json" });
-      r.end(JSON.stringify({ data: [], models: [], input_tokens: 10 }));
+      const plain = { models: [], input_tokens: 10 };
+      const about = url.endsWith("/api-key") ? GROK_KEY : OFFERED;
+      r.end(JSON.stringify({ ...plain, ...about }));
       return;
     }
     const body = JSON.parse(text);
     const s = wire.read(body);
-    this.asked.push({ url, seen: s });
+    const bearer = q.headers.authorization?.replace(/^Bearer /, "") ?? "";
+    this.asked.push({ url, seen: s, bearer });
     for (const t of wire.tools(body)) {
       const takes = t.input_schema ?? t.parameters ?? t.parametersJsonSchema;
       const names = Object.keys(takes?.properties ?? {}).map((k) =>

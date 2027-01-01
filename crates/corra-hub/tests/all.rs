@@ -162,7 +162,6 @@ mod all {
     mod bucket;
     mod call_order;
     mod change_log;
-    mod chatgpt;
     mod choices;
     mod computers;
     mod copy_schema;
@@ -194,6 +193,7 @@ mod all {
     mod permissions;
     mod phone;
     mod phone_panel;
+    mod plan;
     mod private_files;
     mod projects;
     mod queue;

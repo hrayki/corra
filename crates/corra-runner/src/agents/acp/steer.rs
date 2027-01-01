@@ -98,6 +98,9 @@ pub(super) async fn on_steer_reply(
         );
         return Ok(());
     }
+    if msg["result"]["outcome"] == "delivered" {
+        return Ok(());
+    }
     let working = !st.prompts.is_empty();
     if msg["result"]["outcome"] == "injected" {
         st.injected.taken = working && !steer.stopped;

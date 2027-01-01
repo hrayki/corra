@@ -174,9 +174,9 @@ pub struct Hub {
     devices: Mutex<HashMap<u64, crate::notify::Device>>,
     github_api: Mutex<String>,
     pub github_auth: crate::github_auth::GithubAuth,
-    chatgpt: Arc<crate::chatgpt::ChatgptAuth>,
+    plans: HashMap<AgentKind, Arc<crate::plan::PlanAuth>>,
     server_links: servers::ServerLinks,
-    account_sign_ins: Mutex<HashMap<String, Arc<crate::chatgpt::ChatgptAuth>>>,
+    account_sign_ins: Mutex<HashMap<String, Arc<crate::plan::PlanAuth>>>,
     exa: crate::exa::Exa,
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
@@ -201,6 +201,7 @@ pub struct AgentCredentials {
     pub token: String,
     pub account_id: Option<String>,
     pub plan_type: Option<String>,
+    pub expires_at: i64,
 }
 
 #[derive(Default)]
@@ -238,13 +239,17 @@ pub struct ProjectChange {
     pub trusted: Option<bool>,
 }
 
-fn chatgpt_auth(apps: broadcast::Sender<Arc<Outbound>>) -> Arc<crate::chatgpt::ChatgptAuth> {
-    Arc::new(crate::chatgpt::ChatgptAuth::new(move |auth| {
+fn plan_auth(
+    service: crate::plan::Service,
+    apps: broadcast::Sender<Arc<Outbound>>,
+) -> Arc<crate::plan::PlanAuth> {
+    let agent = service.agent();
+    Arc::new(crate::plan::PlanAuth::new(service, move |auth| {
         if apps
-            .send(Arc::new(Outbound::All(HubToApp::ChatgptAuth { auth })))
+            .send(Arc::new(Outbound::All(HubToApp::PlanAuth { agent, auth })))
             .is_err()
         {
-            tracing::trace!("no app is listening for the ChatGPT sign-in");
+            tracing::trace!("no app is listening for a sign-in");
         }
     }))
 }
@@ -296,7 +301,10 @@ impl Hub {
             devices: Mutex::new(HashMap::new()),
             github_api: Mutex::new("https://api.github.com".into()),
             github_auth: crate::github_auth::GithubAuth::default(),
-            chatgpt: chatgpt_auth(apps.clone()),
+            plans: crate::plan::Service::ALL
+                .into_iter()
+                .map(|s| (s.agent(), plan_auth(s, apps.clone())))
+                .collect(),
             server_links: servers::ServerLinks::default(),
             account_sign_ins: Mutex::default(),
             exa: crate::exa::Exa::default(),
@@ -1408,13 +1416,18 @@ impl Hub {
             tracing::warn!("couldn't read which logins are saved: {e:#}");
             vec![]
         });
-        let chatgpt = self.chatgpt().usable().await;
+        let mut signed_in = vec![];
+        for agent in self.plans.keys() {
+            if self.plan_usable(*agent).await {
+                signed_in.push(*agent);
+            }
+        }
         AgentKind::ALL
             .into_iter()
             .filter(|a| {
                 a.logins().iter().copied().flatten().any(|l| {
                     if l.on_hub {
-                        chatgpt
+                        signed_in.contains(a)
                     } else {
                         saved.iter().any(|name| name == l.key)
                     }
@@ -1450,7 +1463,7 @@ impl Hub {
             for group in agent.logins() {
                 for login in *group {
                     let value = if login.on_hub {
-                        self.chatgpt().usable().await.then(|| "1".to_string())
+                        self.plan_usable(agent).await.then(|| "1".to_string())
                     } else {
                         self.secrets
                             .get(login.key)
@@ -1516,43 +1529,50 @@ impl Hub {
         force_refresh: bool,
         account: Option<&str>,
     ) -> Result<AgentCredentials> {
-        if !agent
-            .logins()
-            .iter()
-            .flat_map(|group| group.iter())
-            .any(|l| l.on_hub)
-        {
+        let Some(plan) = self.plan(agent) else {
             anyhow::bail!("{} has no sign-in on the hub", agent.name());
-        }
-        let chatgpt = match account {
-            Some(id) if self.account_on(machine, id).await? => self.account_chatgpt(id),
+        };
+        let plan = match account {
+            Some(id) if self.account_on(machine, id).await? => self.account_plan(agent, id),
             Some(_) => anyhow::bail!("no thread on this machine uses that account"),
-            None if self.machine_prefs(machine).await.use_hub_logins => self.chatgpt(),
+            None if self.machine_prefs(machine).await.use_hub_logins => plan,
             None => anyhow::bail!("this computer keeps its own agent logins"),
         };
-        let credentials = chatgpt.credentials(force_refresh).await?;
+        let credentials = plan.credentials(force_refresh).await?;
         Ok(AgentCredentials {
             token: credentials.access_token,
             account_id: credentials.account_id,
             plan_type: credentials.plan_type,
+            expires_at: credentials.expires_at,
         })
     }
 
-    pub fn chatgpt(&self) -> crate::chatgpt::Chatgpt {
-        crate::chatgpt::Chatgpt::new(
-            self.chatgpt.clone(),
-            crate::keys::CHATGPT_SIGN_IN.to_string(),
+    pub fn plan(&self, agent: AgentKind) -> Option<crate::plan::Plan> {
+        let service = crate::plan::Service::of(agent)?;
+        Some(crate::plan::Plan::new(
+            self.plans[&agent].clone(),
+            service.key().to_string(),
             self.secrets.clone(),
             self.http.clone(),
-        )
+        ))
     }
 
-    pub fn set_chatgpt_on_login(&self, hook: impl Fn() + Send + Sync + 'static) {
-        self.chatgpt.set_on_login(hook);
+    async fn plan_usable(&self, agent: AgentKind) -> bool {
+        match self.plan(agent) {
+            Some(plan) => plan.usable().await,
+            None => false,
+        }
     }
 
-    pub fn point_chatgpt_at(&self, issuer: &str, backend: &str) {
-        self.chatgpt.point_at(issuer, backend);
+    pub fn set_plan_on_login(&self, hook: impl Fn(AgentKind) + Clone + Send + Sync + 'static) {
+        for (agent, plan) in &self.plans {
+            let (agent, hook) = (*agent, hook.clone());
+            plan.set_on_login(move || hook(agent));
+        }
+    }
+
+    pub fn point_plan_at(&self, agent: AgentKind, issuer: &str, backend: &str) {
+        self.plans[&agent].point_at(issuer, backend);
     }
 
     pub fn app_used(&self) {

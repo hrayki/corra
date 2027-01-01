@@ -9,7 +9,10 @@ pub mod accounts;
 pub mod antigravity;
 pub use crate::timestamps::parse_rfc3339_ms;
 pub mod codex;
+mod grok;
+mod machines;
 pub mod opencode;
+mod plans;
 
 use crate::db::Db;
 use crate::hub::{Hub, HubRef, Outbound};
@@ -21,9 +24,10 @@ pub(crate) const ON_OPEN_MS: i64 = 60 * 1000;
 
 type Poll = fn(&HubRef, bool) -> futures_util::future::BoxFuture<'_, ()>;
 
-const POLLS: [(AgentKind, Poll); 3] = [
+const POLLS: [(AgentKind, Poll); 4] = [
     (AgentKind::Antigravity, antigravity::check),
     (AgentKind::Codex, codex::check),
+    (AgentKind::Grok, grok::check),
     (AgentKind::Opencode, opencode::check),
 ];
 

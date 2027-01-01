@@ -82,6 +82,7 @@ export function omarchyTokens(t: OmarchyTheme): Record<string, string> {
     '--series-2': named('cyan', 6) ?? named('green', 2) ?? accent,
     '--series-3': named('blue', 4) ?? accent,
     '--series-4': named('yellow', 3) ?? accent,
+    '--series-5': named('magenta', 5) ?? accent,
     '--selection': selection && contrast(ink, selection) >= 3 ? selection : mix(bg, accent, 0.28),
     '--shadow': dark
       ? '0 1px 2px rgb(0 0 0 / 0.3), 0 8px 28px -8px rgb(0 0 0 / 0.6)'

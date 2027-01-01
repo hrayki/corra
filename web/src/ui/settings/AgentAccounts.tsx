@@ -1,9 +1,9 @@
 import { For, Match, Show, Switch, createEffect, createSignal, on, type JSX } from 'solid-js'
 import { hubConnected, state } from '../../lib/state'
-import { chatgpt } from '../../lib/hub'
+import { PLANS, plan } from '../../lib/hub'
 import { useAction } from '../../lib/action'
 import type { AgentKind } from '../../proto/AgentKind'
-import type { ChatgptSignIn } from '../../proto/ChatgptSignIn'
+import type { PlanSignIn } from '../../proto/PlanSignIn'
 import type { Tone } from '../../lib/status'
 import { AgentIcon } from '../icons'
 import { Btn, InlineConfirm } from '../controls'
@@ -20,6 +20,7 @@ const ACCOUNTS: Record<AgentKind, () => JSX.Element> = {
   codex: Codex,
   opencode: Opencode,
   antigravity: Antigravity,
+  grok: Grok,
 }
 
 export function AgentAccounts() {
@@ -129,7 +130,7 @@ function Antigravity() {
   )
 }
 
-const PLANS: Record<string, string> = {
+const CHATGPT_PLANS: Record<string, string> = {
   plus: 'Plus',
   pro: 'Pro',
   team: 'Team',
@@ -142,97 +143,123 @@ const PLANS: Record<string, string> = {
 function planName(plan: string | undefined): string {
   if (!plan) return 'ChatGPT plan'
   const key = plan.toLowerCase()
-  return `ChatGPT ${PLANS[key] ?? `${key.charAt(0).toUpperCase()}${key.slice(1)}`}`
+  return `ChatGPT ${CHATGPT_PLANS[key] ?? `${key.charAt(0).toUpperCase()}${key.slice(1)}`}`
 }
 
-function codexStanding(a: ChatgptSignIn | null): Standing {
-  if (a?.state === 'signed_in') return { tone: 'ok', text: planName(a.plan) }
-  if (a?.state === 'waiting') return { tone: 'accent', text: 'Waiting for ChatGPT' }
-  if (a?.state === 'ended') return { tone: 'warn', text: 'ChatGPT sign-in ended' }
+function codexStanding(a: PlanSignIn | undefined): Standing {
+  const plan = planStanding('codex', a, planName(a?.state === 'signed_in' ? a.plan : undefined))
+  if (plan) return plan
   if (hasSecret('codex.access_token')) return { tone: 'ok', text: 'Codex access token' }
   if (hasSecret('openai.api_key')) return { tone: 'ok', text: 'OpenAI API key' }
   return { tone: 'off', text: 'Not signed in' }
 }
 
-type Waiting = Extract<ChatgptSignIn, { state: 'waiting' }>
+function planStanding(agent: AgentKind, a: PlanSignIn | undefined, named: string): Standing | undefined {
+  if (a?.state === 'signed_in') return { tone: 'ok', text: named }
+  if (a?.state === 'waiting') return { tone: 'accent', text: `Waiting for ${PLANS[agent]}` }
+  if (a?.state === 'ended') return { tone: 'warn', text: `${PLANS[agent]} sign-in ended` }
+}
 
-function Codex() {
+type Waiting = Extract<PlanSignIn, { state: 'waiting' }>
+
+function usePlan(agent: AgentKind, keys: string[]) {
   const { run, busy, error } = useAction()
-  createEffect(on(hubConnected, (up) => up && void run(() => chatgpt('chatgpt_auth'))))
-  const auth = () => state.chatgpt
-  const act = (op: Parameters<typeof chatgpt>[0]) => run(() => chatgpt(op))
-  const unset = () => auth()?.state === 'signed_out' && !hasSecret('openai.api_key') && !hasSecret('codex.access_token')
+  createEffect(on(hubConnected, (up) => up && void run(() => plan('plan_auth', agent))))
+  const auth = () => state.plans[agent]
+  const act = (op: Parameters<typeof plan>[0]) => run(() => plan(op, agent))
   const problem = () => {
     const a = auth()
     return error() || (a && a.state !== 'signed_in' ? (a.error ?? '') : '')
   }
   const signIn = () => (
-    <Btn small kind="primary" class="max-md:h-10" disabled={busy() || !hubConnected()} onClick={() => void act('chatgpt_sign_in')}>
+    <Btn small kind="primary" class="max-md:h-10" disabled={busy() || !hubConnected()} onClick={() => void act('plan_sign_in')}>
       {auth()?.state === 'ended' ? 'Sign in again' : 'Sign in'}
     </Btn>
   )
+  const unset = () => auth()?.state === 'signed_out' && !keys.some(hasSecret)
+  const action = () => <Show when={unset() || auth()?.state === 'ended'}>{signIn()}</Show>
+  return { auth, act, busy, problem, signIn, action, waiting: () => auth()?.state === 'waiting' }
+}
+
+function PlanRow(props: { agent: AgentKind; plan: ReturnType<typeof usePlan>; usage: string; losing: string }) {
+  const p = props.plan
+  const name = () => PLANS[props.agent]
   const about = () => {
-    const a = auth()
+    const a = p.auth()
     if (a?.state === 'signed_in') return `${a.email}. Used before a key.`
     if (a?.state === 'ended') return `The sign-in as ${a.email} ended. Sign in again to use your plan.`
     return 'One sign-in on the hub, used before a key.'
   }
   return (
-    <Account
-      agent="codex"
-      name="Codex"
-      standing={codexStanding(auth())}
-      about="Runs on your ChatGPT plan, or with an OpenAI API key."
-      needsYou={auth()?.state === 'waiting'}
-      problem={problem()}
-      action={<Show when={unset() || auth()?.state === 'ended'}>{signIn()}</Show>}
-    >
+    <>
       <Row
         indent
-        title="ChatGPT plan"
+        title={`${name()} plan`}
         detail={
           <>
             {about()}
-            <Show when={auth()?.state === 'signed_in'}>
+            <Show when={p.auth()?.state === 'signed_in'}>
               {' '}
-              <ExtLink href="https://chatgpt.com/settings/usage" label="Manage usage" />
+              <ExtLink href={props.usage} label="Manage usage" />
             </Show>
-            <Show when={problem()}>
+            <Show when={p.problem()}>
               <p role="alert" class="mt-0.5 text-bad">
-                {problem()}
+                {p.problem()}
               </p>
             </Show>
           </>
         }
       >
-        <Switch fallback={signIn()}>
-          <Match when={auth()?.state === 'signed_in'}>
+        <Switch fallback={p.signIn()}>
+          <Match when={p.auth()?.state === 'signed_in'}>
             <InlineConfirm
               label="Sign out"
               confirmLabel="Sign out"
               danger
               kind="plain"
               class="min-w-[4.5rem] max-md:h-10"
-              detail="Agents lose this ChatGPT sign-in. Threads can use a Codex access token or an OpenAI API key instead."
-              onConfirm={() => act('chatgpt_sign_out')}
+              detail={`Agents lose this ${name()} sign-in. ${props.losing}`}
+              onConfirm={() => p.act('plan_sign_out')}
             />
           </Match>
-          <Match when={auth()?.state === 'ended'}>
-            <Btn small kind="ghost" class="max-md:h-10" disabled={busy()} onClick={() => void act('chatgpt_sign_out')}>
+          <Match when={p.auth()?.state === 'ended'}>
+            <Btn small kind="ghost" class="max-md:h-10" disabled={p.busy()} onClick={() => void p.act('plan_sign_out')}>
               Sign out
             </Btn>
-            {signIn()}
+            {p.signIn()}
           </Match>
-          <Match when={auth()?.state === 'waiting'}>
-            <Btn small kind="ghost" class="max-md:h-10" disabled={busy()} onClick={() => void act('chatgpt_cancel_sign_in')}>
+          <Match when={p.waiting()}>
+            <Btn small kind="ghost" class="max-md:h-10" disabled={p.busy()} onClick={() => void p.act('plan_cancel_sign_in')}>
               Cancel
             </Btn>
           </Match>
         </Switch>
       </Row>
-      <Show when={auth()?.state === 'waiting' && (auth() as Waiting)}>
-        {(w) => <SignInCode code={w().code} url={w().url} expires={w().expires_at} note="and approve Corra. It finishes on its own." />}
+      <Show when={p.waiting() && (p.auth() as Waiting)}>
+        {(w) => <SignInCode code={w().code} url={w().url} expires={w().expires_at} note="and approve. It finishes on its own." />}
       </Show>
+    </>
+  )
+}
+
+function Codex() {
+  const signIn = usePlan('codex', ['openai.api_key', 'codex.access_token'])
+  return (
+    <Account
+      agent="codex"
+      name="Codex"
+      standing={codexStanding(signIn.auth())}
+      about="Runs on your ChatGPT plan, or with an OpenAI API key."
+      needsYou={signIn.waiting()}
+      problem={signIn.problem()}
+      action={signIn.action()}
+    >
+      <PlanRow
+        agent="codex"
+        plan={signIn}
+        usage="https://chatgpt.com/settings/usage"
+        losing="Threads can use a Codex access token or an OpenAI API key instead."
+      />
       <KeyRow
         name="codex.access_token"
         label="Codex access token"
@@ -251,6 +278,35 @@ function Codex() {
           <>
             From the <ExtLink href="https://platform.openai.com/api-keys" label="OpenAI Platform" />. Used when neither of these is set.
             OpenCode uses it too.
+          </>
+        }
+      />
+    </Account>
+  )
+}
+
+function Grok() {
+  const signIn = usePlan('grok', ['xai.api_key'])
+  const standing = (): Standing =>
+    planStanding('grok', signIn.auth(), 'Grok plan') ??
+    (hasSecret('xai.api_key') ? { tone: 'ok', text: 'xAI API key' } : { tone: 'off', text: 'Not signed in' })
+  return (
+    <Account
+      agent="grok"
+      name="Grok Build"
+      standing={standing()}
+      about="Runs on your Grok plan, or with an xAI API key."
+      needsYou={signIn.waiting()}
+      problem={signIn.problem()}
+      action={signIn.action()}
+    >
+      <PlanRow agent="grok" plan={signIn} usage="https://grok.com/?_s=usage" losing="Threads can use an xAI API key instead." />
+      <KeyRow
+        name="xai.api_key"
+        label="xAI API key"
+        hint={
+          <>
+            From the <ExtLink href="https://console.x.ai" label="xAI console" />, billed by use. Used only without a Grok sign-in.
           </>
         }
       />

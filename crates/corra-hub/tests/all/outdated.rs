@@ -571,6 +571,24 @@ async fn stopping_a_thread_that_waits_for_an_update_frees_it_for_the_next_messag
 }
 
 #[tokio::test]
+async fn a_thread_of_an_agent_the_runner_doesnt_know_waits_for_its_update() {
+    let mut env = crate::EnvGuard::lock().await;
+    let mut rig = rig(&mut env).await;
+    let mut t = rig.hub.db().thread(rig.thread).await.unwrap().unwrap();
+    (t.id, t.agent) = (new_id(), AgentKind::Grok);
+    rig.hub.db().insert_thread(&t).await.unwrap();
+    rig.thread = t.id;
+    let peer = peer_running(&rig).await;
+    let mut old = connect(&rig, Some(AgentKind::Grok.since() - 1), false, &[peer]).await;
+    rig.hub.mark_prepared(rig.machine, rig.project);
+    send_message(&rig).await.unwrap().unwrap();
+    told_it_waits(&mut old, &rig).await;
+    assert_eq!(status(&rig).await, ThreadStatus::Starting);
+    let mut new = replaced(&rig, old).await;
+    prompted(&mut new, &rig).await;
+}
+
+#[tokio::test]
 async fn a_waiting_thread_stays_starting_when_the_old_runner_reports_its_session_idle() {
     let mut env = crate::EnvGuard::lock().await;
     let rig = rig(&mut env).await;

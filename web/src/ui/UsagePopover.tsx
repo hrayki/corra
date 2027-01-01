@@ -1,7 +1,8 @@
 import { Show, Suspense, createMemo, createSignal, lazy, onMount, type JSX } from 'solid-js'
 import Gauge from '~glyph/gauge'
 import { hubConnected, loaded, state } from '../lib/state'
-import { chatgpt, refreshUsage } from '../lib/hub'
+import type { AgentKind } from '../proto/AgentKind'
+import { PLANS, plan, refreshUsage } from '../lib/hub'
 import { limitedNow, usageProviders } from '../lib/usage'
 import { MAIN, seatsOf } from '../lib/accounts'
 import { useAction } from '../lib/action'
@@ -15,8 +16,9 @@ const UsageLimits = lazy(lazyPart(() => import('./UsageLimits').then((m) => ({ d
 
 export function UsageMeter() {
   onMount(() => {
-    if (state.chatgpt === null && hubConnected()) {
-      void chatgpt('chatgpt_auth').catch((e) => console.warn("couldn't fetch the ChatGPT sign-in", e))
+    if (!hubConnected()) return
+    for (const agent of Object.keys(PLANS) as AgentKind[]) {
+      if (!state.plans[agent]) void plan('plan_auth', agent).catch((e) => console.warn("couldn't fetch a sign-in", e))
     }
   })
   const [open, setOpen] = createSignal(false)

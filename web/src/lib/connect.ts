@@ -9,7 +9,7 @@ import { receiveDictated } from './dictating'
 import { receiveEnv } from './envs'
 import { dropThreadCache, receiveFeed, resubscribe } from './feed'
 import { hydrateSnapshot, reduce, type HubPhase, type StateMessage } from './model'
-import { noteChatgptPush, refreshCatalogState } from './hub'
+import { notePlanPush, refreshCatalogState } from './hub'
 import { chooseConnection, RunnerPipeSocket } from './runner'
 import { prefs } from './prefs'
 import { localActive, setState, state } from './state'
@@ -82,7 +82,7 @@ function isCacheable(m: StateMessage): boolean {
     case 'asks_access':
     case 'hub_update':
     case 'github_auth':
-    case 'chatgpt_auth':
+    case 'plan_auth':
     case 'queue':
     case 'not_sent':
     case 'taken_back':
@@ -204,7 +204,7 @@ function receive(m: HubToApp) {
     checkBuild(m.build)
     registerAssetSw()
   }
-  if (m.t === 'chatgpt_auth') noteChatgptPush()
+  if (m.t === 'plan_auth') notePlanPush(m.agent)
   queuedMsgs.push({ m })
   flushSoon()
 }

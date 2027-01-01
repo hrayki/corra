@@ -233,7 +233,7 @@ up() {
   echo "starting the hub on $hub_url"
   local standin=()
   local name
-  for name in CORRA_CHATGPT_ISSUER CORRA_CHATGPT_BACKEND CORRA_ADVIN_API CORRA_DIGITALOCEAN_API CORRA_HETZNER_API; do
+  for name in CORRA_CHATGPT_ISSUER CORRA_CHATGPT_BACKEND CORRA_GROK_ISSUER CORRA_GROK_BACKEND CORRA_ADVIN_API CORRA_DIGITALOCEAN_API CORRA_HETZNER_API; do
     [[ -n ${!name:-} ]] && standin+=("$name=${!name}")
   done
   start hub "$state" "${base[@]}" PATH=/usr/bin:/bin HOME="$state/home-hub" RUST_LOG=corra_hub=info "${standin[@]}" \

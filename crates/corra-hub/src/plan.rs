@@ -4,16 +4,20 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use corra_proto::{ChatgptSignIn, now_ms};
+use corra_proto::{PlanSignIn, now_ms};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::secrets::Secrets;
 
-pub const ISSUER: &str = "https://auth.openai.com";
-pub const BACKEND: &str = "https://chatgpt.com/backend-api";
-pub const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
+pub mod chatgpt;
+pub mod grok;
+mod service;
+
+pub use service::Service;
+use service::{Ask, Body, Started};
+
 const FRESH_FOR_MS: i64 = 5 * 60 * 1000;
 const KEEP_ALIVE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -26,8 +30,7 @@ const UNUSABLE: [&str; 6] = [
     "refresh_token_reused",
     "token_expired",
 ];
-pub const SIGNED_OUT: &str = "Codex isn't signed in; sign in with ChatGPT in Settings › Accounts";
-pub const EXPIRED: &str = "Codex's ChatGPT sign-in ended; sign in again in Settings › Accounts";
+const SLOWER_BY: Duration = Duration::from_secs(5);
 const EXPIRED_CODE: &str = "The code expired before it was entered. Start again.";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -57,10 +60,11 @@ pub struct Tokens {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ChatgptCredentials {
+pub struct PlanCredentials {
     pub access_token: String,
     pub account_id: Option<String>,
     pub plan_type: Option<String>,
+    pub expires_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -77,7 +81,7 @@ struct Attempt {
     expires_at: i64,
 }
 
-type Publish = Box<dyn Fn(ChatgptSignIn) + Send + Sync>;
+type Publish = Box<dyn Fn(PlanSignIn) + Send + Sync>;
 type LoginHook = Arc<dyn Fn() + Send + Sync>;
 
 struct Failure {
@@ -86,7 +90,8 @@ struct Failure {
     why: String,
 }
 
-pub struct ChatgptAuth {
+pub struct PlanAuth {
+    service: Service,
     issuer: Mutex<String>,
     backend: Mutex<String>,
     flow: Mutex<(u64, Option<Attempt>)>,
@@ -99,25 +104,27 @@ pub struct ChatgptAuth {
 }
 
 #[derive(Clone)]
-pub struct Chatgpt {
-    auth: Arc<ChatgptAuth>,
+pub struct Plan {
+    auth: Arc<PlanAuth>,
     key: String,
     secrets: Secrets,
     http: reqwest::Client,
 }
 
-impl ChatgptAuth {
-    pub fn new(publish: impl Fn(ChatgptSignIn) + Send + Sync + 'static) -> Self {
-        let from = |var: &str, default: &str| {
+impl PlanAuth {
+    pub fn new(service: Service, publish: impl Fn(PlanSignIn) + Send + Sync + 'static) -> Self {
+        let from = |(var, default): (&str, &str)| {
             std::env::var(var)
                 .ok()
                 .map(|v| v.trim().trim_end_matches('/').to_string())
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| default.into())
         };
-        ChatgptAuth {
-            issuer: Mutex::new(from("CORRA_CHATGPT_ISSUER", ISSUER)),
-            backend: Mutex::new(from("CORRA_CHATGPT_BACKEND", BACKEND)),
+        let [issuer, backend] = service.addresses().map(from);
+        PlanAuth {
+            service,
+            issuer: Mutex::new(issuer),
+            backend: Mutex::new(backend),
             flow: Mutex::new((0, None)),
             error: Mutex::new(None),
             writing: tokio::sync::Mutex::new(()),
@@ -137,8 +144,8 @@ impl ChatgptAuth {
         *self.backend.lock().unwrap() = backend.trim_end_matches('/').into();
     }
 
-    pub fn like(&self, publish: impl Fn(ChatgptSignIn) + Send + Sync + 'static) -> Self {
-        let auth = ChatgptAuth::new(publish);
+    pub fn like(&self, publish: impl Fn(PlanSignIn) + Send + Sync + 'static) -> Self {
+        let auth = PlanAuth::new(self.service, publish);
         auth.point_at(&self.issuer(), &self.backend());
         auth
     }
@@ -184,14 +191,9 @@ impl ChatgptAuth {
     }
 }
 
-impl Chatgpt {
-    pub fn new(
-        auth: Arc<ChatgptAuth>,
-        key: String,
-        secrets: Secrets,
-        http: reqwest::Client,
-    ) -> Self {
-        Chatgpt {
+impl Plan {
+    pub fn new(auth: Arc<PlanAuth>, key: String, secrets: Secrets, http: reqwest::Client) -> Self {
+        Plan {
             auth,
             key,
             secrets,
@@ -201,6 +203,20 @@ impl Chatgpt {
 
     pub fn backend(&self) -> String {
         self.auth.backend()
+    }
+
+    fn service(&self) -> Service {
+        self.auth.service
+    }
+
+    fn signed_out(&self) -> anyhow::Error {
+        let (agent, name) = (self.service().agent().name(), self.service().name());
+        anyhow!("{agent} isn't signed in; continue with {name} in Settings › Accounts")
+    }
+
+    fn expired(&self) -> anyhow::Error {
+        let (agent, name) = (self.service().agent().name(), self.service().name());
+        anyhow!("{agent}'s {name} sign-in ended; sign in again in Settings › Accounts")
     }
 
     pub async fn stored(&self) -> Option<Record> {
@@ -232,13 +248,16 @@ impl Chatgpt {
     }
 
     pub async fn usable(&self) -> bool {
-        self.stored().await.is_some_and(|r| {
-            r.account_id.as_ref().is_some_and(|a| !a.is_empty())
-                && r.tokens.is_some_and(|t| !t.ended)
-        })
+        self.stored()
+            .await
+            .is_some_and(|r| self.has_account(&r) && r.tokens.is_some_and(|t| !t.ended))
     }
 
-    pub async fn status(&self) -> ChatgptSignIn {
+    fn has_account(&self, r: &Record) -> bool {
+        !self.service().names_an_account() || r.account_id.as_ref().is_some_and(|a| !a.is_empty())
+    }
+
+    pub async fn status(&self) -> PlanSignIn {
         let now = now_ms();
         let error = self.auth.error.lock().unwrap().clone();
         let waiting = self
@@ -251,7 +270,7 @@ impl Chatgpt {
             .filter(|a| a.expires_at > now)
             .map(|a| (a.url.clone(), a.user_code.clone(), a.expires_at));
         if let Some((url, code, expires_at)) = waiting {
-            return ChatgptSignIn::Waiting {
+            return PlanSignIn::Waiting {
                 url,
                 code,
                 expires_at,
@@ -264,29 +283,31 @@ impl Chatgpt {
             .and_then(|r| r.email.clone())
             .unwrap_or_default();
         match record.as_ref().and_then(|r| r.tokens.as_ref()) {
-            Some(t) if t.ended => ChatgptSignIn::Ended { email, error },
-            Some(_) => match record.as_ref().and_then(|r| r.account_id.clone()) {
-                Some(account) if !account.is_empty() => ChatgptSignIn::SignedIn {
+            Some(t) if t.ended => PlanSignIn::Ended { email, error },
+            Some(_) if record.as_ref().is_some_and(|r| self.has_account(r)) => {
+                PlanSignIn::SignedIn {
                     email,
-                    plan: record.as_ref().and_then(|r| r.plan_type.clone()),
-                },
-                _ => ChatgptSignIn::Ended {
+                    plan: record.and_then(|r| r.plan_type),
+                }
+            }
+            Some(_) => {
+                let name = self.service().name();
+                PlanSignIn::Ended {
                     email,
                     error: error.or_else(|| {
-                        Some(
-                            "ChatGPT sign-in is missing its account; continue with ChatGPT again"
-                                .into(),
-                        )
+                        Some(format!(
+                            "{name} sign-in is missing its account; continue with {name} again"
+                        ))
                     }),
-                },
-            },
-            None => ChatgptSignIn::SignedOut { error },
+                }
+            }
+            None => PlanSignIn::SignedOut { error },
         }
     }
 
     async fn publish(&self) {
         let status = self.status().await;
-        let ended = matches!(status, ChatgptSignIn::Ended { .. });
+        let ended = matches!(status, PlanSignIn::Ended { .. });
         (self.auth.publish)(status);
         if ended {
             self.login_changed();
@@ -300,25 +321,15 @@ impl Chatgpt {
         }
     }
 
-    pub async fn start(&self) -> Result<ChatgptSignIn> {
+    pub async fn start(&self) -> Result<PlanSignIn> {
         let generation = self.auth.bump_generation();
         let issuer = self.auth.issuer();
-        let (status, answer) = self
-            .post_json(
-                &format!("{issuer}/api/accounts/deviceauth/usercode"),
-                serde_json::json!({ "client_id": CLIENT_ID }),
-            )
-            .await?;
-        let text = |k: &str| {
-            answer[k]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-        };
-        let (Some(device_auth_id), Some(user_code)) = (text("device_auth_id"), text("user_code"))
-        else {
+        let (status, answer) = self.ask(self.service().start(&issuer)).await?;
+        let started = self.service().started(&issuer, &answer);
+        let Some(started) = started.filter(|_| status.is_success()) else {
             let why = format!(
-                "ChatGPT didn't start the sign-in: {}",
+                "{} didn't start the sign-in: {}",
+                self.service().name(),
                 reason(&answer, status)
             );
             if self.auth.generation() == generation {
@@ -327,11 +338,10 @@ impl Chatgpt {
             }
             bail!(why);
         };
-        let interval = interval_of(&answer["interval"]);
         let expires_at = expiry_of(&answer, now_ms());
         let attempt = Attempt {
-            user_code: user_code.clone(),
-            url: format!("{issuer}/codex/device"),
+            user_code: started.user_code.clone(),
+            url: started.url.clone(),
             expires_at,
         };
         let stale = {
@@ -350,8 +360,7 @@ impl Chatgpt {
         self.publish().await;
         let me = self.clone();
         tokio::spawn(async move {
-            me.poll(generation, device_auth_id, user_code, interval, expires_at)
-                .await;
+            me.poll(generation, started, expires_at).await;
         });
         Ok(self.status().await)
     }
@@ -373,18 +382,11 @@ impl Chatgpt {
         self.auth.set_error(Some(error));
     }
 
-    async fn poll(
-        &self,
-        generation: u64,
-        device_auth_id: String,
-        user_code: String,
-        interval: Duration,
-        expires_at: i64,
-    ) {
+    async fn poll(&self, generation: u64, mut started: Started, expires_at: i64) {
         let issuer = self.auth.issuer();
         let mut pending_exchange: Option<(String, String)> = None;
         loop {
-            tokio::time::sleep(interval).await;
+            tokio::time::sleep(started.interval).await;
             if self.auth.generation() != generation {
                 return;
             }
@@ -392,13 +394,13 @@ impl Chatgpt {
                 return self.fail_poll(generation, EXPIRED_CODE.into()).await;
             }
             match self
-                .poll_once(&issuer, &device_auth_id, &user_code, &mut pending_exchange)
+                .poll_once(&issuer, &started, &mut pending_exchange)
                 .await
             {
-                PollStep::Pending => continue,
                 PollStep::Failed(error) => return self.fail_poll(generation, error).await,
-                PollStep::Retry => continue,
-                PollStep::Granted(record) => return self.finish_poll(generation, record).await,
+                PollStep::Tokens(answer) => return self.granted(generation, &answer).await,
+                PollStep::Slower => started.interval += SLOWER_BY,
+                PollStep::Pending | PollStep::Retry | PollStep::Exchange { .. } => {}
             }
         }
     }
@@ -406,6 +408,16 @@ impl Chatgpt {
     async fn fail_poll(&self, generation: u64, error: String) {
         self.poll_failed(generation, error);
         self.publish().await;
+    }
+
+    async fn granted(&self, generation: u64, answer: &Value) {
+        match grant(answer, now_ms()) {
+            Some(tokens) => self.finish_poll(generation, record_of(tokens)).await,
+            None => {
+                let why = format!("{}'s answer had no tokens.", self.service().name());
+                self.fail_poll(generation, why).await;
+            }
+        }
     }
 
     async fn finish_poll(&self, generation: u64, record: Record) {
@@ -433,7 +445,7 @@ impl Chatgpt {
         };
         if cancelled {
             if let Err(e) = self.save(&before).await {
-                tracing::warn!("couldn't undo a cancelled ChatGPT sign-in: {e:#}");
+                tracing::warn!("couldn't undo a cancelled sign-in: {e:#}");
             }
             return;
         }
@@ -446,74 +458,42 @@ impl Chatgpt {
     async fn poll_once(
         &self,
         issuer: &str,
-        device_auth_id: &str,
-        user_code: &str,
+        started: &Started,
         pending_exchange: &mut Option<(String, String)>,
     ) -> PollStep {
-        if let Some((code, verifier)) = pending_exchange.clone() {
-            let step = self.exchange(issuer, &code, &verifier).await;
-            if !matches!(step, PollStep::Retry) {
-                *pending_exchange = None;
-            }
-            return step;
-        }
-        let answer = self
-            .post_json(
-                &format!("{issuer}/api/accounts/deviceauth/token"),
-                serde_json::json!({
-                    "device_auth_id": device_auth_id,
-                    "user_code": user_code,
-                }),
-            )
-            .await;
-        let (status, answer) = match answer {
-            Ok(pair) => pair,
-            Err(e) => {
-                tracing::debug!("couldn't reach ChatGPT while signing in: {e:#}");
-                return PollStep::Pending;
-            }
-        };
-        if status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND {
-            return PollStep::Pending;
-        }
-        if !status.is_success() {
-            return pending_or_failed(&answer, status);
-        }
-        let text = |k: &str| {
-            answer[k]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-        };
-        let (Some(code), Some(verifier)) = (text("authorization_code"), text("code_verifier"))
-        else {
-            return PollStep::Failed("ChatGPT sent an answer Corra couldn't read.".into());
-        };
-        let step = self.exchange(issuer, &code, &verifier).await;
-        if matches!(step, PollStep::Retry) {
+        if pending_exchange.is_none() {
+            let asked = self
+                .service()
+                .poll(issuer, &started.device, &started.user_code);
+            let step = match self.ask(asked).await {
+                Ok((status, answer)) => self.service().polled(status, &answer),
+                Err(e) => {
+                    tracing::debug!("couldn't reach the sign-in's page: {e:#}");
+                    PollStep::Pending
+                }
+            };
+            let PollStep::Exchange { code, verifier } = step else {
+                return step;
+            };
             *pending_exchange = Some((code, verifier));
+        }
+        let Some((code, verifier)) = pending_exchange.clone() else {
+            return PollStep::Pending;
+        };
+        let step = self
+            .exchange(chatgpt::exchange(issuer, &code, &verifier))
+            .await;
+        if !matches!(step, PollStep::Retry) {
+            *pending_exchange = None;
         }
         step
     }
 
-    async fn exchange(&self, issuer: &str, code: &str, verifier: &str) -> PollStep {
-        let redirect_uri = format!("{issuer}/deviceauth/callback");
-        let exchanged = self
-            .post_form(
-                &format!("{issuer}/oauth/token"),
-                &[
-                    ("grant_type", "authorization_code"),
-                    ("code", code),
-                    ("redirect_uri", &redirect_uri),
-                    ("client_id", CLIENT_ID),
-                    ("code_verifier", verifier),
-                ],
-            )
-            .await;
-        let (status, answer) = match exchanged {
+    async fn exchange(&self, ask: Ask) -> PollStep {
+        let (status, answer) = match self.ask(ask).await {
             Ok(pair) => pair,
             Err(e) => {
-                tracing::debug!("couldn't reach ChatGPT to finish signing in: {e:#}");
+                tracing::debug!("couldn't reach the sign-in's page to finish it: {e:#}");
                 return PollStep::Retry;
             }
         };
@@ -522,17 +502,15 @@ impl Chatgpt {
         }
         if !status.is_success() {
             return PollStep::Failed(format!(
-                "ChatGPT didn't finish the sign-in: {}",
+                "{} didn't finish the sign-in: {}",
+                self.service().name(),
                 reason(&answer, status)
             ));
         }
-        match grant(&answer, now_ms()) {
-            Some(granted) => PollStep::Granted(record_of(granted)),
-            None => PollStep::Failed("ChatGPT's answer had no tokens.".into()),
-        }
+        PollStep::Tokens(answer)
     }
 
-    pub async fn credentials(&self, force_refresh: bool) -> Result<ChatgptCredentials> {
+    pub async fn credentials(&self, force_refresh: bool) -> Result<PlanCredentials> {
         self.credentials_stale(force_refresh, None).await
     }
 
@@ -540,12 +518,12 @@ impl Chatgpt {
         &self,
         force_refresh: bool,
         stale_token: Option<&str>,
-    ) -> Result<ChatgptCredentials> {
+    ) -> Result<PlanCredentials> {
         let one = self.auth.writing.lock().await;
-        let mut record = self.stored().await.ok_or_else(|| anyhow!(SIGNED_OUT))?;
-        let t = record.tokens.clone().ok_or_else(|| anyhow!(SIGNED_OUT))?;
+        let mut record = self.stored().await.ok_or_else(|| self.signed_out())?;
+        let t = record.tokens.clone().ok_or_else(|| self.signed_out())?;
         if t.ended {
-            bail!(EXPIRED);
+            return Err(self.expired());
         }
         if let Some(stale) = stale_token.filter(|s| !s.is_empty())
             && stale != t.access_token
@@ -579,23 +557,10 @@ impl Chatgpt {
         refreshed
     }
 
-    async fn refresh(
-        &self,
-        record: &mut Record,
-        t: &Tokens,
-        now: i64,
-    ) -> Result<ChatgptCredentials> {
+    async fn refresh(&self, record: &mut Record, t: &Tokens, now: i64) -> Result<PlanCredentials> {
         let issuer = self.auth.issuer();
         let answer = self
-            .post_form(
-                &format!("{issuer}/oauth/token"),
-                &[
-                    ("grant_type", "refresh_token"),
-                    ("client_id", CLIENT_ID),
-                    ("refresh_token", &t.refresh_token),
-                    ("scope", "openid profile email"),
-                ],
-            )
+            .ask(self.service().refresh(&issuer, &t.refresh_token))
             .await;
         match answer {
             Ok((status, answer)) if status.is_success() => {
@@ -603,7 +568,10 @@ impl Chatgpt {
             }
             Ok(pair) => self.refresh_refused(record, t, now, pair).await,
             Err(e) => {
-                let error = e.context("couldn't reach ChatGPT to refresh its sign-in");
+                let error = e.context(format!(
+                    "couldn't reach {} to refresh its sign-in",
+                    self.service().name()
+                ));
                 stale_or_err(record, t, now, self.auth.fails(t, error))
             }
         }
@@ -615,7 +583,7 @@ impl Chatgpt {
         t: &Tokens,
         now: i64,
         answer: &Value,
-    ) -> Result<ChatgptCredentials> {
+    ) -> Result<PlanCredentials> {
         match renewed(answer, t, now) {
             Some(next) => {
                 apply_claims(record, &claims_for(&next));
@@ -628,7 +596,7 @@ impl Chatgpt {
                 record,
                 t,
                 now,
-                anyhow!("ChatGPT's refresh had no access token"),
+                anyhow!("{}'s refresh had no access token", self.service().name()),
             ),
         }
     }
@@ -639,20 +607,24 @@ impl Chatgpt {
         t: &Tokens,
         now: i64,
         (status, answer): (StatusCode, Value),
-    ) -> Result<ChatgptCredentials> {
+    ) -> Result<PlanCredentials> {
         let code = error_code(&answer).unwrap_or_default();
         if UNUSABLE.contains(&code.as_str()) {
-            tracing::warn!("ChatGPT ended its sign-in on refresh: {status} {code}");
+            tracing::warn!(
+                "{} ended its sign-in on refresh: {status} {code}",
+                self.service().name()
+            );
             record.tokens = Some(Tokens {
                 ended: true,
                 ..t.clone()
             });
             self.save(record).await?;
             self.publish().await;
-            bail!(EXPIRED);
+            return Err(self.expired());
         }
         let error = anyhow!(
-            "ChatGPT didn't refresh its sign-in: {}",
+            "{} didn't refresh its sign-in: {}",
+            self.service().name(),
             reason(&answer, status)
         );
         stale_or_err(record, t, now, self.auth.fails(t, error))
@@ -676,11 +648,14 @@ impl Chatgpt {
             .credentials(keep_alive && t.expires_at - now >= FRESH_FOR_MS)
             .await
         {
-            tracing::debug!("couldn't refresh the ChatGPT sign-in: {e:#}");
+            tracing::debug!(
+                "couldn't refresh the {} sign-in: {e:#}",
+                self.service().name()
+            );
         }
     }
 
-    pub async fn sign_out(&self) -> Result<ChatgptSignIn> {
+    pub async fn sign_out(&self) -> Result<PlanSignIn> {
         self.auth.bump_generation();
         {
             let _one = self.auth.writing.lock().await;
@@ -696,41 +671,23 @@ impl Chatgpt {
         Ok(self.status().await)
     }
 
-    async fn post_json(&self, url: &str, body: Value) -> Result<(StatusCode, Value)> {
-        let resp = self
+    async fn ask(&self, ask: Ask) -> Result<(StatusCode, Value)> {
+        let asked = self
             .http
-            .post(url)
+            .post(&ask.url)
             .timeout(TIMEOUT)
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .json(&body)
-            .send()
-            .await?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        let value = if text.trim().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_str(&text).unwrap_or_else(|_| {
-                serde_json::json!({ "error_description": text.chars().take(200).collect::<String>() })
-            })
+            .header("accept", "application/json");
+        let asked = match ask.body {
+            Body::Json(body) => asked.json(&body),
+            Body::Form(fields) => asked
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(
+                    url::form_urlencoded::Serializer::new(String::new())
+                        .extend_pairs(fields)
+                        .finish(),
+                ),
         };
-        Ok((status, value))
-    }
-
-    async fn post_form(&self, url: &str, fields: &[(&str, &str)]) -> Result<(StatusCode, Value)> {
-        let body = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(fields.iter().map(|(k, v)| (*k, *v)))
-            .finish();
-        let resp = self
-            .http
-            .post(url)
-            .timeout(TIMEOUT)
-            .header("accept", "application/json")
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(body)
-            .send()
-            .await?;
+        let resp = asked.send().await?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         let value = if text.trim().is_empty() {
@@ -744,22 +701,13 @@ impl Chatgpt {
     }
 }
 
-enum PollStep {
+pub(crate) enum PollStep {
     Pending,
+    Slower,
     Retry,
     Failed(String),
-    Granted(Record),
-}
-
-fn pending_or_failed(answer: &Value, status: StatusCode) -> PollStep {
-    let why = reason(answer, status).to_ascii_lowercase();
-    if why.contains("expired") {
-        PollStep::Failed(EXPIRED_CODE.into())
-    } else if why.contains("denied") || why.contains("cancel") {
-        PollStep::Failed("Sign-in was cancelled on ChatGPT.".into())
-    } else {
-        PollStep::Pending
-    }
+    Exchange { code: String, verifier: String },
+    Tokens(Value),
 }
 
 fn claims_for(t: &Tokens) -> Option<Claims> {
@@ -790,7 +738,7 @@ fn stale_or_err(
     t: &Tokens,
     now: i64,
     error: anyhow::Error,
-) -> Result<ChatgptCredentials> {
+) -> Result<PlanCredentials> {
     if t.expires_at > now {
         tracing::debug!("{error:#}");
         Ok(credentials_of(record, t))
@@ -799,11 +747,12 @@ fn stale_or_err(
     }
 }
 
-fn credentials_of(record: &Record, t: &Tokens) -> ChatgptCredentials {
-    ChatgptCredentials {
+fn credentials_of(record: &Record, t: &Tokens) -> PlanCredentials {
+    PlanCredentials {
         access_token: t.access_token.clone(),
         account_id: record.account_id.clone(),
         plan_type: record.plan_type.clone(),
+        expires_at: t.expires_at,
     }
 }
 

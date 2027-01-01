@@ -8,7 +8,7 @@ if [ "$1" = "--version" ]; then
   echo "1.0.0"
   exit 0
 fi
-echo "$@ DISABLE_TELEMETRY=$DISABLE_TELEMETRY DISABLE_ERROR_REPORTING=$DISABLE_ERROR_REPORTING" >> "$FAKE_AGENT_LOG"
+echo "$@ DISABLE_TELEMETRY=$DISABLE_TELEMETRY DISABLE_ERROR_REPORTING=$DISABLE_ERROR_REPORTING GROK_TELEMETRY_ENABLED=$GROK_TELEMETRY_ENABLED" >> "$FAKE_AGENT_LOG"
 exit 1
 "#;
 
@@ -21,10 +21,10 @@ fn asks(agent: &str, telemetry: bool) -> Vec<Value> {
             .extend(more.as_object().unwrap().clone());
         v
     };
-    let mut asks = vec![
-        with(json!({ "op": "title", "prompt": "Name this" })),
-        with(json!({ "op": "agent_models" })),
-    ];
+    let mut asks = vec![with(json!({ "op": "agent_models" }))];
+    if agent != "grok" {
+        asks.push(with(json!({ "op": "title", "prompt": "Name this" })));
+    }
     if agent != "claude" {
         asks.push(json!({ "op": "agent_sessions", "agents": [launch] }));
     }
@@ -43,12 +43,18 @@ async fn an_agents_short_runs_follow_the_telemetry_setting() {
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let log = dir.path().join("log");
     env.set("HOME", dir.path());
-    for key in ["CORRA_CHATGPT_AUTH", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY"] {
+    for key in [
+        "CORRA_CHATGPT_AUTH",
+        "CODEX_ACCESS_TOKEN",
+        "OPENAI_API_KEY",
+        "CORRA_GROK_AUTH",
+    ] {
         env.unset(key);
     }
     env.set("FAKE_AGENT_LOG", &log);
     env.set("DISABLE_TELEMETRY", "");
     env.set("DISABLE_ERROR_REPORTING", "");
+    env.set("GROK_TELEMETRY_ENABLED", "");
     for (agent, var, off) in [
         (
             "claude",
@@ -61,6 +67,7 @@ async fn an_agents_short_runs_follow_the_telemetry_setting() {
             "-c analytics.enabled=false -c feedback.enabled=false -c otel.metrics_exporter=\"none\"",
         ),
         ("antigravity", "CORRA_AGY_BIN", "--disable-telemetry"),
+        ("grok", "CORRA_GROK_BIN", "GROK_TELEMETRY_ENABLED=0"),
     ] {
         env.set(var, &bin);
         for telemetry in [false, true] {

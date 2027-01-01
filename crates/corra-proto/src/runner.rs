@@ -8,8 +8,9 @@ use crate::reply::FoundSession;
 use crate::settings::BYPASS_EVERYTHING;
 use crate::{
     AgentAvailability, AgentKind, AgentSettings, AgentUsage, Delta, Event, InputPart, Machine,
-    MachineId, MachineInfo, Project, ProjectId, REACHES_GITHUB, RequestResponse, SharedSession,
-    StartSpec, Thread, ThreadId, ThreadStatus, UpdateWait, WORK_API,
+    MachineId, MachineInfo, Project, ProjectId, REACHES_GITHUB, RELEASED_RUNNER_API,
+    RequestResponse, SharedSession, StartSpec, Thread, ThreadId, ThreadStatus, UpdateWait,
+    WORK_API,
 };
 
 pub const MAX_MESSAGE: usize = 64 << 20;
@@ -437,6 +438,8 @@ pub enum HubMsg {
         account_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan_type: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at: Option<i64>,
     },
 }
 
@@ -639,6 +642,15 @@ impl HubMsg {
                 }
             });
         }
+        if let HubMsg::SaveSessions { sessions } = self {
+            sessions.retain(|s| s.agent.since() <= api);
+        } else if let HubMsg::Request {
+            body: RunnerRequest::AgentSessions { agents },
+            ..
+        } = self
+        {
+            agents.retain(|a| a.agent.since() <= api);
+        }
         if api < 11 {
             self.said_mut(|input| input.retain(|p| *p != InputPart::Dictated));
         }
@@ -678,13 +690,14 @@ impl HubMsg {
         let HubMsg::Pulled { items, .. } = self else {
             return serde_json::to_string(self);
         };
-        if api >= REACHES_GITHUB {
+        if api >= crate::RUNNER_API {
             return serde_json::to_string(self);
         }
         let mut msg = serde_json::to_value(self)?;
         for (i, item) in items.iter().enumerate() {
             if let CopyItem::Project { .. } = item
                 && let Some(Value::Object(o)) = msg.pointer_mut(&format!("/items/{i}/project"))
+                && api < REACHES_GITHUB
             {
                 o.insert("allow_main".into(), Value::Bool(false));
                 if api < 10 {
@@ -693,6 +706,7 @@ impl HubMsg {
                 }
             }
         }
+        crate::newer::without_newer_agents(&mut msg, api);
         serde_json::to_string(&msg)
     }
 
@@ -721,7 +735,7 @@ impl HubMsg {
             | HubMsg::Fetched { .. }
             | HubMsg::Changed { .. }
             | HubMsg::ChangeDone { .. } => 4,
-            HubMsg::Prompt { .. } => WORK_API,
+            HubMsg::Prompt { spec, .. } => WORK_API.max(spec.agent.since()),
             HubMsg::Shared { .. } => 5,
             HubMsg::TunnelTook { .. } => 15,
             HubMsg::Request { body, .. } => body.since(),
@@ -730,7 +744,30 @@ impl HubMsg {
 }
 
 impl RunnerRequest {
+    fn agent(&self) -> Option<AgentKind> {
+        if let RunnerRequest::AgentUsage { agent }
+        | RunnerRequest::UpdateAgent { agent }
+        | RunnerRequest::AgentModels { agent, .. }
+        | RunnerRequest::Title { agent, .. }
+        | RunnerRequest::AgentSignIn { agent, .. } = self
+        {
+            return Some(*agent);
+        }
+        if let RunnerRequest::BringSession { session, .. } = self {
+            return Some(session.agent);
+        }
+        if let RunnerRequest::Rewind { agent, .. } = self {
+            return *agent;
+        }
+        None
+    }
+
     pub fn since(&self) -> u32 {
+        self.kind_since()
+            .max(self.agent().map_or(RELEASED_RUNNER_API, |a| a.since()))
+    }
+
+    fn kind_since(&self) -> u32 {
         match self {
             RunnerRequest::ListDir { .. }
             | RunnerRequest::ReadFile { .. }

@@ -1,15 +1,17 @@
 import { batch } from 'solid-js'
 import type { AgentKind } from '../proto/AgentKind'
 import type { AgentSettings } from '../proto/AgentSettings'
-import type { ChatgptSignIn } from '../proto/ChatgptSignIn'
 import type { GithubSignIn } from '../proto/GithubSignIn'
+import type { PlanSignIn } from '../proto/PlanSignIn'
 import type { SettingChange } from '../proto/SettingChange'
 import { hubConnected, setState, state } from './state'
 import { keep, recall } from './kept'
 import { call } from './transport'
 
-const keepSignIn = (of: 'github' | 'chatgpt', now: GithubSignIn | ChatgptSignIn) => {
-  if (now.state !== 'waiting') keep(of, {}, now)
+export const PLANS: Partial<Record<AgentKind, string>> = { codex: 'ChatGPT', grok: 'Grok' }
+
+const keepSignIn = (of: 'github' | 'plan', key: Record<string, string>, now: GithubSignIn | PlanSignIn) => {
+  if (now.state !== 'waiting') keep(of, key, now)
 }
 
 async function recallGithub() {
@@ -17,32 +19,33 @@ async function recallGithub() {
   if (last && !state.github) setState('github', last.value)
 }
 
-async function recallChatgpt() {
-  const last = await recall<ChatgptSignIn>('chatgpt', {})
-  if (last && !state.chatgpt) setState('chatgpt', last.value)
+async function recallPlan(agent: AgentKind) {
+  const last = await recall<PlanSignIn>('plan', { agent })
+  if (last && !state.plans[agent]) setState('plans', agent, last.value)
 }
 
 export async function github(op: 'github_auth' | 'github_sign_in' | 'github_cancel_sign_in' | 'github_sign_out') {
   if (op === 'github_auth' && !state.github) void recallGithub()
   const next = await call({ op })
   setState('github', next)
-  keepSignIn('github', next)
+  keepSignIn('github', {}, next)
 }
 
-let chatgptSeq = 0
-let chatgptInvalidatedThrough = 0
+let planSeq = 0
+const asked: Partial<Record<AgentKind, number>> = {}
 
-export function noteChatgptPush() {
-  chatgptInvalidatedThrough = chatgptSeq
+export function notePlanPush(agent: AgentKind) {
+  delete asked[agent]
 }
 
-export async function chatgpt(op: 'chatgpt_auth' | 'chatgpt_sign_in' | 'chatgpt_cancel_sign_in' | 'chatgpt_sign_out') {
-  const seq = ++chatgptSeq
-  if (op === 'chatgpt_auth' && !state.chatgpt) void recallChatgpt()
-  const next = await call({ op })
-  if (seq === chatgptSeq && seq > chatgptInvalidatedThrough) {
-    setState('chatgpt', next)
-    keepSignIn('chatgpt', next)
+export async function plan(op: 'plan_auth' | 'plan_sign_in' | 'plan_cancel_sign_in' | 'plan_sign_out', agent: AgentKind) {
+  const seq = ++planSeq
+  asked[agent] = seq
+  if (op === 'plan_auth' && !state.plans[agent]) void recallPlan(agent)
+  const next = await call({ op, agent })
+  if (asked[agent] === seq) {
+    setState('plans', agent, next)
+    keepSignIn('plan', { agent }, next)
   }
   return next
 }

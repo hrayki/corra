@@ -267,7 +267,7 @@ pub(super) fn turn_usage(st: &mut State) -> Usage {
         .map(|(_, _, now)| now.clone())
         .filter(|m| !m.is_empty())
         .or_else(|| st.settings.model.clone());
-    if let Some(model) = model {
+    if let Some(model) = model.filter(|_| usage.models.is_empty()) {
         usage.models = vec![usage.of_model(model)];
     }
     add_usage(usage, std::mem::take(&mut st.children_spent))

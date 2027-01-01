@@ -42,8 +42,9 @@ For a local hub:
 
 `CORRA_CHATGPT_ISSUER` and `CORRA_CHATGPT_BACKEND` point the hub's ChatGPT sign-in and Codex usage polling at
 stand-ins for `https://auth.openai.com` and `https://chatgpt.com/backend-api`; `scripts/dev-hub up` passes them on to
-its hub. `CORRA_ADVIN_API`, `CORRA_DIGITALOCEAN_API` and `CORRA_HETZNER_API` do the same for the companies Corra rents
-servers from.
+its hub. `CORRA_GROK_ISSUER` and `CORRA_GROK_BACKEND` do the same for the Grok sign-in and its usage, which are at
+`https://auth.x.ai` and `https://cli-chat-proxy.grok.com/v1`. `CORRA_ADVIN_API`, `CORRA_DIGITALOCEAN_API` and
+`CORRA_HETZNER_API` do the same for the companies Corra rents servers from.
 
 `up` builds what's out of date and starts everything in a new temporary folder, with the app talking only to that hub
 whatever `CORRA_HUB` says. Its Claude is `scripts/dev/fake-claude.ts`, which speaks Claude Code's stream-json, titles
@@ -68,15 +69,16 @@ describes. `scripts/dev-hub status` shows what runs, and `reset-machines` puts t
     scripts/agents --tools                  # the tools each agent gives its model
 
 `scripts/agents` starts a real hub and a real runner in a new folder in your home, lets the runner install the newest
-Claude Code, Codex, OpenCode and Antigravity (kept in `~/.cache/corra-agents`), and has each one do everything in
-`scripts/dev/agents/abilities.ts`: stop one background command or subagent and leave the others, rewind, fork from an
-earlier message, compact by hand and at a chosen size, ask before a command, take edits without asking, follow a skill,
-ask a question, also one of an MCP server (`shots.ts`), show pictures, a subagent's thinking and what it spent, mark
-what failed, say how a crash ended it, sign in. Only the models are scripted. `models.ts` speaks the four APIs the
-agents call and does what the `do:` lines of a message say, like `do: leave sleep 60` or `do: agent Kid | run ls`, so it
-needs no account and costs nothing. `issuer.ts` stands in for OpenAI's sign-in. An ability an agent can't have says why
-in `without`. What the agents and the runner said to each other is in the kept folder, under
-`bench/home/.corra/recordings`.
+Claude Code, Codex, OpenCode, Antigravity and Grok Build (kept in `~/.cache/corra-agents`), and has each one do
+everything in `scripts/dev/agents/abilities.ts`: stop one background command or subagent and leave the others, rewind,
+fork from an earlier message, compact by hand and at a chosen size, ask before a command, take edits without asking,
+follow a skill, ask a question, also one of an MCP server (`shots.ts`), show pictures, a subagent's thinking and what it
+spent, mark what failed, say how a crash ended it, sign in, run on a plan the hub signed in to. Only the models are
+scripted. `models.ts` speaks the APIs the agents call and does what the `do:` lines of a message say, like `do: leave
+sleep 60` or `do: agent Kid | run ls`, so it needs no account and costs nothing. `issuer.ts` stands in for OpenAI's and
+xAI's sign-in. An ability an agent can't have says why in `without`. What the agents and the runner said to each other
+is in the kept folder, under `bench/home/.corra/recordings`. A check deletes its threads when it ends, so their
+agents' processes don't fill the memory.
 
 `.github/workflows/agents.yml` runs it when the runner changes on `next`, and every morning, because an agent's own
 update can break Corra too. It isn't part of the `ci` workflow, so a company's outage can't hold up a release.

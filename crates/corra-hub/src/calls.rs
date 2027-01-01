@@ -36,23 +36,28 @@ pub async fn from_runner(
             let hub = hub.clone();
             let tx = tx.clone();
             tokio::spawn(async move {
-                let (token, account_id, plan_type, error) = match hub
+                let given = hub
                     .agent_token(machine, agent, force_refresh, account.as_deref())
-                    .await
-                {
-                    Ok(t) => (Some(t.token), t.account_id, t.plan_type, None),
-                    Err(e) => (None, None, None, Some(format!("{e:#}"))),
-                };
-                crate::hub::tell(
-                    &tx,
-                    HubMsg::AgentToken {
+                    .await;
+                let answer = match given {
+                    Ok(t) => HubMsg::AgentToken {
                         id,
-                        token,
-                        error,
-                        account_id,
-                        plan_type,
+                        token: Some(t.token),
+                        error: None,
+                        account_id: t.account_id,
+                        plan_type: t.plan_type,
+                        expires_at: Some(t.expires_at),
                     },
-                );
+                    Err(e) => HubMsg::AgentToken {
+                        id,
+                        token: None,
+                        error: Some(format!("{e:#}")),
+                        account_id: None,
+                        plan_type: None,
+                        expires_at: None,
+                    },
+                };
+                crate::hub::tell(&tx, answer);
             });
             Ok(())
         }
@@ -358,10 +363,10 @@ fn exec_call_more<'a>(hub: &'a HubRef, call: AppCall) -> BoxFuture<'a, Result<Va
         AppCall::GithubSignIn => to(crate::github_auth::start(hub), |r| r.github_sign_in),
         AppCall::GithubCancelSignIn => to(github_cancel_sign_in(hub), |r| r.github_cancel_sign_in),
         AppCall::GithubSignOut => to(github_sign_out(hub), |r| r.github_sign_out),
-        c @ (AppCall::ChatgptAuth
-        | AppCall::ChatgptSignIn
-        | AppCall::ChatgptCancelSignIn
-        | AppCall::ChatgptSignOut) => to(chatgpt_call(hub, c), |r| r.chatgpt_auth),
+        c @ (AppCall::PlanAuth { .. }
+        | AppCall::PlanSignIn { .. }
+        | AppCall::PlanCancelSignIn { .. }
+        | AppCall::PlanSignOut { .. }) => to(plan_call(hub, c), |r| r.plan_auth),
         AppCall::ListProviders => to(list_providers(hub), |r| r.list_providers),
         AppCall::PhoneStatus => to(phone_status(hub), |r| r.phone_status),
         AppCall::PhoneOpen => to(phone_open(hub), |r| r.phone_open),
@@ -409,20 +414,29 @@ fn exec_call_more<'a>(hub: &'a HubRef, call: AppCall) -> BoxFuture<'a, Result<Va
     }
 }
 
-async fn chatgpt_call(hub: &HubRef, call: AppCall) -> Result<ChatgptSignIn> {
-    let chatgpt = hub.chatgpt();
-    if matches!(call, AppCall::ChatgptSignIn) {
-        return chatgpt.start().await;
+async fn plan_call(hub: &HubRef, call: AppCall) -> Result<PlanSignIn> {
+    let (AppCall::PlanAuth { agent }
+    | AppCall::PlanSignIn { agent }
+    | AppCall::PlanCancelSignIn { agent }
+    | AppCall::PlanSignOut { agent }) = call
+    else {
+        return Err(misrouted());
+    };
+    let plan = hub
+        .plan(agent)
+        .ok_or_else(|| anyhow!("{} has no sign-in on the hub", agent.name()))?;
+    if matches!(call, AppCall::PlanSignIn { .. }) {
+        return plan.start().await;
     }
-    if matches!(call, AppCall::ChatgptSignOut) {
-        let done = chatgpt.sign_out().await?;
-        crate::usage::login_changed(hub, AgentKind::Codex).await;
+    if matches!(call, AppCall::PlanSignOut { .. }) {
+        let done = plan.sign_out().await?;
+        crate::usage::login_changed(hub, agent).await;
         return Ok(done);
     }
-    if matches!(call, AppCall::ChatgptCancelSignIn) {
-        chatgpt.cancel().await;
+    if matches!(call, AppCall::PlanCancelSignIn { .. }) {
+        plan.cancel().await;
     }
-    Ok(chatgpt.status().await)
+    Ok(plan.status().await)
 }
 
 async fn runtime_info(hub: &HubRef, call: AppCall) -> Result<ProjectRuntime> {

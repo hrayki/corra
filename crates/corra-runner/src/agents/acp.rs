@@ -16,6 +16,7 @@ mod agent;
 mod asks;
 mod children;
 mod compaction;
+mod dialect;
 mod diffs;
 pub mod found;
 mod left;
@@ -34,7 +35,8 @@ mod turn;
 use agent::command;
 pub use agent::{AcpAgent, ChildNotice, ChildUpdate, Retry, ScriptCall};
 use asks::{Ask, answer, asked_in, on_form, on_permission};
-use children::{Child, on_child, on_child_update, on_side};
+use children::{Child, on_child, on_child_update, on_side, session_of};
+pub use dialect::{Dialect, Heard};
 pub use left::Task;
 use open::{authenticate, initialize_acp, open_session, respawn_without_bypass};
 use settings::apply_settings;
@@ -149,6 +151,8 @@ struct Acp {
     bypass_flag: bool,
     can_respawn: bool,
     program: &'static str,
+    dialect: Option<Box<dyn Dialect>>,
+    heard: VecDeque<Value>,
 }
 
 impl Acp {
@@ -179,7 +183,7 @@ impl Acp {
     ) -> Result<Acp> {
         let bypass = bypass && agent.bypass_flag();
         let io = Acp::child_io(agent, bin, ctx, bypass)?;
-        Ok(Acp::from_child(agent, io, bypass))
+        Ok(Acp::from_child(agent, io, bypass, ctx))
     }
 
     async fn open(
@@ -207,7 +211,7 @@ impl Acp {
             Ok(Acp::from_shared(agent, link, bypass))
         } else {
             let io = spawn()?;
-            Ok(Acp::from_child(agent, io, bypass))
+            Ok(Acp::from_child(agent, io, bypass, ctx))
         }
     }
 
@@ -215,7 +219,7 @@ impl Acp {
         Acp::open_with(agent, ctx, false, || Acp::child_io(agent, bin, ctx, false)).await
     }
 
-    fn from_child(agent: &dyn AcpAgent, io: JsonlChild, bypass: bool) -> Acp {
+    fn from_child(agent: &dyn AcpAgent, io: JsonlChild, bypass: bool, ctx: &SessionCtx) -> Acp {
         Acp {
             link: Link::Child(Box::new(io)),
             next: 0,
@@ -223,6 +227,8 @@ impl Acp {
             bypass_flag: bypass,
             can_respawn: true,
             program: agent.program(),
+            dialect: agent.dialect(ctx),
+            heard: VecDeque::new(),
         }
     }
 
@@ -234,18 +240,27 @@ impl Acp {
             bypass_flag: bypass,
             can_respawn: false,
             program: agent.program(),
+            dialect: None,
+            heard: VecDeque::new(),
         }
     }
 
     #[cfg(test)]
-    fn piped(reader: super::child::Reader, writer: super::child::Writer) -> Acp {
+    fn piped(
+        agent: &dyn AcpAgent,
+        ctx: &SessionCtx,
+        reader: super::child::Reader,
+        writer: super::child::Writer,
+    ) -> Acp {
         Acp {
             link: Link::Child(Box::new(JsonlChild::piped(reader, writer))),
             next: 0,
             early: VecDeque::new(),
             bypass_flag: false,
             can_respawn: false,
-            program: "agy",
+            program: agent.program(),
+            dialect: agent.dialect(ctx),
+            heard: VecDeque::new(),
         }
     }
 
@@ -290,6 +305,16 @@ impl Acp {
     }
 
     async fn write(&mut self, v: &Value) -> Result<()> {
+        let Some(dialect) = &mut self.dialect else {
+            return self.write_raw(v).await;
+        };
+        for v in dialect.say(v.clone()) {
+            self.write_raw(&v).await?;
+        }
+        Ok(())
+    }
+
+    async fn write_raw(&mut self, v: &Value) -> Result<()> {
         match &mut self.link {
             Link::Child(io) => io.write_json(v).await,
             Link::Shared(link) => link.send(v.clone()),
@@ -298,13 +323,11 @@ impl Acp {
 
     async fn request(&mut self, method: &str, params: Value) -> Result<u64> {
         match &mut self.link {
-            Link::Child(io) => {
+            Link::Child(_) => {
                 self.next += 1;
                 let id = self.next;
-                io.write_json(
-                    &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
-                )
-                .await?;
+                let msg = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+                self.write(&msg).await?;
                 Ok(id)
             }
             Link::Shared(link) => {
@@ -330,9 +353,22 @@ impl Acp {
     }
 
     async fn read(&mut self) -> Result<Option<Value>> {
-        match &mut self.link {
-            Link::Child(io) => io.next_json().await,
-            Link::Shared(link) => link.next().await,
+        loop {
+            if let Some(msg) = self.heard.pop_front() {
+                return Ok(Some(msg));
+            }
+            let msg = match &mut self.link {
+                Link::Child(io) => io.next_json().await?,
+                Link::Shared(link) => link.next().await?,
+            };
+            let (Some(msg), Some(dialect)) = (&msg, &mut self.dialect) else {
+                return Ok(msg);
+            };
+            let heard = dialect.hear(msg.clone());
+            self.heard.extend(heard.pass);
+            for v in heard.send {
+                self.write_raw(&v).await?;
+            }
         }
     }
 
@@ -1157,6 +1193,10 @@ async fn stop_task(ctx: &SessionCtx, acp: &mut Acp, st: &mut State, tool: &str) 
         st.to_stop.push(tool.to_string());
         return stop_children(ctx, acp, st).await;
     }
+    if let Some((method, params)) = st.agent.stop_command(&st.session, tool) {
+        acp.request(method, params).await?;
+        return Ok(());
+    }
     left::stop(st, tool);
     Ok(())
 }
@@ -1166,7 +1206,7 @@ async fn stop_children(ctx: &SessionCtx, acp: &mut Acp, st: &mut State) -> Resul
         return Ok(());
     }
     for tool in std::mem::take(&mut st.to_stop) {
-        let Some(child) = st.sessions.get(&tool) else {
+        let Some(child) = session_of(st, &tool) else {
             st.to_stop.push(tool);
             continue;
         };
@@ -1408,8 +1448,15 @@ fn prompt_usage(agent: &dyn AcpAgent, u: &Value) -> Usage {
         output_tokens: n("outputTokens") + beside_output,
         cache_read_tokens: n("cachedReadTokens"),
         cache_write_tokens: n("cachedWriteTokens"),
+        cost_usd: u["costUsd"].as_f64(),
         reasoning_tokens: thinking,
-        ..Usage::default()
+        duration_ms: None,
+        models: u["models"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(model, u)| prompt_usage(agent, u).of_model(model.clone()))
+            .collect(),
     }
 }
 

@@ -93,7 +93,7 @@ function answer(c: Call): unknown {
       return settings()
     case 'list_secrets':
       return []
-    case 'chatgpt_auth':
+    case 'plan_auth':
       return { state: 'signed_out' }
     default:
       return null

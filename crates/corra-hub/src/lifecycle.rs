@@ -22,21 +22,21 @@ const COMPACT_IDLE_MS: i64 = 2 * 60 * 1000;
 const MACHINE_GONE: &str = "The machine running this thread stopped and can't come back, so anything on it that wasn't pushed is gone. This thread carries on on a new machine.";
 const TIME_UP: &str = "This temporary machine reached its time limit and was removed, with anything on it that wasn't pushed. This thread carries on on the project's machine.";
 
-pub fn on_chatgpt_login(me: std::sync::Weak<Hub>) {
+pub fn on_plan_login(me: std::sync::Weak<Hub>) {
     if let Some(hub) = me.upgrade() {
-        hub.set_chatgpt_on_login(move || {
+        hub.set_plan_on_login(move |agent| {
             let me = me.clone();
             tokio::spawn(async move {
                 let Some(hub) = me.upgrade() else { return };
-                crate::usage::login_changed(&hub, AgentKind::Codex).await;
-                crate::usage::poll(&hub, Some(AgentKind::Codex), false).await;
+                crate::usage::login_changed(&hub, agent).await;
+                crate::usage::poll(&hub, Some(agent), false).await;
             });
         });
     }
 }
 
 pub async fn spawn(hub: Arc<Hub>) {
-    on_chatgpt_login(Arc::downgrade(&hub));
+    on_plan_login(Arc::downgrade(&hub));
     if let Ok(machines) = hub.db().machines().await {
         for m in machines {
             if m.status == MachineStatus::Connected

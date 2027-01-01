@@ -9,18 +9,24 @@ use super::left::leave;
 use super::tools::{Tool, output_text, tool_view};
 use super::turn::{close_text, current};
 use super::{Side, State};
-use crate::agents::session::add_usage;
+use crate::agents::session::{AboutAgent, add_usage};
 use crate::agents::{SessionCtx, pictures};
 
 pub(super) struct Child {
     pub(super) anchor: String,
     pub(super) turn: String,
-    pub(super) text: Option<(String, String)>,
+    text: Option<Said>,
     pub(super) last: String,
     pub(super) tools: HashMap<String, Tool>,
     pub(super) n: u64,
     pub(super) owned: bool,
     pub(super) background: bool,
+}
+
+struct Said {
+    id: String,
+    text: String,
+    thought: bool,
 }
 
 pub(super) fn on_child_update(ctx: &SessionCtx, st: &mut State, notice: ChildNotice) {
@@ -42,6 +48,16 @@ pub(super) fn on_child_update(ctx: &SessionCtx, st: &mut State, notice: ChildNot
             );
         }
     }
+}
+
+pub(super) fn session_of(st: &State, tool: &str) -> Option<String> {
+    let waiting = st.waiting.iter().find(|(_, t)| *t == tool);
+    let known = st.children.iter().find(|(_, c)| c.anchor == tool);
+    st.sessions
+        .get(tool)
+        .or(known.map(|(child, _)| child))
+        .or(waiting.map(|(child, _)| child))
+        .cloned()
 }
 
 pub(super) fn turn_of(ctx: &SessionCtx, st: &mut State, anchor: &str) -> String {
@@ -129,16 +145,24 @@ pub(super) fn adopt(
 }
 
 pub(super) fn close_child_text(ctx: &SessionCtx, c: &mut Child) -> Option<String> {
-    let (id, text) = c.text.take()?;
-    c.last = text.clone();
+    let Said { id, text, thought } = c.text.take()?;
+    let body = if thought {
+        ItemBody::Reasoning { text: text.clone() }
+    } else {
+        ItemBody::AgentMessage { text: text.clone() }
+    };
     ctx.out.event(Event::ItemCompleted {
         turn: c.turn.clone(),
         item: Item {
             id,
             parent: Some(c.anchor.clone()),
-            body: ItemBody::AgentMessage { text: text.clone() },
+            body,
         },
     });
+    if thought {
+        return None;
+    }
+    c.last.clone_from(&text);
     Some(text)
 }
 
@@ -176,28 +200,38 @@ pub(super) fn on_child(
         return;
     };
     match (kind, view) {
-        ("agent_message_chunk", _) => child_chunk(ctx, c, u),
+        ("agent_message_chunk", _) => child_chunk(ctx, c, u, false),
+        ("agent_thought_chunk", _) => child_chunk(ctx, c, u, true),
         ("session_message", _) => child_prompt(ctx, c, &mut st.subagents, u),
         (_, Some((name, input, _))) => child_tool(ctx, c, u, name, input),
         _ => {}
     }
 }
 
-fn child_chunk(ctx: &SessionCtx, c: &mut Child, u: &Value) {
+fn child_chunk(ctx: &SessionCtx, c: &mut Child, u: &Value, thought: bool) {
     let Some(text) = u["content"]["text"].as_str() else {
         return;
     };
-    let (id, acc) = c.text.get_or_insert_with(|| {
+    if c.text.as_ref().is_some_and(|t| t.thought != thought) {
+        close_child_text(ctx, c);
+    }
+    let said = c.text.get_or_insert_with(|| {
         c.n += 1;
-        (format!("{}:m{}", c.anchor, c.n), String::new())
+        Said {
+            id: format!("{}:m{}", c.anchor, c.n),
+            text: String::new(),
+            thought,
+        }
     });
-    acc.push_str(text);
+    said.text.push_str(text);
     ctx.out.delta(
         c.turn.clone(),
-        id.clone(),
+        said.id.clone(),
         Some(c.anchor.clone()),
-        Delta::Text {
-            text: text.to_string(),
+        if thought {
+            Delta::Reasoning { text: text.into() }
+        } else {
+            Delta::Text { text: text.into() }
         },
     );
 }
@@ -311,6 +345,9 @@ pub(super) fn child_state(ctx: &SessionCtx, st: &mut State, child: &str, state: 
             let failed = state["stopReason"] == "error";
             if c.background && !c.owned {
                 let anchor = c.anchor.clone();
+                if !st.work.has(&anchor, WorkKind::Agent) {
+                    return;
+                }
                 let turn = c.turn.clone();
                 ctx.out.event(Event::ItemCompleted {
                     turn,
@@ -360,6 +397,22 @@ pub(super) fn child_state(ctx: &SessionCtx, st: &mut State, child: &str, state: 
         }
         _ => {}
     }
+}
+
+pub(super) fn child_spent(ctx: &SessionCtx, st: &State, child: &str, spent: &Value) {
+    let Some(c) = st.children.get(child) else {
+        return;
+    };
+    let text = |k: &str| spent[k].as_str().map(String::from);
+    let about = AboutAgent {
+        background: c.background || c.owned,
+        model: text("model"),
+        kind: text("kind"),
+        tokens: spent["tokens"].as_u64(),
+        tool_uses: spent["toolUses"].as_u64(),
+        duration_ms: spent["durationMs"].as_u64(),
+    };
+    ctx.out.about_agent(&c.turn, &c.anchor, about);
 }
 
 pub(super) fn on_side(ctx: &SessionCtx, st: &mut State, side: Side) {

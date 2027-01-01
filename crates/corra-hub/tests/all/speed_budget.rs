@@ -359,7 +359,7 @@ async fn read_sub_frames(
             | HubToApp::TakenBack { .. }
             | HubToApp::HubUpdate { .. }
             | HubToApp::GithubAuth { .. }
-            | HubToApp::ChatgptAuth { .. }
+            | HubToApp::PlanAuth { .. }
             | HubToApp::Settings { .. }
             | HubToApp::Picks { .. }
             | HubToApp::Logins { .. }

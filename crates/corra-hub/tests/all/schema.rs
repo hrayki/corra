@@ -2106,6 +2106,7 @@ async fn a_thread_with_no_mode_keeps_what_it_ran_in_and_the_last_mode_picked_is_
         let ran_in = match t.agent {
             AgentKind::Codex => "agent",
             AgentKind::Opencode => "build",
+            AgentKind::Grok => unreachable!("it came later"),
             AgentKind::Claude | AgentKind::Antigravity => "default",
         };
         assert_eq!(t.settings.permission_mode.as_deref(), Some(ran_in), "{t:?}");

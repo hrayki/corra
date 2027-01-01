@@ -214,6 +214,22 @@ pub(crate) fn opencode() -> AgentImages {
     }
 }
 
+pub(crate) fn grok() -> AgentImages {
+    AgentImages {
+        limits: ImageLimits {
+            formats: media(&["png", "jpeg", "webp"]),
+            long_edge: 2000,
+            tokens: 1792,
+            pixels_per_token: 0,
+            image_bytes: 20 * MIB,
+            per_request: 1000,
+            request_bytes: 50 * MIB,
+            window: 500_000,
+        },
+        models: vec![],
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[cfg_attr(feature = "ts", ts(export))]

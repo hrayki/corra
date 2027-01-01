@@ -5,6 +5,7 @@ import type { AgentKind } from "../../../web/src/proto/AgentKind.ts";
 import type { AgentSettings } from "../../../web/src/proto/AgentSettings.ts";
 import type { BackgroundWork } from "../../../web/src/proto/BackgroundWork.ts";
 import type { HarnessInfo } from "../../../web/src/proto/HarnessInfo.ts";
+import type { Item } from "../../../web/src/proto/Item.ts";
 import type { StoredEvent } from "../../../web/src/proto/StoredEvent.ts";
 import type { AgentRequest } from "../../../web/src/proto/AgentRequest.ts";
 import type { RequestResponse } from "../../../web/src/proto/RequestResponse.ts";
@@ -21,17 +22,19 @@ export const AGENTS: AgentKind[] = [
   "antigravity",
   "claude",
   "codex",
+  "grok",
   "opencode",
 ];
 const MODEL: Record<AgentKind, string | undefined> = {
   antigravity: undefined,
   claude: "haiku",
   codex: "gpt-6.2-sol",
+  grok: "scripted",
   opencode: "scripted/plain",
 };
-const AGENTS_RUN = /\/(claude|codex|agy|opencode)( |$)/;
+const AGENTS_RUN = /\/(claude|codex|agy|opencode|grok)( |$)/;
 const SHOTS = path.join(import.meta.dirname, "shots.ts");
-const KEYS = ["anthropic", "openai", "gemini"];
+const KEYS = ["anthropic", "openai", "gemini", "xai"];
 export const COMPACTS_AT = 120_000;
 export const SKILL = "zebra-stripes";
 export const STRIPES = "Every answer mentions stripes.";
@@ -43,6 +46,7 @@ export type LabOptions = {
 };
 
 type Ended = Extract<StoredEvent, { kind: "turn_completed" }>;
+type ToolCall = Extract<Item, { type: "tool_call" }>;
 
 export class Lab {
   readonly models: Models;
@@ -52,6 +56,8 @@ export class Lab {
   private hub!: HubProcess;
   private computer!: Computer;
   private readonly projects = new Map<AgentKind, string>();
+  private readonly steps = new Map<AgentKind, ToolCall[]>();
+  private readonly talks: Talk[] = [];
 
   private constructor(opts: LabOptions, models: Models, issuer: Issuer) {
     this.opts = opts;
@@ -93,7 +99,13 @@ export class Lab {
       dir: path.join(this.opts.state, "hub"),
       logs: this.logs,
       port,
-      env: this.env(),
+      env: {
+        ...this.env(),
+        CORRA_CHATGPT_ISSUER: this.issuer.url,
+        CORRA_CHATGPT_BACKEND: `${this.issuer.url}/backend-api`,
+        CORRA_GROK_ISSUER: this.issuer.url,
+        CORRA_GROK_BACKEND: this.issuer.url,
+      },
       from: this.opts.bins,
       note,
     });
@@ -111,6 +123,8 @@ export class Lab {
         ANTHROPIC_BASE_URL: this.models.url,
         GOOGLE_GEMINI_BASE_URL: this.models.url,
         CODEX_APP_SERVER_LOGIN_ISSUER: this.issuer.url,
+        GROK_XAI_API_BASE_URL: `${this.models.url}/v1`,
+        GROK_CLI_CHAT_PROXY_BASE_URL: `${this.models.url}/plan/v1`,
       },
       runner: () => this.hub.runnerBin(),
       note,
@@ -157,7 +171,7 @@ export class Lab {
   private settle(home: string) {
     const { installs } = this.opts;
     fs.mkdirSync(path.join(home, ".corra/recordings"), { recursive: true });
-    for (const agent of ["claude", "codex", "opencode", "agy"]) {
+    for (const agent of ["claude", "codex", "opencode", "agy", "grok"]) {
       fs.mkdirSync(path.join(installs, agent), { recursive: true });
       fs.symlinkSync(
         path.join(installs, agent),
@@ -212,6 +226,10 @@ export class Lab {
         },
       }),
     );
+    put(
+      ".grok/config.toml",
+      `[mcp_servers.shots]\ncommand = "node"\nargs = [${JSON.stringify(SHOTS)}]\n`,
+    );
     const shots = { command: "node", args: [SHOTS] };
     for (const at of [".claude.json", ".gemini/config/mcp_config.json"])
       put(at, JSON.stringify({ mcpServers: { shots } }));
@@ -234,6 +252,23 @@ export class Lab {
     });
   }
 
+  async signInToPlan(agent: AgentKind) {
+    await this.useHubLogins(true);
+    this.issuer.allowed = false;
+    await this.app.call({ op: "plan_sign_in", agent });
+    const waiting = await until("it shows a code", () => {
+      const now = this.app.state.plans[agent];
+      return now?.state === "waiting" && now;
+    });
+    this.issuer.allowed = true;
+    await until(
+      "it signs in",
+      () => this.app.state.plans[agent]?.state === "signed_in",
+    );
+    this.issuer.allowed = false;
+    return waiting;
+  }
+
   async talk(
     agent: AgentKind,
     settings: Partial<AgentSettings>,
@@ -246,8 +281,7 @@ export class Lab {
       settings: { model: MODEL[agent], ...settings } as AgentSettings,
       input: [{ type: "text", text: program(...lines) }],
     });
-    this.app.open(t.id);
-    return new Talk(this, agent, t.id);
+    return this.opened(new Talk(this, agent, t.id));
   }
 
   killAgentOf(command: string) {
@@ -260,16 +294,32 @@ export class Lab {
     process.kill(agent, "SIGKILL");
   }
 
-  stepsOf(agent: AgentKind) {
-    const threads = Object.values(this.app.state.threads);
-    return threads
-      .filter((t) => t.agent === agent)
-      .flatMap((t) => this.app.eventsOf(t.id))
-      .flatMap((e) =>
+  aside(): Lab {
+    return Object.assign(Object.create(this) as Lab, { talks: [] });
+  }
+
+  private opened(t: Talk): Talk {
+    this.app.open(t.id);
+    this.talks.push(t);
+    return t;
+  }
+
+  async done() {
+    for (const t of this.talks.splice(0)) {
+      const steps = t.events.flatMap((e) =>
         e.kind === "item_completed" && e.item.type === "tool_call"
           ? [e.item]
           : [],
       );
+      this.steps.set(t.agent, [...this.stepsOf(t.agent), ...steps]);
+      const thread = t.id;
+      await this.app.call({ op: "update_thread", thread, hidden: true });
+      await this.app.call({ op: "delete_thread", thread });
+    }
+  }
+
+  stepsOf(agent: AgentKind): ToolCall[] {
+    return this.steps.get(agent) ?? [];
   }
 
   async fork(t: Talk, turn: string): Promise<Talk> {
@@ -278,8 +328,7 @@ export class Lab {
       thread: t.id,
       turn,
     });
-    this.app.open(id);
-    const fork = new Talk(this, t.agent, id);
+    const fork = this.opened(new Talk(this, t.agent, id));
     await until("the fork has its history", () => fork.ends.length);
     fork.known();
     return fork;

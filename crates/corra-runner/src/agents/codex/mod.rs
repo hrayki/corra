@@ -2,7 +2,7 @@ pub mod auth;
 mod children;
 pub mod client;
 mod commands;
-mod edits;
+pub mod edits;
 mod found;
 mod install;
 mod listed;

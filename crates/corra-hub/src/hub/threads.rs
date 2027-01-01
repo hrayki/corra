@@ -1542,7 +1542,8 @@ impl Hub {
     ) -> tokio::task::JoinHandle<Result<(Thread, MachineId)>> {
         tokio::spawn(async move {
             let machine = self.ensure_machine(&mut t, approved.as_ref()).await?;
-            self.current_runner(machine, t.project).await?;
+            self.current_runner(machine, t.project, Some(t.agent))
+                .await?;
             Ok((t, machine))
         })
     }
@@ -1591,7 +1592,7 @@ impl Hub {
         }
         if !t
             .machine
-            .is_some_and(|m| self.runner_connected(m) && !self.runner_behind(m))
+            .is_some_and(|m| self.runner_connected(m) && !self.runner_behind_for(m, Some(t.agent)))
         {
             self.set_thread_status(thread, ThreadStatus::Starting)
                 .await?;

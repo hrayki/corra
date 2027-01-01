@@ -9,9 +9,9 @@ use axum::routing::{get, post};
 use axum::{Form, Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use corra_hub::chatgpt::{CLIENT_ID, Record};
 use corra_hub::db::{Db, NewMachine};
 use corra_hub::hub::{Hub, HubRef};
+use corra_hub::plan::{Record, chatgpt::CLIENT_ID};
 use corra_hub::providers::Providers;
 use corra_hub::secrets::Secrets;
 use corra_hub::usage;
@@ -256,8 +256,8 @@ async fn rig() -> (tempfile::TempDir, HubRef, Shared) {
         dir.path().to_path_buf(),
         corra_hub::blobs::Store::new(dir.path(), None),
     );
-    corra_hub::lifecycle::on_chatgpt_login(Arc::downgrade(&hub));
-    hub.point_chatgpt_at(&base, &base);
+    corra_hub::lifecycle::on_plan_login(Arc::downgrade(&hub));
+    hub.point_plan_at(AgentKind::Codex, &base, &base);
     (dir, hub, fake)
 }
 
@@ -274,20 +274,17 @@ async fn wait_for(mut check: impl FnMut() -> bool) -> bool {
 
 async fn signed_in(hub: &HubRef, fake: &Shared) {
     fake.lock().unwrap().approved = true;
-    let started = hub.chatgpt().start().await.unwrap();
-    assert!(
-        matches!(started, ChatgptSignIn::Waiting { .. }),
-        "{started:?}"
-    );
+    let started = hub.plan(AgentKind::Codex).unwrap().start().await.unwrap();
+    assert!(matches!(started, PlanSignIn::Waiting { .. }), "{started:?}");
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    let mut done = hub.chatgpt().status().await;
-    while !matches!(done, ChatgptSignIn::SignedIn { .. }) && std::time::Instant::now() < deadline {
+    let mut done = hub.plan(AgentKind::Codex).unwrap().status().await;
+    while !matches!(done, PlanSignIn::SignedIn { .. }) && std::time::Instant::now() < deadline {
         tokio::time::advance(Duration::from_millis(1)).await;
-        done = hub.chatgpt().status().await;
+        done = hub.plan(AgentKind::Codex).unwrap().status().await;
     }
     assert_eq!(
         done,
-        ChatgptSignIn::SignedIn {
+        PlanSignIn::SignedIn {
             email: "me@example.com".into(),
             plan: Some("plus".into()),
         }
@@ -307,7 +304,11 @@ async fn wait_codex_usage(hub: &HubRef) -> AgentUsage {
 }
 
 async fn record(hub: &HubRef) -> Record {
-    hub.chatgpt().stored().await.expect("the sign-in is stored")
+    hub.plan(AgentKind::Codex)
+        .unwrap()
+        .stored()
+        .await
+        .expect("the sign-in is stored")
 }
 
 async fn machine(hub: &HubRef, provider: &str) -> MachineId {
@@ -358,14 +359,14 @@ fn held_exchange(fake: &Shared) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::N
 async fn device_code_sign_in_polls_shows_the_code_and_hands_machines_the_token() {
     let (_dir, hub, fake) = rig().await;
     assert_eq!(
-        hub.chatgpt().status().await,
-        ChatgptSignIn::SignedOut { error: None }
+        hub.plan(AgentKind::Codex).unwrap().status().await,
+        PlanSignIn::SignedOut { error: None }
     );
     let base = fake.lock().unwrap().base.clone();
-    let waiting = hub.chatgpt().start().await.unwrap();
+    let waiting = hub.plan(AgentKind::Codex).unwrap().start().await.unwrap();
     assert_eq!(
         waiting,
-        ChatgptSignIn::Waiting {
+        PlanSignIn::Waiting {
             url: format!("{base}/codex/device"),
             code: "CTCE-JGGE4".into(),
             expires_at: waiting_expires(&waiting),
@@ -384,10 +385,10 @@ async fn device_code_sign_in_polls_shows_the_code_and_hands_machines_the_token()
         json!("CTCE-JGGE4")
     );
 
-    hub.chatgpt().cancel().await;
+    hub.plan(AgentKind::Codex).unwrap().cancel().await;
     assert_eq!(
-        hub.chatgpt().status().await,
-        ChatgptSignIn::SignedOut { error: None }
+        hub.plan(AgentKind::Codex).unwrap().status().await,
+        PlanSignIn::SignedOut { error: None }
     );
     let stopped = fake.lock().unwrap().polls.len();
     tokio::time::advance(Duration::from_millis(250)).await;
@@ -398,7 +399,7 @@ async fn device_code_sign_in_polls_shows_the_code_and_hands_machines_the_token()
     );
 
     signed_in(&hub, &fake).await;
-    assert!(hub.chatgpt().usable().await);
+    assert!(hub.plan(AgentKind::Codex).unwrap().usable().await);
     let cloud = machine(&hub, "modal").await;
     let laptop = machine(&hub, EXISTING_PROVIDER).await;
     assert_eq!(
@@ -504,12 +505,10 @@ async fn token_answers(hub: &HubRef, fake: &Shared, cloud: MachineId, laptop: Ma
     assert_eq!(creds.plan_type.as_deref(), Some("plus"));
 }
 
-fn waiting_expires(status: &ChatgptSignIn) -> i64 {
+fn waiting_expires(status: &PlanSignIn) -> i64 {
     match status {
-        ChatgptSignIn::Waiting { expires_at, .. } => *expires_at,
-        ChatgptSignIn::SignedOut { .. }
-        | ChatgptSignIn::SignedIn { .. }
-        | ChatgptSignIn::Ended { .. } => {
+        PlanSignIn::Waiting { expires_at, .. } => *expires_at,
+        PlanSignIn::SignedOut { .. } | PlanSignIn::SignedIn { .. } | PlanSignIn::Ended { .. } => {
             panic!("not waiting: {status:?}")
         }
     }
@@ -519,11 +518,11 @@ fn waiting_expires(status: &ChatgptSignIn) -> i64 {
 async fn an_expired_code_ends_the_sign_in() {
     let (_dir, hub, fake) = rig().await;
     fake.lock().unwrap().expires_secs = -10;
-    hub.chatgpt().start().await.unwrap();
+    hub.plan(AgentKind::Codex).unwrap().start().await.unwrap();
     for _ in 0..2000 {
         if matches!(
-            hub.chatgpt().status().await,
-            ChatgptSignIn::SignedOut { error: Some(_) }
+            hub.plan(AgentKind::Codex).unwrap().status().await,
+            PlanSignIn::SignedOut { error: Some(_) }
         ) {
             return;
         }
@@ -540,7 +539,7 @@ async fn four_machines_asking_at_once_share_one_refresh() {
     let (arrived, gate) = held(&fake);
     let calls: Vec<_> = (0..4)
         .map(|_| {
-            let c = hub.chatgpt();
+            let c = hub.plan(AgentKind::Codex).unwrap();
             tokio::spawn(async move { c.credentials(false).await })
         })
         .collect();
@@ -578,12 +577,26 @@ async fn a_dead_refresh_token_ends_the_sign_in_and_codex_falls_back_to_later_log
         age(&hub, -1000).await;
         let refreshes_before = fake.lock().unwrap().refreshes.len();
         fake.lock().unwrap().refusal = Some((400, body.clone()));
-        assert!(hub.chatgpt().credentials(false).await.is_err(), "{body}");
+        assert!(
+            hub.plan(AgentKind::Codex)
+                .unwrap()
+                .credentials(false)
+                .await
+                .is_err(),
+            "{body}"
+        );
         assert!(matches!(
-            hub.chatgpt().status().await,
-            ChatgptSignIn::Ended { .. }
+            hub.plan(AgentKind::Codex).unwrap().status().await,
+            PlanSignIn::Ended { .. }
         ));
-        assert!(hub.chatgpt().credentials(false).await.is_err(), "{body}");
+        assert!(
+            hub.plan(AgentKind::Codex)
+                .unwrap()
+                .credentials(false)
+                .await
+                .is_err(),
+            "{body}"
+        );
         assert_eq!(
             fake.lock().unwrap().refreshes.len(),
             refreshes_before + 1,
@@ -611,7 +624,11 @@ async fn a_dead_refresh_token_ends_the_sign_in_and_codex_falls_back_to_later_log
         );
         hub.secrets().delete("openai.api_key").await.unwrap();
         fake.lock().unwrap().refusal = None;
-        hub.chatgpt().sign_out().await.unwrap();
+        hub.plan(AgentKind::Codex)
+            .unwrap()
+            .sign_out()
+            .await
+            .unwrap();
     }
 }
 
@@ -624,7 +641,7 @@ async fn a_refresh_that_fails_isnt_tried_again_by_each_who_waited_for_it() {
     let (arrived, gate) = held(&fake);
     let calls: Vec<_> = (0..4)
         .map(|_| {
-            let c = hub.chatgpt();
+            let c = hub.plan(AgentKind::Codex).unwrap();
             tokio::spawn(async move { c.credentials(false).await })
         })
         .collect();
@@ -651,17 +668,34 @@ async fn a_transient_refresh_failure_keeps_the_sign_in() {
     ] {
         fake.lock().unwrap().refusal = Some((status, body.clone()));
         age(&hub, 60 * 1000).await;
-        let still = hub.chatgpt().credentials(false).await.unwrap();
+        let still = hub
+            .plan(AgentKind::Codex)
+            .unwrap()
+            .credentials(false)
+            .await
+            .unwrap();
         assert!(!still.access_token.is_empty(), "{status} {body}");
         age(&hub, -1000).await;
-        assert!(hub.chatgpt().credentials(false).await.is_err());
+        assert!(
+            hub.plan(AgentKind::Codex)
+                .unwrap()
+                .credentials(false)
+                .await
+                .is_err()
+        );
         assert!(matches!(
-            hub.chatgpt().status().await,
-            ChatgptSignIn::SignedIn { .. }
+            hub.plan(AgentKind::Codex).unwrap().status().await,
+            PlanSignIn::SignedIn { .. }
         ));
         fake.lock().unwrap().refusal = None;
         tokio::time::advance(Duration::from_secs(5)).await;
-        assert!(hub.chatgpt().credentials(false).await.is_ok());
+        assert!(
+            hub.plan(AgentKind::Codex)
+                .unwrap()
+                .credentials(false)
+                .await
+                .is_ok()
+        );
     }
 }
 
@@ -687,8 +721,12 @@ async fn signing_out_clears_the_sign_in_and_it_is_not_a_settings_key() {
     let (_dir, hub, fake) = rig().await;
     signed_in(&hub, &fake).await;
     assert_eq!(
-        hub.chatgpt().sign_out().await.unwrap(),
-        ChatgptSignIn::SignedOut { error: None }
+        hub.plan(AgentKind::Codex)
+            .unwrap()
+            .sign_out()
+            .await
+            .unwrap(),
+        PlanSignIn::SignedOut { error: None }
     );
     let r = record(&hub).await;
     assert!(r.tokens.is_none());
@@ -722,29 +760,30 @@ async fn cancelling_sign_in_during_the_token_exchange_never_saves_it() {
     let (_dir, hub, fake) = rig().await;
     fake.lock().unwrap().approved = true;
     let (arrived, gate) = held_exchange(&fake);
-    hub.chatgpt().start().await.unwrap();
+    hub.plan(AgentKind::Codex).unwrap().start().await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), arrived.notified())
         .await
         .expect("the exchange reaches OpenAI");
-    hub.chatgpt().cancel().await;
+    hub.plan(AgentKind::Codex).unwrap().cancel().await;
     gate.notify_one();
     for _ in 0..200 {
-        if hub.chatgpt().stored().await.is_some() {
+        if hub.plan(AgentKind::Codex).unwrap().stored().await.is_some() {
             break;
         }
         tokio::time::advance(Duration::from_millis(5)).await;
     }
     assert!(
-        hub.chatgpt()
+        hub.plan(AgentKind::Codex)
+            .unwrap()
             .stored()
             .await
             .is_none_or(|r| r.tokens.is_none()),
         "a cancelled sign-in was saved anyway"
     );
-    assert!(!hub.chatgpt().usable().await);
+    assert!(!hub.plan(AgentKind::Codex).unwrap().usable().await);
     assert_eq!(
-        hub.chatgpt().status().await,
-        ChatgptSignIn::SignedOut { error: None }
+        hub.plan(AgentKind::Codex).unwrap().status().await,
+        PlanSignIn::SignedOut { error: None }
     );
 }
 
@@ -766,7 +805,7 @@ async fn a_failed_exchange_retries_the_same_code_without_polling_again() {
 async fn a_stale_token_and_a_recent_refresh_skip_the_refresh_openai_would_duplicate() {
     let (_dir, hub, fake) = rig().await;
     signed_in(&hub, &fake).await;
-    let chatgpt = hub.chatgpt();
+    let chatgpt = hub.plan(AgentKind::Codex).unwrap();
     let current = chatgpt.credentials(false).await.unwrap();
     let refreshes_before = fake.lock().unwrap().refreshes.len();
 
@@ -795,4 +834,124 @@ async fn a_stale_token_and_a_recent_refresh_skip_the_refresh_openai_would_duplic
     let again = chatgpt.credentials(true).await.unwrap();
     assert_ne!(again.access_token, refreshed.access_token);
     assert_eq!(fake.lock().unwrap().refreshes.len(), refreshes_before + 2);
+}
+
+#[derive(Default)]
+struct Xai {
+    approved: bool,
+    asked: Vec<HashMap<String, String>>,
+    billed: Vec<(String, String)>,
+    refreshes: u32,
+}
+
+async fn xai_rig() -> (tempfile::TempDir, HubRef, Arc<Mutex<Xai>>) {
+    type Heard = State<Arc<Mutex<Xai>>>;
+    let (dir, hub, _) = rig().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let verify = format!("{base}/device");
+    let device = move |State(x): Heard, Form(f): Form<HashMap<String, String>>| async move {
+        x.lock().unwrap().asked.push(f);
+        Json(json!({
+            "device_code": "dev-1", "user_code": "WXYZ-1234",
+            "verification_uri": verify, "expires_in": 900, "interval": 5,
+        }))
+    };
+    let token = |State(x): Heard, Form(f): Form<HashMap<String, String>>| async move {
+        let mut x = x.lock().unwrap();
+        if f["grant_type"] == "refresh_token" {
+            x.refreshes += 1;
+        } else if !x.approved {
+            let pending = json!({ "error": "authorization_pending" });
+            return (StatusCode::BAD_REQUEST, Json(pending));
+        }
+        let claims = json!({ "sub": "user-x", "email": "me@example.com" });
+        let token = format!("h.{}.{}", b64(claims.to_string().as_bytes()), x.refreshes);
+        let given = json!({ "access_token": token, "refresh_token": format!("r-{}", x.refreshes), "expires_in": 21600 });
+        (StatusCode::OK, Json(given))
+    };
+    let billing = |State(x): Heard, headers: HeaderMap| async move {
+        let said = |k: &str| headers[k].to_str().unwrap().to_string();
+        let heard = (said("authorization"), said("x-xai-token-auth"));
+        x.lock().unwrap().billed.push(heard);
+        Json(json!({ "config": {
+            "creditUsagePercent": 42.5,
+            "currentPeriod": { "type": "USAGE_PERIOD_TYPE_WEEKLY", "end": "2100-01-05T00:00:00Z" },
+        } }))
+    };
+    let xai = Arc::new(Mutex::new(Xai::default()));
+    let app = Router::new()
+        .route("/oauth2/device/code", post(device))
+        .route("/oauth2/token", post(token))
+        .route("/billing", get(billing))
+        .with_state(xai.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    hub.point_plan_at(AgentKind::Grok, &base, &base);
+    (dir, hub, xai)
+}
+
+#[tokio::test]
+async fn a_grok_plan_signs_in_with_a_code_and_machines_get_its_token_but_never_a_key_beside_it() {
+    let (_dir, hub, xai) = xai_rig().await;
+    hub.secrets().set("xai.api_key", "xai-key").await.unwrap();
+    let on = machine(&hub, "sprites").await;
+    let env = async |hub: &HubRef| {
+        hub.agent_env_for_machine(AgentKind::Grok, on)
+            .await
+            .unwrap()
+    };
+    assert!(
+        env(&hub)
+            .await
+            .contains(&("XAI_API_KEY".into(), "xai-key".into()))
+    );
+
+    let plan = hub.plan(AgentKind::Grok).unwrap();
+    let PlanSignIn::Waiting { code, url, .. } = plan.start().await.unwrap() else {
+        panic!("it shows no code");
+    };
+    assert_eq!(code, "WXYZ-1234");
+    assert!(url.ends_with("/device"));
+    let asked = xai.lock().unwrap().asked[0].clone();
+    assert_eq!(asked["client_id"], "b1a00492-073a-47ea-816f-4c329264a828");
+    assert!(asked["scope"].contains("grok-cli:access"));
+    xai.lock().unwrap().approved = true;
+    while !plan.usable().await {
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+
+    let given = env(&hub).await;
+    assert!(
+        given.contains(&("CORRA_GROK_AUTH".into(), "1".into())),
+        "{given:?}"
+    );
+    assert!(!given.iter().any(|(k, _)| k == "XAI_API_KEY"), "{given:?}");
+    let token = hub
+        .agent_token(on, AgentKind::Grok, false, None)
+        .await
+        .unwrap();
+    assert!(token.token.ends_with(".0"));
+    assert!(token.expires_at > now_ms() + 20_000_000);
+    let again = hub
+        .agent_token(on, AgentKind::Grok, true, None)
+        .await
+        .unwrap();
+    assert!(again.token.ends_with(".1"));
+
+    usage::poll(&hub, Some(AgentKind::Grok), false).await;
+    let weekly = loop {
+        if let Some(u) = usage::load(&hub, AgentKind::Grok, now_ms()).await
+            && let Some(w) = u.windows.first()
+        {
+            break w.clone();
+        }
+        tokio::time::advance(Duration::from_millis(50)).await;
+    };
+    assert_eq!(
+        (weekly.label.as_str(), weekly.used_pct),
+        ("Weekly", Some(42.5))
+    );
+    let billed = xai.lock().unwrap().billed[0].clone();
+    assert!(billed.0.starts_with("Bearer h."));
+    assert_eq!(billed.1, "xai-grok-cli");
 }

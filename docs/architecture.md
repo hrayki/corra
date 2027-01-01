@@ -92,33 +92,34 @@ already-compressed assets such as `.woff2` fonts skip HTTP compression.
 
 `agents/` runs the harnesses. Each is a `Harness` (in `agents/mod.rs`): where it's installed, how it updates, where its
 session files are, and how it runs a session. Claude Code (`agents/claude/`), Codex (`agents/codex/`) and OpenCode
-(`agents/opencode/`) each have their own native driver. Antigravity runs on the ACP driver in `agents/acp/`, as does
-OpenCode 1, and each adds what's particular to it through `AcpAgent`. All drivers report turns, approvals, background
-work and output through `agents/session.rs`, and answer Corra's tools from one MCP server, `agents/mcp.rs`. In
-`runner/`, `hub.rs` talks to the hub and `desktop.rs` to Desktop's local socket; a message from either reaches a session
-by one path, `commands.rs`. Outside `runner/`, `setup.rs` applies a project's setup and `skills.rs` installs the shared
-skills; `paths.rs` names the places the runner keeps files. Every event waits in one queue (`runner/log.rs`) until the
-hub acks it, and the hub gets each event from it until then. A runner Desktop uses keeps that queue in `copy.db`
-(`copy/`), a copy of the hub's data that is the laptop's only thread store: its own threads, the last three turns of
-other open threads, and every project and machine, kept in step with the hub's change log. Each hub the laptop pairs
-with has its own copy, found again by the hub's address or sign-in, so nothing of one hub shows on another. The copy
-also keeps what the hub gives every thread (the shared rules and settings, sent as `HubMsg::Shared`), so a thread
-started without the hub follows them and its project's rules. An acked event moves from the queue into the copy in one
-step, and Desktop reads the copy with the queued events after it. Any other runner keeps the queue alone, in
-`events.db`. A laptop that ran an older runner has its `local.db` moved into `copy.db` once, and the old file is kept as
-`local.db.old`. OpenCode keeps every session in one SQLite database per computer, so the runner starts one `opencode
-serve` per project (`opencode acp` before OpenCode 2) and gives each of that project's OpenCode threads its own session
-on it, with its own folder, MCP servers, model, effort and mode. The server listens on loopback with a password made for
-that one process, and stops when the runner does. The driver sends requests to its
+(`agents/opencode/`) each have their own native driver. Antigravity, Grok Build and OpenCode 1 run on the ACP driver in
+`agents/acp/`, and each adds what's particular to it through `AcpAgent`. An agent whose extensions say what ACP or this
+driver says another way translates them in a `Dialect` (`acp/dialect.rs`), between the process and the driver. All
+drivers report turns, approvals, background work and output through `agents/session.rs`, and answer Corra's tools from
+one MCP server, `agents/mcp.rs`. In `runner/`, `hub.rs` talks to the hub and `desktop.rs` to Desktop's local socket; a
+message from either reaches a session by one path, `commands.rs`. Outside `runner/`, `setup.rs` applies a project's
+setup and `skills.rs` installs the shared skills; `paths.rs` names the places the runner keeps files. Every event waits
+in one queue (`runner/log.rs`) until the hub acks it, and the hub gets each event from it until then. A runner Desktop
+uses keeps that queue in `copy.db` (`copy/`), a copy of the hub's data that is the laptop's only thread store: its own
+threads, the last three turns of other open threads, and every project and machine, kept in step with the hub's change
+log. Each hub the laptop pairs with has its own copy, found again by the hub's address or sign-in, so nothing of one hub
+shows on another. The copy also keeps what the hub gives every thread (the shared rules and settings, sent as
+`HubMsg::Shared`), so a thread started without the hub follows them and its project's rules. An acked event moves from
+the queue into the copy in one step, and Desktop reads the copy with the queued events after it. Any other runner keeps
+the queue alone, in `events.db`. A laptop that ran an older runner has its `local.db` moved into `copy.db` once, and the
+old file is kept as `local.db.old`. OpenCode keeps every session in one SQLite database per computer, so the runner
+starts one `opencode serve` per project (`opencode acp` before OpenCode 2) and gives each of that project's OpenCode
+threads its own session on it, with its own folder, MCP servers, model, effort and mode. The server listens on loopback
+with a password made for that one process, and stops when the runner does. The driver sends requests to its
 [API](https://opencode.ai/docs/build/api) and hears one stream of events, which `opencode/server.rs` splits by thread,
 subagents included. When the stream breaks, each thread reads what it missed back from its session's messages, so a turn
 never hangs on a lost event. OpenCode watches its config, skills and instructions, and hangs at its start when the
 user's inotify instances (`fs.inotify.max_user_instances`, often 128) are used up, so when few are left the runner
-starts it with `OPENCODE_DISABLE_FILEWATCHER`: it then hears of such changes only at its next start. Codex and
-Antigravity keep one process per thread. OpenCode has one set of MCP servers per folder, so a second session there would
-answer the first one's Corra tools as the wrong thread: a thread whose folder another one works in gets a process of its
-own. A process exits when its last thread is done with it, and if it dies, each of its threads fails as it would alone
-and starts a fresh one at its next turn. A git helper on that process's `PATH` adds each thread's `X-Corra-Thread`
+starts it with `OPENCODE_DISABLE_FILEWATCHER`: it then hears of such changes only at its next start. Codex, Antigravity
+and Grok Build keep one process per thread. OpenCode has one set of MCP servers per folder, so a second session there
+would answer the first one's Corra tools as the wrong thread: a thread whose folder another one works in gets a process
+of its own. A process exits when its last thread is done with it, and if it dies, each of its threads fails as it would
+alone and starts a fresh one at its next turn. A git helper on that process's `PATH` adds each thread's `X-Corra-Thread`
 header, reading the thread from the `OPENCODE_SESSION_ID` OpenCode gives every shell command, a subagent's too. The
 runner's own OpenCode commands (export, import, titles) run beside it: OpenCode's database is in WAL mode with a
 five-second busy timeout, and a command that still meets "database is locked" is tried again a few times. A runner that
@@ -309,12 +310,13 @@ names them in `logins`), then one installed on the machine, then one that works 
 
 **Accounts.** An agent can have more than one login. The first is the one in Settings › Accounts (`main`); each other
 one is a row in `agent_accounts` with a name and one of the agent's login keys, its value kept as `account.<id>` or, for
-ChatGPT, as a sign-in of its own that the hub refreshes like the first. The account is one of a thread's settings
-(`AgentSettings.account`), so it's remembered, synced and passed to nested threads like the model. `account_login` gives
-a session that one login and nothing else. A thread whose account was removed says so and doesn't fall back to another. A
-machine can ask for the token of a ChatGPT account only while one of its threads uses it. Changing the account restarts
-the agent with the same session at the next message, where `sessions_change_account` in `HarnessInfo` allows it; Claude
-Code's own question about it is off (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`). Each account's limits come with it.
+a ChatGPT or Grok plan, as a sign-in of its own that the hub refreshes like the first. The account is one of a thread's
+settings (`AgentSettings.account`), so it's remembered, synced and passed to nested threads like the model.
+`account_login` gives a session that one login and nothing else. A thread whose account was removed says so and doesn't
+fall back to another. A machine can ask for the token of a plan's account only while one of its threads uses it.
+Changing the account restarts the agent with the same session at the next message, where `sessions_change_account` in
+`HarnessInfo` allows it; Claude Code's own question about it is off (`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`). Each
+account's limits come with it.
 
 **Switching agents.** `switch_agent` changes a thread's agent between turns; only the user does it, from the model menu.
 It refuses while a turn or background work runs. The old agent's session is parked with its settings and the last event
@@ -328,8 +330,8 @@ uses it: until then `unsaid` keeps the agent that last worked and where it began
 compacted for the agent it left, and switching back leaves its turns and context as they were. The app hides Fork and
 Rewind on turns before `agent_since`. The menu shows another agent's models with its efforts, marking the model and
 effort last picked for it. A new thread uses the same menu. The handoff goes in a text block of its own: OpenCode gets it
-as a synthetic message, and Antigravity and OpenCode 1 get it marked for the assistant only. OpenCode 1 reads a slash
-command from all of a prompt's text, so for these two it waits for the first message that isn't a command.
+as a synthetic message, and Antigravity, Grok Build and OpenCode 1 get it marked for the assistant only. OpenCode 1
+reads a slash command from all of a prompt's text, so for these it waits for the first message that isn't a command.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
@@ -590,13 +592,13 @@ memory, attribution and telemetry go through each agent's own flags, environment
 lists the skills' files by SHA-256, and the runner fetches the ones it lacks from the hub's `/runner/skill/<sha256>`
 through the transfer gate, many at once, and puts a skill in `~/.corra/agents/.claude/skills/` once all of its files are
 there, so one that fails leaves the others in place. Skills hold up to 5 MB each and 50 MB together. Claude Code loads
-them through `--add-dir`. Codex, OpenCode and Antigravity read skills only from folders in the home folder, so the
-runner links them into `~/.agents/skills` (Codex and OpenCode) and `~/.gemini/skills`, and leaves alone any skill there
-it didn't link. Codex reads its telemetry settings only when its app-server starts, so with telemetry off the runner
-passes those settings directly as `-c` flags to `codex app-server`. The short runs that title a thread, list models or
-past sessions, bring one in or sign in follow the telemetry switch as a session does. Antigravity's usage check can't:
-`--disable-telemetry` works only with `agy acp`. What an agent can't do is in its `HarnessInfo`, and the page says so
-next to the setting.
+them through `--add-dir`. Codex, OpenCode, Grok Build and Antigravity read skills only from folders in the home folder,
+so the runner links them into `~/.agents/skills` (Codex, OpenCode and Grok Build) and `~/.gemini/skills`, and leaves
+alone any skill there it didn't link. Codex reads its telemetry settings only when its app-server starts, so with
+telemetry off the runner passes those settings directly as `-c` flags to `codex app-server`. The short runs that title a
+thread, list models or past sessions, bring one in or sign in follow the telemetry switch as a session does.
+Antigravity's usage check can't: `--disable-telemetry` works only with `agy acp`. What an agent can't do is in its
+`HarnessInfo`, and the page says so next to the setting.
 
 Corra keeps each agent's own self-update off on every machine; the runner updates the agents it installed itself, as
 Updates below describes.
@@ -615,26 +617,35 @@ or by an agent.
 
 Every key the hub keeps has one kind in `crates/corra-hub/src/keys.rs`: an agent login (`AgentKind::logins` names each
 agent's, in order of preference, with the variable it sets), a cloud key (each provider declares its own), a hub service
-(Exa), or an internal key the hub writes itself (its GitHub and ChatGPT sign-ins, the Web Push key, the master key's
-check value, machine tokens and env var values). Settings sets and lists only the first three, and changing an agent
-login rechecks that agent's usage. The hub keeps no key outside the registry.
+(Exa), or an internal key the hub writes itself (its GitHub, ChatGPT and Grok sign-ins, the Web Push key, the master
+key's check value, machine tokens and env var values). Settings sets and lists only the first three, and changing an
+agent login rechecks that agent's usage. The hub keeps no key outside the registry.
 
 Claude Code's subscription token is the one `claude setup-token` prints on any computer with Claude Code: the user
 pastes it in Settings › Accounts, and the hub saves it as `claude.token`.
 
-Codex signs in once on the hub, through OpenAI's device-code OAuth (`crates/corra-hub/src/chatgpt.rs`). Settings ›
-Accounts shows a short code and link to `auth.openai.com/codex/device` while the hub polls OpenAI in the background,
-exchanges the approved code with its PKCE verifier, extracts account and plan metadata from the token claims, and stores
-the tokens. The hub hands out access tokens with at least ten minutes left; below that (or on a forced refresh after a
-401, deduplicated per token/recent refresh) it refreshes one at a time under a 15-second timeout and saves each rotated
-pair in one write. Whoever waited while a refresh failed gets that failure for the next five seconds instead of trying
-in turn. A background check also refreshes a sign-in whose tokens are more than seven days old or have
-expired, so an unused one stays alive. A refresh answered with 401 or a permanent token error ends the sign-in, and
-Settings asks to continue with ChatGPT again. The refresh token never leaves the hub: a machine that uses the hub's
-logins gets `CORRA_CHATGPT_AUTH=1`, and its Codex driver asks the runner in-process for fresh credentials
-(`Hub::agent_token`), passing them to `codex app-server` via `account/login/start` (`chatgptAuthTokens`) and serving
-`account/chatgptAuthTokens/refresh` callbacks on demand. When ChatGPT isn't signed in, `codex.access_token`
-(`CODEX_ACCESS_TOKEN`) uses the same `chatgptAuthTokens` login path before falling back to `openai.api_key`.
+Codex and Grok Build sign in to their plans once on the hub (`crates/corra-hub/src/plan.rs`), each through its company's
+device-code OAuth; `plan/chatgpt.rs` and `plan/grok.rs` hold what differs. For Codex, Settings › Accounts shows a short
+code and link to `auth.openai.com/codex/device` while the hub polls OpenAI in the background, exchanges the approved
+code with its PKCE verifier, extracts account and plan metadata from the token claims, and stores the tokens. The hub
+hands out access tokens with at least ten minutes left; below that (or on a forced refresh after a 401, deduplicated per
+token/recent refresh) it refreshes one at a time under a 15-second timeout and saves each rotated pair in one write.
+Whoever waited while a refresh failed gets that failure for the next five seconds instead of trying in turn. A
+background check also refreshes a sign-in whose tokens are more than seven days old or have expired, so an unused one
+stays alive. A refresh answered with 401 or a permanent token error ends the sign-in, and Settings asks to continue with
+ChatGPT again. The refresh token never leaves the hub: a machine that uses the hub's logins gets `CORRA_CHATGPT_AUTH=1`,
+and its Codex driver asks the runner in-process for fresh credentials (`Hub::agent_token`), passing them to `codex
+app-server` via `account/login/start` (`chatgptAuthTokens`) and serving `account/chatgptAuthTokens/refresh` callbacks on
+demand. When ChatGPT isn't signed in, `codex.access_token` (`CODEX_ACCESS_TOKEN`) uses the same `chatgptAuthTokens`
+login path before falling back to `openai.api_key`.
+
+For Grok Build the code is entered on the page xAI names, and the hub keeps and refreshes the tokens the same way, by
+the lifetime xAI gives with each. The machine gets `CORRA_GROK_AUTH` with the account. The
+runner serves that account's access token on a socket only its own user can open, `~/.corra/mcp/grok-<account>.sock`,
+and `grok` fetches it by running `corra-runner grok-token` (`GROK_AUTH_PROVIDER_COMMAND`), which asks for a new one when
+`grok` says the last was refused. No token is written to the machine's disk. When the hub has no Grok sign-in, a thread
+gets `xai.api_key` instead; it never gets both. [Providers](providers.md#harnesses) has what xAI counts such requests
+as.
 
 Every machine, cloud or paired, gets the hub's GitHub sign-in and uses it itself, for `gh` and git, in every repo the
 account reaches and with everything it may do. Nothing asks before a push, a merge or a delete; the shared rules and the
@@ -861,7 +872,7 @@ have the hub's GitHub sign-in, the names of the env vars Corra sets, never their
 whether that is the user's own computer, sleeps when idle or is deleted at a set time, and the project's repos when it
 has more than one. The shared rules from Settings › Agents come next, then the project's rules; Corra writes no
 `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code gets them with `--append-system-prompt`, Antigravity
-through `_meta.antigravity.systemPrompt.append`, Codex through `developerInstructions`, and OpenCode through an
+through `_meta.antigravity.systemPrompt.append`, Grok Build through `_meta.rules` and, for a session it reopens, in that session's own files, Codex through `developerInstructions`, and OpenCode through an
 `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, which joins the user's own config. A change to any of them
 restarts an idle thread's agent on the same session at its next message. Claude Code would go on with the prompt it
 recorded at the session's first request until it compacts, also in a fork, so the runner starts it with
@@ -1048,7 +1059,11 @@ An older runner can stay for hours, because it waits for its threads and its upd
 through it all that time, so the runner hands on what either says as it came, also messages, fields and values it
 doesn't know. It reads only replies, the thread of a terminal's output, and the snapshot, where it fills in `local`.
 Runners from before v0.30.1 read every message whole and drop one with a value they don't know: a new value in an
-existing enum that reaches them, like a new `HarnessProtocol`, cuts Desktop off. `scripts/older-runners` finds that.
+existing enum that reaches them, like a new `HarnessProtocol`, cuts Desktop off. `scripts/older-runners` finds that. A
+new agent is such a value, so each `AgentKind` names the `RUNNER_API` that brought it (`since`), and a runner older than
+that, with the Desktop behind it, hears of everything but that agent and its threads (`without_newer_agents`). A thread
+of that agent on such a machine waits for the runner's update like one outside the range below. Once updated, the
+laptop's copy reads the hub's change log from the start, so it gets the threads it was never told about.
 
 A runner between `WORK_API` and `RUNNER_API` keeps working while the hub asks it to update once its threads and their
 background work are done. A message whose shape changed since goes to it in the shape it knows (`to_wire` in
@@ -1091,7 +1106,8 @@ machine's first start, before its setup, the runner notes the agents already the
 (`~/.corra/came-with.json`, in `agents/came_with.rs`) and passes over them from then on, unless the file changes. An
 agent the project's own setup installed stays the one in use: the runner only reports the newer version, and Update runs
 that agent's own updater, which ends with an error when it asks a question nobody can answer. An agent named by
-`CORRA_CLAUDE_BIN`, `CORRA_CODEX_BIN`, `CORRA_OPENCODE_BIN` or `CORRA_AGY_BIN` is never replaced either.
+`CORRA_CLAUDE_BIN`, `CORRA_CODEX_BIN`, `CORRA_OPENCODE_BIN`, `CORRA_AGY_BIN` or `CORRA_GROK_BIN` is never replaced
+either.
 
 On a paired computer that uses its own logins, a Claude Code thread first asks `claude auth status`. When that says
 nobody is signed in, or the last turn there failed for its login, the thread runs `claude auth login`, shows its link in
@@ -1148,7 +1164,7 @@ take the name. Such a thread has nowhere to run: the hub refuses its messages an
 sessions stay on it.
 
 A new thread shows its first message as its title until a real one comes: the agent's own, from ACP's
-`session_info_update`, for the agents that name their sessions (Antigravity and OpenCode), or else one a
+`session_info_update`, for the agents that name their sessions (Antigravity, Grok Build and OpenCode), or else one a
 throwaway session writes on the cheapest model of the thread's agent (`HarnessInfo.title_model`: Claude Haiku 5.5,
 Gemini 4 Hydrogen at low effort, GPT-6 Luna), when it has one. The hub waits 90 seconds for an agent's own title before
 it asks, and a title never replaces a name the thread got some other way. A throwaway session runs in its own temporary
@@ -1208,9 +1224,9 @@ down while it decodes where the format allows. Images share the room a request h
 thread's agent holds (count, bytes and tokens), and after a compaction keeps counting the newest message's, since the
 agent may have compacted before reading it. Each new image gets an equal share of what's left of half the context window
 and of 90% of the request's bytes, and images past the agent's count or with too little room go as files, with a notice.
-The agent gets each image with its original's path. A step shows every picture its tool gave back: an image the agent read, a screenshot from an MCP tool, one it made, also
-in a subagent. `agents/pictures.rs` keeps the ones an agent sends along, whatever its shape for them, and takes the
-others from the file the agent read or saved. The runner
+The agent gets each image with its original's path. A step shows every picture its tool gave back: an image the agent
+read, a screenshot from an MCP tool, one it made, also in a subagent. `agents/pictures.rs` keeps the ones an agent sends
+along, whatever its shape for them, and takes the others from the file the agent read or saved. The runner
 keeps what it sent and a thumbnail of at most 384 px in `~/.corra/blobs` for 30 days, and for as long as an event not
 yet sent to the hub names them, which is also where Desktop shows a local thread's images from without the hub. Desktop
 keeps the other pictures it downloads in Electron's own disk cache until you sign out. A message to the hub over its 64
@@ -1280,38 +1296,40 @@ limit** off in Settings › Threads, the hub plans no continues and drops any al
 comes from each harness: Claude Code's rate-limit headers through a local proxy in the runner, Antigravity's
 `agy /usage`, OpenCode Go's `https://opencode.ai/inference/go/v1/usage` (with the OpenCode key), and Codex's
 `https://chatgpt.com/backend-api/wham/usage` (with the hub's ChatGPT sign-in) every five minutes while a thread of
-theirs works and when the usage panel in the sidebar opens, plus `account/rateLimits/read` and
+theirs works and when the usage panel in the sidebar opens, Grok's `https://cli-chat-proxy.grok.com/v1/billing` the same
+way (with the hub's Grok sign-in, or `grok usage` on a machine with its own), plus `account/rateLimits/read` and
 `account/rateLimits/updated` from `codex app-server` (for local or `CODEX_ACCESS_TOKEN` logins) and the ACP quota
 extension from any ACP agent that offers it (`quota/status`, `quota/status_update`, and reset times or waits from
-`-32003` errors). Each window remembers which source it came from, and Codex's hub and runner readings share the same window keys
-so they merge instead of duplicating. Each reading belongs to an account: a fingerprint of the login its session was
-started with, which the hub names, or the machine when that machine uses its own login. Switching logins or signing out
-shows the new account's windows and blocks, and a late reading of the old account can't change them. Empty ACP quota
-snapshots are ignored so unavailable quota does not overwrite or fake freshness. A source that lists every window it has
-(the OpenCode Go and Antigravity polls, ACP `quota/status`) replaces only its own windows; a Claude response names only
-the windows its request touched, so each reading updates those and keeps the rest. A limit a turn hit stays blocked
-until its reset, or until a reading of that window shows room left (under 100%); a full reading that leaves the window
-out doesn't clear it, and a block with no reset time clears when a turn of that agent finishes. Claude Code's
-`get_usage` can't fill the gaps: a `claude setup-token` token lacks the scope it needs. The hub keeps only each window's
-latest reading.
+`-32003` errors). Each window remembers which source it came from, and Codex's hub and runner readings share the same
+window keys so they merge instead of duplicating. Each reading belongs to an account: a fingerprint of the login its
+session was started with, which the hub names, or the machine when that machine uses its own login. Switching logins or
+signing out shows the new account's windows and blocks, and a late reading of the old account can't change them. Empty
+ACP quota snapshots are ignored so unavailable quota does not overwrite or fake freshness. A source that lists every
+window it has (the OpenCode Go and Antigravity polls, ACP `quota/status`) replaces only its own windows; a Claude
+response names only the windows its request touched, so each reading updates those and keeps the rest. A limit a turn
+hit stays blocked until its reset, or until a reading of that window shows room left (under 100%); a full reading that
+leaves the window out doesn't clear it, and a block with no reset time clears when a turn of that agent finishes. Claude
+Code's `get_usage` can't fill the gaps: a `claude setup-token` token lacks the scope it needs. The hub keeps only each
+window's latest reading.
 
 The hub adds up every finished turn that reports usage, by harness, model, project and thread, for the Usage page and
 each thread's card: tokens, reasoning tokens (counted within output for every agent), cache reads and writes, running
 time, compactions and cost. A Codex turn adds up its requests, those of its subagents and compactions included. Claude
-Code reports each turn's cost per model at API list prices. OpenCode's reported session cost is ignored: its turns are
-priced from their tokens at list prices, with reasoning tokens counted as output. A turn with no cost Corra trusts, such
-as an Antigravity or OpenCode turn, is priced from the list prices of models.dev when it's recorded, and keeps that
-estimate (`usage_turns.estimate_usd`) when the prices change or a model leaves the list; the app marks that part as an
-estimate. A kept OpenCode turn whose cost is under a quarter of its list price is repriced on each start and price
-download. Once a day the hub downloads `https://models.dev/api.json` into a temporary file, capped at 64 MB, and keeps
-only the base prices of the Anthropic, OpenAI, Google, OpenCode and OpenCode Go models in `model_prices`, with each
-model's name, so the Usage page names every agent's models alike (a variant after the listed id, like `-high` or `/max`,
-follows the name in brackets, and a model models.dev doesn't name keeps its id); prices for longer contexts aren't
-applied. Beside them sit the prices Corra shipped with before (provider `corra-seed`), which price a model models.dev
-doesn't list and every turn before the first download. Each download, and each start of the hub, also prices the turns
-whose model had no price until then. A model named `provider/model`, as OpenCode names them (even with a variant after
-it, like `opencode-go/deepseek-v4.1-flash/max`), is priced from that provider, and a missing cache price is the input
-price. A rewound or deleted thread keeps its usage counted, and a fork doesn't count the turns it copied.
+Code reports each turn's cost per model at API list prices, and so does Grok Build when xAI sends one; its session's
+totals before and after the turn are compared, subagents included. OpenCode's reported session cost is ignored: its
+turns are priced from their tokens at list prices, with reasoning tokens counted as output. A turn with no cost Corra
+trusts, such as an Antigravity or OpenCode turn, is priced from the list prices of models.dev when it's recorded, and
+keeps that estimate (`usage_turns.estimate_usd`) when the prices change or a model leaves the list; the app marks that
+part as an estimate. A kept OpenCode turn whose cost is under a quarter of its list price is repriced on each start and
+price download. Once a day the hub downloads `https://models.dev/api.json` into a temporary file, capped at 64 MB, and
+keeps only the base prices of the Anthropic, OpenAI, Google, xAI, OpenCode and OpenCode Go models in `model_prices`,
+with each model's name, so the Usage page names every agent's models alike (a variant after the listed id, like `-high`
+or `/max`, follows the name in brackets, and a model models.dev doesn't name keeps its id); prices for longer contexts
+aren't applied. Beside them sit the prices Corra shipped with before (provider `corra-seed`), which price a model
+models.dev doesn't list and every turn before the first download. Each download, and each start of the hub, also prices
+the turns whose model had no price until then. A model named `provider/model`, as OpenCode names them (even with a
+variant after it, like `opencode-go/deepseek-v4.1-flash/max`), is priced from that provider, and a missing cache price
+is the input price. A rewound or deleted thread keeps its usage counted, and a fork doesn't count the turns it copied.
 
 The Usage page also shows what Corra spends beside the agents, as estimates from list prices. Each machine a provider
 makes keeps spans of its awake and asleep time in `machine_usage`, with its provider, kind, size, disk and project; a
@@ -1342,16 +1360,17 @@ isn't a turn, so the cost of an average turn leaves it out.
 A thread used after its prompt cache expires reads its whole history again at full price. Each agent's `HarnessInfo`
 records its compact command and how long its cache lasts: Claude's about an hour on a subscription and five minutes with
 an API key, Codex's at least 30 minutes (OpenAI's default for GPT-5.6 and later). OpenCode's depends on the provider and
-Antigravity's isn't published, so neither has one. When on in Settings, the hub sends the compact command to an idle,
-unsettled thread over `compact_over` tokens (default 200,000) shortly before its cache expires, unless its agent's usage
-limit is in force or its machine's runner is waiting to update, and a notice in the thread says so. It leaves sub-threads
-alone, since most are never used again once they're done, and a thread that moved since its last turn, since its new
-folder and project already made its cache useless. The auto-compact
+Antigravity's and Grok Build's aren't published, so none of them has one. When on in Settings, the hub sends the compact
+command to an idle, unsettled thread over `compact_over` tokens (default 200,000) shortly before its cache expires,
+unless its agent's usage limit is in force or its machine's runner is waiting to update, and a notice in the thread says
+so. It leaves sub-threads alone, since most are never used again once they're done, and a thread that moved since its
+last turn, since its new folder and project already made its cache useless. The auto-compact
 setting reaches each agent as `CORRA_AUTO_COMPACT`, and the runner turns it into the agent's own: Claude Code's
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` or `DISABLE_AUTO_COMPACT`, Codex's `model_auto_compact_token_limit`, and OpenCode's
-`compaction.auto` for Off. OpenCode has no setting for a size in tokens, so the runner asks it to compact once a model
-call used that many; OpenCode 1 ignores the size. An agent with no such setting is left as it is. Settings are one typed row (`HubSettings` in
-`crates/corra-proto/src/app.rs`), cached in the hub and changed one field at a time.
+`compaction.auto` for Off. OpenCode and Grok Build have no such setting for a size in tokens, so the runner asks them to
+compact once a model call used that many; OpenCode 1 ignores the size. An agent with no such setting is left as it is.
+Settings are one typed row (`HubSettings` in `crates/corra-proto/src/app.rs`), cached in the hub and changed one field
+at a time.
 
 A thread can follow another in the same or another project: when the followed thread finishes, fails or waits, the
 follower gets a short message. Cross-project follow notes carry status only, without reply text. Each thread has one

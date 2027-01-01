@@ -557,12 +557,11 @@ test('another ChatGPT account signs in with a code, and that can be called off',
     assert.deepEqual(await sent(page, 'sign_in_account'), { op: 'sign_in_account', account: 'team', cancel: true })
   }))
 
-test('GitHub and ChatGPT sign in with a code, which can be called off, and sign out after a yes', () =>
+test('GitHub, ChatGPT and Grok sign in with a code, which can be called off, and sign out after a yes', () =>
   onSettings('accounts', async (page) => {
     const expires_at = Date.now() + 600_000
     const services = [
       {
-        title: 'Services',
         name: 'GitHub',
         asks: { op: 'github_auth' },
         starts: { op: 'github_sign_in' },
@@ -572,20 +571,28 @@ test('GitHub and ChatGPT sign in with a code, which can be called off, and sign 
         signedIn: { t: 'github_auth', auth: { state: 'signed_in', login: 'octo' } },
       },
       {
-        title: 'Agents',
         name: 'Codex',
-        asks: { op: 'chatgpt_auth' },
-        starts: { op: 'chatgpt_sign_in' },
-        cancels: { op: 'chatgpt_cancel_sign_in' },
-        ends: { op: 'chatgpt_sign_out' },
+        asks: { op: 'plan_auth', agent: 'codex' },
+        starts: { op: 'plan_sign_in', agent: 'codex' },
+        cancels: { op: 'plan_cancel_sign_in', agent: 'codex' },
+        ends: { op: 'plan_sign_out', agent: 'codex' },
         code: { state: 'waiting', code: 'CODE-42', url: 'https://chat.test/device', expires_at },
-        signedIn: { t: 'chatgpt_auth', auth: { state: 'signed_in', email: 'octo@mail.test' } },
+        signedIn: { t: 'plan_auth', agent: 'codex', auth: { state: 'signed_in', email: 'octo@mail.test' } },
+      },
+      {
+        name: 'Grok Build',
+        asks: { op: 'plan_auth', agent: 'grok' },
+        starts: { op: 'plan_sign_in', agent: 'grok' },
+        cancels: { op: 'plan_cancel_sign_in', agent: 'grok' },
+        ends: { op: 'plan_sign_out', agent: 'grok' },
+        code: { state: 'waiting', code: 'CODE-42', url: 'https://x.test/device', expires_at },
+        signedIn: { t: 'plan_auth', agent: 'grok', auth: { state: 'signed_in', email: 'octo@mail.test' } },
       },
     ] as const
-    for (const { title, name, asks, starts, cancels, ends, code, signedIn } of services) {
-      assert.deepEqual(await sent(page, asks.op), asks)
+    for (const { asks } of services) assert.deepEqual(await sent(page, asks.op), asks)
+    for (const { name, asks, starts, cancels, ends, code, signedIn } of services) {
       const service = await opened(page, name)
-      const signIn = section(page, title).getByRole('button', { name: 'Sign in', exact: true })
+      const signIn = (name === 'GitHub' ? section(page, 'Services') : service).getByRole('button', { name: 'Sign in', exact: true })
       await refusing(page, starts.op, async (why) => {
         await signIn.click()
         await page.getByText(why).waitFor()

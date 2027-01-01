@@ -420,10 +420,18 @@ pub enum AppCall {
     GithubSignIn,
     GithubCancelSignIn,
     GithubSignOut,
-    ChatgptAuth,
-    ChatgptSignIn,
-    ChatgptCancelSignIn,
-    ChatgptSignOut,
+    PlanAuth {
+        agent: AgentKind,
+    },
+    PlanSignIn {
+        agent: AgentKind,
+    },
+    PlanCancelSignIn {
+        agent: AgentKind,
+    },
+    PlanSignOut {
+        agent: AgentKind,
+    },
     ListProviders,
     PhoneStatus,
     PhoneOpen,
@@ -1465,8 +1473,9 @@ pub enum HubToApp {
         thread: ThreadId,
         term: String,
     },
-    ChatgptAuth {
-        auth: crate::ChatgptSignIn,
+    PlanAuth {
+        agent: AgentKind,
+        auth: crate::PlanSignIn,
     },
     GithubAuth {
         auth: crate::GithubSignIn,

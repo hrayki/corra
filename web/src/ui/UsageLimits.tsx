@@ -13,6 +13,7 @@ import {
   windowPct,
 } from '../lib/usage'
 import type { AgentKind } from '../proto/AgentKind'
+import { PLANS } from '../lib/hub'
 import type { AgentUsage } from '../proto/AgentUsage'
 import type { UsageWindow } from '../proto/UsageWindow'
 import { ago } from '../lib/format'
@@ -28,9 +29,10 @@ const BAR_TONE = { bad: 'bg-bad', warn: 'bg-warn', plain: 'bg-ink/60' }
 
 function emptyText(agent: AgentKind): string {
   const harness = state.harnesses.find((h) => h.kind === agent)
-  if (harness?.protocol !== 'codex_app_server') return `No limits to show yet. ${harness?.name ?? 'It'} reports them only on a plan.`
-  if (state.chatgpt?.state === 'signed_out' || state.chatgpt?.state === 'ended') {
-    return 'Sign in with ChatGPT in Settings › Accounts to see Codex limits here. An API key doesn’t report them.'
+  const plan = state.plans[agent]?.state
+  if (!PLANS[agent]) return `No limits to show yet. ${harness?.name ?? 'It'} reports them only on a plan.`
+  if (plan === 'signed_out' || plan === 'ended') {
+    return `Continue with ${PLANS[agent]} in Settings › Accounts to see ${harness?.name ?? 'its'} limits here. An API key doesn’t report them.`
   }
   return 'No live limit readings available yet.'
 }

@@ -19,11 +19,11 @@ Apps and runners connect to your hub. By default, Corra also connects to:
 | Hub | `themes.corra.build` | themes, when an app opens or you pick one | set `CORRA_THEMES` to a `file://` folder |
 | Hub | `huggingface.co` | the speech model, when someone first dictates or picks another | point `CORRA_SPEECH_MODELS` at a copy |
 | Desktop | `github.com` | the runner, update checks at launch and every 3 hours | `CORRA_RELEASES` |
-| Runner | `downloads.claude.ai`, `registry.npmjs.org`, Antigravity's update server | agents, and hourly checks for newer ones | no setting |
+| Runner | `downloads.claude.ai`, `registry.npmjs.org`, `x.ai`, Antigravity's update server | agents, and hourly checks for newer ones | no setting |
 
 These happen only when you use the feature:
 
-- The hub calls GitHub, OpenAI, OpenCode, Exa or a cloud provider once you add its login or key.
+- The hub calls GitHub, OpenAI, xAI, OpenCode, Exa or a cloud provider once you add its login or key.
 - The hub and runners reach your storage bucket.
 - Notifications go through your browser's push service, which sees the hub's address but not the text.
 - A server you add downloads Ubuntu's base system from `cdimage.ubuntu.com` and packages from its own mirrors.
@@ -34,9 +34,9 @@ Agents connect to their model providers and anywhere else they choose.
 
 ## Telemetry
 
-Corra collects no usage data or crash reports. In your threads it also turns off telemetry in Claude Code, Codex and
-Antigravity, unless you turn it on in **Settings › Agents**. Antigravity's own usage check has no such switch, and
-neither has OpenCode.
+Corra collects no usage data or crash reports. In your threads it also turns off telemetry in Claude Code, Codex, Grok
+Build and Antigravity, unless you turn it on in **Settings › Agents**. Antigravity's own usage check has no such switch,
+and neither has OpenCode.
 
 ## Keys and logins
 
@@ -49,7 +49,7 @@ neither has OpenCode.
 | Bucket keys | hub's environment | no, only 15-minute links | at the provider, then restart |
 | Device sign-ins | hashed on the hub; cookie or unencrypted app storage on the device | on a computer with Desktop | **Settings › Hub** |
 | Agent logins | encrypted | cloud machines; paired computers if you allow it | **Settings › Accounts** |
-| ChatGPT sign-in | encrypted | same, but never the refresh token | **Settings › Accounts** |
+| ChatGPT and Grok sign-ins | encrypted | same, but never the refresh token | **Settings › Accounts** |
 | GitHub sign-in | encrypted | every machine, in `~/.corra/gh`, without the refresh token | **Settings › Accounts** |
 | Cloud and Exa keys | encrypted | no, except Sail's while it builds an image | **Settings › Accounts** |
 | Env vars | encrypted | wherever their project runs, and for up to 24 hours where you allowed a thread one, in `~/.corra/access` | **Settings › Accounts**; **End now** in the thread |
