@@ -5,7 +5,7 @@ import type { AgentKind } from '../proto/AgentKind'
 import type { Choice } from '../proto/Choice'
 import HandPalm from '~glyph/hand-palm'
 import ShieldOff from '~glyph/shield-slash'
-import { closestEffort, findModel, noModeAsCareful, offered, pickerState, type Session } from '../lib/choices'
+import { closestEffort, findModel, offered, pickerState, type Session } from '../lib/choices'
 import { harnessOf, state } from '../lib/state'
 import type { Offer } from '../lib/harness'
 import type { HarnessInfo } from '../proto/HarnessInfo'
@@ -90,7 +90,7 @@ export function SettingsPickers(props: {
           : ''
     const known = there().models ?? []
     return [
-      { heading: to.label, note: why || noModeAsCareful(harness(), st().mode, harnessOf(to.agent)) || place?.note || undefined },
+      { heading: to.label, note: why || place?.note || undefined },
       ...(known.length
         ? known.map((m) => ({
             label: m.name,

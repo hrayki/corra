@@ -2008,6 +2008,34 @@ async fn threads_that_never_asked_in_the_cloud_still_dont_after_bypass_was_split
 }
 
 #[tokio::test]
+async fn a_thread_with_no_mode_keeps_what_it_ran_in_and_the_last_mode_picked_is_forgotten() {
+    let dir = fixture_of("corra-v86.db");
+    let old = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    old.execute_batch(
+        r#"UPDATE threads SET settings = '{"model":"opus"}';
+           DELETE FROM agent_picks;
+           INSERT INTO agent_picks (agent, settings)
+             VALUES ('claude', '{"effort":"high","permission_mode":"default"}');"#,
+    )
+    .unwrap();
+    drop(old);
+    let hub = migrate(dir.path()).await;
+    let threads = hub.db().threads().await.unwrap();
+    assert!(!threads.is_empty());
+    for t in threads {
+        let ran_in = match t.agent {
+            AgentKind::Codex => "agent",
+            AgentKind::Opencode => "build",
+            AgentKind::Claude | AgentKind::Antigravity => "default",
+        };
+        assert_eq!(t.settings.permission_mode.as_deref(), Some(ran_in), "{t:?}");
+    }
+    let pick = hub.pick(AgentKind::Claude).await.unwrap().settings;
+    assert_eq!(pick.effort.as_deref(), Some("high"));
+    assert_eq!(pick.permission_mode, None);
+}
+
+#[tokio::test]
 async fn a_projects_tools_and_packages_become_the_first_lines_of_its_script() {
     let dir = fixture_of("corra-v77.db");
     rusqlite::Connection::open(dir.path().join("corra.db"))

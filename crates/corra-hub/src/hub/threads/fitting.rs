@@ -193,7 +193,7 @@ impl Hub {
         Ok(AgentSettings {
             model: pick.model.clone(),
             effort: pick.effort.as_ref().and(fitted.effort),
-            permission_mode: pick.permission_mode.as_ref().and(fitted.permission_mode),
+            permission_mode: None,
             account: pick.account.clone(),
         })
     }

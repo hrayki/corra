@@ -957,6 +957,7 @@ impl Hub {
             .map(|p| p.settings)
             .unwrap_or_default();
         settings.merge(s);
+        settings.permission_mode = None;
         let settings = self.fit_pick(agent, &settings).await?;
         self.db.write(move |c| -> rusqlite::Result<_> {
             c.execute(

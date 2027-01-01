@@ -201,6 +201,7 @@ const MIGRATIONS: &[Migration] = &[
     servers_agents_rent,
     no_base_images_and_gpt_prices,
     dictated_words_left_alone,
+    modes_stay_in_their_thread,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2677,6 +2678,34 @@ fn dictated_words_left_alone(tx: &Transaction) -> Result<()> {
              PRIMARY KEY (heard, word)
          ) WITHOUT ROWID;",
     )?;
+    Ok(())
+}
+
+fn modes_stay_in_their_thread(tx: &Transaction) -> Result<()> {
+    const USUAL_V86: &str = "json_set(settings, '$.permission_mode',
+        CASE agent WHEN 'codex' THEN 'agent' WHEN 'opencode' THEN 'build' ELSE 'default' END)";
+    const UNSET: &str =
+        "json_valid(settings) AND json_extract(settings, '$.permission_mode') IS NULL";
+    tx.execute_batch(&format!(
+        "UPDATE agent_picks SET settings = json_remove(settings, '$.permission_mode')
+           WHERE json_valid(settings);
+         UPDATE parked_sessions SET settings = {USUAL_V86} WHERE {UNSET};"
+    ))?;
+    let threads: Vec<String> = tx
+        .prepare(&format!(
+            "UPDATE threads SET settings = {USUAL_V86} WHERE {UNSET} RETURNING id"
+        ))?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut n: i64 = tx.query_row("SELECT COALESCE(MAX(n), 0) FROM changes", [], |r| r.get(0))?;
+    for id in threads {
+        n += 1;
+        tx.execute(
+            "INSERT INTO changes(kind, id, n) VALUES ('thread', ?1, ?2)
+             ON CONFLICT(kind, id) DO UPDATE SET n = excluded.n",
+            params![id, n],
+        )?;
+    }
     Ok(())
 }
 

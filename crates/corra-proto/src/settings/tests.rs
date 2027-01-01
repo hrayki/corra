@@ -191,7 +191,7 @@ fn a_custom_mode_is_left_to_its_own_harness_and_counts_as_the_least_access_elsew
 }
 
 #[test]
-fn no_mode_becomes_the_explicit_default_and_another_harness_counts_its_own_default() {
+fn no_mode_becomes_the_explicit_default_also_in_another_harness() {
     let none: [Choice; 0] = [];
     let codex = fitted(
         AgentKind::Codex,
@@ -200,7 +200,8 @@ fn no_mode_becomes_the_explicit_default_and_another_harness_counts_its_own_defau
         &none,
     )
     .unwrap();
-    assert_eq!(codex.settings.permission_mode.as_deref(), Some("agent"));
+    let never_asks = Some(BYPASS_EVERYTHING);
+    assert_eq!(codex.settings.permission_mode.as_deref(), never_asks);
     assert!(codex.changes.is_empty());
     let child = fitted(
         AgentKind::Codex,
@@ -209,7 +210,7 @@ fn no_mode_becomes_the_explicit_default_and_another_harness_counts_its_own_defau
         &none,
     )
     .unwrap();
-    assert_eq!(child.settings.permission_mode.as_deref(), Some("read-only"));
+    assert_eq!(child.settings.permission_mode.as_deref(), never_asks);
 }
 
 #[test]
@@ -242,4 +243,14 @@ fn effort_goes_to_the_nearest_lower_one_the_model_offers_and_models_stay_home() 
     assert_eq!(codex.settings.effort.as_deref(), Some("xhigh"));
     let unknown = fitted(AgentKind::Codex, &asked, AgentKind::Claude, &none).unwrap();
     assert_eq!(unknown.settings.effort.as_deref(), Some("max"));
+}
+
+#[test]
+fn every_harness_starts_in_its_freest_mode_and_has_one_that_asks_first() {
+    for kind in AgentKind::ALL {
+        let h = HarnessInfo::of(kind);
+        let freest = h.modes.iter().rfind(|m| m.access == Some(Access::Full));
+        assert_eq!(Some(h.default_mode.as_str()), freest.map(|m| m.id.as_str()));
+        assert_eq!(access(&h, h.asking_mode().unwrap()), Access::Read);
+    }
 }

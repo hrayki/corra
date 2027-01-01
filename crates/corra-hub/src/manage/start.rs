@@ -55,7 +55,13 @@ async fn settings_for(
     agent: AgentKind,
 ) -> Result<(AgentSettings, Vec<settings::Change>)> {
     let (base, carried) = if agent == caller.agent {
-        (caller.settings.clone(), vec![])
+        let mut same = caller.settings.clone();
+        let harness = HarnessInfo::of(agent);
+        let mode = same.permission_mode.as_deref();
+        if mode.and_then(|m| harness.mode(m)?.access) == Some(settings::Access::Full) {
+            same.permission_mode = Some(harness.default_mode);
+        }
+        (same, vec![])
     } else {
         let f = hub
             .fit_settings(agent, &caller.settings, caller.agent, None)

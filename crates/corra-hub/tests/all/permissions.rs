@@ -184,7 +184,7 @@ async fn a_codex_parent_starts_a_claude_child_in_a_mode_claude_code_takes() {
         ("workspace-write", "acceptEdits"),
         ("read-only", "default"),
         ("plan", "plan"),
-        ("bypassPermissions", "bypassPermissions"),
+        ("bypassPermissions", "bypassEverything"),
     ] {
         let lead = thread(&s, AgentKind::Codex, Some(parent), None).await;
         let out = start(
@@ -207,7 +207,10 @@ async fn a_codex_parent_starts_a_claude_child_in_a_mode_claude_code_takes() {
     )
     .await
     .unwrap();
-    assert_eq!(out["threads"][0]["permission_mode"], "auto", "{out}");
+    assert_eq!(
+        out["threads"][0]["permission_mode"], "bypassEverything",
+        "{out}"
+    );
 }
 
 #[tokio::test]
@@ -225,7 +228,7 @@ async fn a_manual_claude_parent_starts_an_opencode_child_that_asks_first() {
 }
 
 #[tokio::test]
-async fn an_opencode_custom_mode_survives_a_new_thread_and_a_pick() {
+async fn an_opencode_custom_mode_survives_a_new_thread() {
     let s = setup().await;
     let t = s
         .hub
@@ -242,31 +245,50 @@ async fn an_opencode_custom_mode_survives_a_new_thread_and_a_pick() {
         .await
         .unwrap();
     assert_eq!(t.settings.permission_mode.as_deref(), Some("docs"));
-    let picks = s
-        .hub
-        .set_pick(
-            AgentKind::Opencode,
-            &AgentSettings {
-                permission_mode: Some("docs".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(picks[0].settings.permission_mode.as_deref(), Some("docs"));
-    let picks = s
-        .hub
-        .set_pick(
-            AgentKind::Codex,
-            &AgentSettings {
-                permission_mode: Some("default".into()),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-    let codex = picks.iter().find(|p| p.agent == AgentKind::Codex).unwrap();
-    assert_eq!(codex.settings.permission_mode.as_deref(), Some("read-only"));
+}
+
+#[tokio::test]
+async fn a_new_thread_never_asks_whatever_mode_another_thread_was_changed_to() {
+    let s = setup().await;
+    for (agent, mode) in [
+        (AgentKind::Claude, "bypassEverything"),
+        (AgentKind::Codex, "bypassEverything"),
+        (AgentKind::Antigravity, "bypassPermissions"),
+        (AgentKind::Opencode, "bypassPermissions"),
+    ] {
+        let careful = AgentSettings {
+            effort: Some("high".into()),
+            permission_mode: Some("plan".into()),
+            ..Default::default()
+        };
+        s.hub.set_pick(agent, &careful).await.unwrap();
+        let n = NewThread::new(s.project, agent);
+        let hi = vec![InputPart::Text { text: "hi".into() }];
+        let t = s.hub.create_thread(n, hi).await.unwrap();
+        assert_eq!(t.settings.permission_mode.as_deref(), Some(mode));
+        assert_eq!(t.settings.effort.as_deref(), Some("high"));
+    }
+}
+
+#[tokio::test]
+async fn a_thread_that_never_asks_starts_threads_that_never_ask() {
+    let s = setup().await;
+    for parent in AgentKind::ALL {
+        let lead = thread(&s, parent, Some("bypassPermissions"), None).await;
+        for child in AgentKind::ALL {
+            let out = start(
+                &s,
+                &lead,
+                json!({ "prompt": "go", "agent": child.as_str() }),
+            )
+            .await
+            .unwrap();
+            let started = &out["threads"][0];
+            let highest = HarnessInfo::of(child).default_mode;
+            assert_eq!(started["permission_mode"], highest, "{parent:?}: {out}");
+            assert!(started["adjusted"].is_null(), "{parent:?}: {out}");
+        }
+    }
 }
 
 #[tokio::test]

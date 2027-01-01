@@ -345,7 +345,7 @@ fn fit_mode(
     };
     let same = target
         .mode(&id)
-        .filter(|m| m.access.is_some_and(|a| a <= level))
+        .filter(|m| m.access.is_some_and(|a| a <= level && a < Access::Full))
         .filter(|m| !gated(target, m, model) && !missing(m, offered));
     let to = same
         .or_else(|| closest(target, level, model, offered))
@@ -354,6 +354,9 @@ fn fit_mode(
             source: source.clone(),
             mode: from_name.clone(),
         })?;
+    if level == Access::Full && to.access == Some(Access::Full) {
+        return Ok((to.id.clone(), None));
+    }
     let change = Change::Mode {
         from: id.clone(),
         from_name,

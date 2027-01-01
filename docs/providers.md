@@ -113,12 +113,13 @@ Each permission mode has an access level: what it lets the agent do without aski
 
 | Harness     | Read              | Edits        | Workspace        | Reviewed        | Unchecked       | Full                                  |
 | ----------- | ----------------- | ------------ | ---------------- | --------------- | --------------- | ------------------------------------- |
-| Claude Code | **Manual**, Plan  | Accept edits |                  | Auto            |                 | Bypass permissions, Bypass everything |
-| Antigravity | **Default**, Plan | Accept edits |                  | Auto            |                 | Bypass permissions |
-| Codex       | Read-only, Plan   | Accept edits | Workspace access | **Auto review** |                 | Full access, Bypass everything |
-| OpenCode    | Ask first, Plan   | Accept edits |                  |                 | **Build**       | Bypass permissions |
+| Claude Code | Manual, Plan      | Accept edits |                  | Auto            |                 | Bypass permissions, **Bypass everything** |
+| Antigravity | Default, Plan     | Accept edits |                  | Auto            |                 | **Bypass permissions** |
+| Codex       | Read-only, Plan   | Accept edits | Workspace access | Auto review     |                 | Full access, **Bypass everything** |
+| OpenCode    | Ask first, Plan   | Accept edits |                  |                 | Build           | **Bypass permissions** |
 
-The mode in bold is the default. OpenCode's Ask first and Accept edits are Corra's own: its Build agent with permission
+Every new thread starts in the mode in bold, which never asks, also on a paired computer. Another mode picked for a
+thread stays with that thread. OpenCode's Ask first and Accept edits are Corra's own: its Build agent with permission
 rules the runner sets on the session, which its subagents inherit. Those rules and Plan ask before a command unless it
 only reads. The runner decides that from the command itself (`opencode/permissions.rs`), since OpenCode's own patterns
 can't tell `cat a` from `cat a > b`. What your OpenCode config denies stays denied, and what it allows for one command

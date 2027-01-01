@@ -93,7 +93,7 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
     assert_eq!(spawned.settings.effort.as_deref(), Some("high"));
     assert_eq!(
         spawned.settings.permission_mode.as_deref(),
-        Some("bypassPermissions")
+        Some("bypassEverything")
     );
     assert_eq!(hub.follower(spawned_id).await, Some(agy.id));
 
@@ -197,7 +197,7 @@ async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() 
         &AgentSettings {
             model: None,
             effort: Some("max".into()),
-            permission_mode: Some("bypassPermissions".into()),
+            permission_mode: Some("default".into()),
             account: None,
         },
     )
@@ -214,7 +214,7 @@ async fn a_new_thread_in_any_project_starts_with_the_last_pick_for_that_agent() 
     assert_eq!(next.settings.effort.as_deref(), Some("max"));
     assert_eq!(
         next.settings.permission_mode.as_deref(),
-        Some("default"),
+        Some("bypassEverything"),
         "a thread started without a permission mode took the pick's instead of Claude Code's default"
     );
 

@@ -62,8 +62,9 @@ export async function updateSettings(change: SettingChange) {
 }
 
 export function rememberPick(agent: AgentKind, settings: AgentSettings) {
-  if (!hubConnected() || !Object.keys(settings).length) return
-  void call({ op: 'set_pick', agent, settings }).catch((e) => console.warn(`couldn't remember the ${agent} pick`, e))
+  const { permission_mode: _, ...kept } = settings
+  if (!hubConnected() || !Object.keys(kept).length) return
+  void call({ op: 'set_pick', agent, settings: kept }).catch((e) => console.warn(`couldn't remember the ${agent} pick`, e))
 }
 
 export async function refreshCatalogState() {

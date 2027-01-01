@@ -327,10 +327,9 @@ restores only the current one's. Turns from before a switch can't be rewound or 
 uses it: until then `unsaid` keeps the agent that last worked and where it began, so the thread says nothing, isn't
 compacted for the agent it left, and switching back leaves its turns and context as they were. The app hides Fork and
 Rewind on turns before `agent_since`. The menu shows another agent's models with its efforts, marking the model and
-effort last picked for it, and says when it has no mode as careful as the thread's. A new thread uses the same menu. The
-handoff goes in a text block of its own: OpenCode gets it as a synthetic message, and Antigravity and OpenCode 1 get it
-marked for the assistant only. OpenCode 1 reads a slash command from all of a prompt's text, so for these two it waits
-for the first message that isn't a command.
+effort last picked for it. A new thread uses the same menu. The handoff goes in a text block of its own: OpenCode gets it
+as a synthetic message, and Antigravity and OpenCode 1 get it marked for the assistant only. OpenCode 1 reads a slash
+command from all of a prompt's text, so for these two it waits for the first message that isn't a command.
 
 A thread can also start on a fresh temporary cloud machine instead of the project's persistent one. The hub creates it
 for that thread, puts it to sleep when idle like any other, and destroys it once the thread is settled, trashed or
@@ -1164,20 +1163,22 @@ Gemini 4 Hydrogen at low effort, GPT-6 Luna), when it has one. The hub waits 90 
 it asks, and a title never replaces a name the thread got some other way. A throwaway session runs in its own temporary
 folder, which the runner deletes with the session's files afterwards, so it never becomes a thread, is never synced to
 the hub, and never shows among the sessions to bring in; its tokens count in the usage stats under the thread, as a call
-rather than a turn. The app starts it with the model, effort and permission mode last picked for its harness, in any
-project, on any device; the hub keeps one pick per harness and sends changes to every open app.
+rather than a turn. The app starts it with the model and effort last picked for its harness, in any project, on any
+device; the hub keeps one pick per harness and sends changes to every open app. Its permission mode is the harness's
+`default_mode`, the freest it has, unless another is picked for that thread.
 
 The hub fits settings to the thread's harness wherever they come in (a new thread, a message or change with settings, a
 pick, `threads.start`, an imported session) with `corra_proto::settings::fit`, and the thread stores the result. A mode
 the harness offers stays. A mode from another harness becomes the one here with the most access that is still no more
-than the source mode's, by the access levels in `HarnessInfo.modes`; a thread can't start when there is none. An unknown
-mode stays on a harness whose modes can be the user's own (OpenCode's agents), and otherwise counts as the least access.
+than the source mode's, by the access levels in `HarnessInfo.modes`; a thread can't start when there is none. Of two
+with full access it's the `default_mode`, and that change isn't told, since neither holds back. An unknown mode stays on a harness whose modes can be the user's own (OpenCode's agents), and otherwise counts as the least access.
 No mode becomes the harness's `default_mode`. Claude Code's Auto on a model without auto mode becomes Accept edits, as
 does a mode an agent offers only sometimes (`if_offered`, Antigravity's Auto) where the thread's session, or else the
 agent's newest list, doesn't have it, and an effort the model doesn't offer becomes the nearest lower one it does, or
 else its lowest. A thread an agent starts takes the calling thread's effort and permission mode, fitted when it runs
-another agent, and the caller's model only when it runs the same agent; otherwise it takes the pick's model, or the
-agent's default. Each change shows as one notice on the thread, with the next message when the thread was idle, and
+another agent. From any mode with full access it starts in its own `default_mode`, so it never stops to ask when the
+thread that started it doesn't. It takes the caller's model only when it runs the same agent; otherwise it takes the
+pick's model, or the agent's default. Each change shows as one notice on the thread, with the next message when the thread was idle, and
 `threads.start` lists them in its result. The runner fails a turn whose mode its harness doesn't offer, and says so,
 except for an `if_offered` mode, which it lowers the same way.
 

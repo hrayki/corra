@@ -77,7 +77,7 @@ pub(super) fn refused(st: &State, mode: Option<&str>) -> Option<String> {
     }
     let mut offered: Vec<String> = st.choices.mode_list().into_iter().map(|c| c.id).collect();
     if st.choices.mode_ids().is_empty() {
-        offered.push(harness.default_mode.clone());
+        offered.extend(harness.asking_mode().map(String::from));
     }
     corra_proto::settings::refusal(&harness, &mode, &offered)
 }

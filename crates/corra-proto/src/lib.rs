@@ -399,11 +399,9 @@ fn base(kind: AgentKind) -> HarnessInfo {
 
 impl HarnessInfo {
     pub fn asking_mode(&self) -> Option<&str> {
-        let asks = |c: &&Choice| c.access == Some(settings::Access::Read);
-        let own = self.modes.iter().filter(asks);
-        own.clone()
-            .find(|c| c.id == self.default_mode)
-            .or_else(|| own.clone().find(|c| c.id != "plan"))
+        self.modes
+            .iter()
+            .find(|c| c.access == Some(settings::Access::Read) && c.id != "plan")
             .map(|c| c.id.as_str())
     }
 
@@ -448,7 +446,7 @@ impl HarnessInfo {
                         ..mode(settings::BYPASS_EVERYTHING, "Bypass everything", Full)
                     },
                 ],
-                default_mode: "default".into(),
+                default_mode: settings::BYPASS_EVERYTHING.into(),
                 efforts: ["low", "medium", "high", "xhigh", "max"]
                     .map(String::from)
                     .to_vec(),
@@ -483,7 +481,7 @@ impl HarnessInfo {
                     },
                     mode("bypassPermissions", "Bypass permissions", Full),
                 ],
-                default_mode: "default".into(),
+                default_mode: "bypassPermissions".into(),
                 sign_in_again: "Sign in to it again on this machine, or check its Gemini API key in Settings › Accounts.".into(),
                 ..base
             },
@@ -524,7 +522,7 @@ impl HarnessInfo {
                         ..mode(settings::BYPASS_EVERYTHING, "Bypass everything", Full)
                     },
                 ],
-                default_mode: "agent".into(),
+                default_mode: settings::BYPASS_EVERYTHING.into(),
                 ..base
             },
             AgentKind::Opencode => HarnessInfo {
@@ -556,7 +554,7 @@ impl HarnessInfo {
                     mode("plan", "Plan", Read),
                     mode("bypassPermissions", "Bypass permissions", Full),
                 ],
-                default_mode: "build".into(),
+                default_mode: "bypassPermissions".into(),
                 sign_in_again: "Check its key in Settings › Accounts.".into(),
                 custom_modes: true,
                 ..base

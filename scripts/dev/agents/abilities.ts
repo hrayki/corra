@@ -35,11 +35,6 @@ const mode = (lab: Lab, agent: AgentKind, ...wanted: Access[]): string => {
   return pick.id;
 };
 
-const freest = (lab: Lab, agent: AgentKind) => ({
-  permission_mode: lab.harness(agent).modes.findLast((m) => m.access === "full")
-    ?.id,
-});
-
 const free = (lab: Lab, agent: AgentKind) => ({
   permission_mode: mode(lab, agent, "full"),
 });
@@ -295,9 +290,9 @@ export const ABILITIES: Ability[] = [
     },
   },
   {
-    name: "never asks in its freest mode",
+    name: "never asks in a new thread",
     run: async (lab, agent) => {
-      const t = await lab.talk(agent, freest(lab, agent), "say Ready.");
+      const t = await lab.talk(agent, {}, "say Ready.");
       await t.over();
       const [gone, hook] = ["gone", ".git/hooks/pre-commit"].map((f) =>
         path.join(lab.notes(agent), f),

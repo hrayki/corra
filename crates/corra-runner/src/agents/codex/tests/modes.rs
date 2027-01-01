@@ -28,13 +28,13 @@ fn failures(events: &[AgentOut]) -> usize {
 }
 
 #[tokio::test]
-async fn no_mode_runs_auto_review_every_turn_names_the_reviewer_and_a_resumed_one_the_rules() {
+async fn every_turn_names_its_reviewer_and_a_resumed_one_the_rules() {
     for resume in [None, Some("thread-1".to_string())] {
         let mut rig = start(
             "numbered",
             key(),
             |s| {
-                s.settings.permission_mode = None;
+                s.settings.permission_mode = Some("agent".into());
                 s.resume_session = resume.clone();
                 s.rules = "Rules as they are now".into();
             },

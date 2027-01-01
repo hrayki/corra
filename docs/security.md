@@ -120,8 +120,10 @@ GitHub Actions may run it with the repo's secrets or let it write to main.
 - **Manager project:** every repo without the guard, your GitHub account, and every project, machine and thread. It
   can't read a saved env var directly, but it can attach one to a project and read it there.
 
-Permission modes decide what an agent asks first, and OpenCode's default runs commands without asking. Corra doesn't
-protect against prompt injection, a hostile repo, your cloud provider or a compromised hub.
+Permission modes decide what an agent asks first. New threads start in their agent's mode that never asks, also on a
+paired computer, so pick a stricter one before the first message of a thread that should ask. Only a thread started on a
+computer you lent always asks. Corra doesn't protect against prompt injection, a hostile repo, your cloud provider or a
+compromised hub.
 
 ## What is kept
 

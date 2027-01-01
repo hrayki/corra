@@ -188,7 +188,7 @@ impl Hub {
                 t.agent.name()
             );
         }
-        let (carried, freer) = self.carried_over(agent, &t).await?;
+        let carried = self.carried_over(agent, &t).await?;
         let mut wanted = carried.settings;
         wanted.merge(&settings);
         let changes: Vec<Change> = carried
@@ -203,11 +203,7 @@ impl Hub {
         let fitted = self.fit_after(agent, wanted, changes, None).await?;
         let (from, next) = (t.agent, fitted.settings.clone());
         let left = serde_json::to_string(&t.settings)?;
-        let mut said: Vec<String> = freer
-            .filter(|_| settings.permission_mode.is_none())
-            .into_iter()
-            .collect();
-        said.extend(fitted.notices());
+        let said = fitted.notices();
         self.db
             .write(move |tx| -> rusqlite::Result<()> {
                 let id = thread.to_string();
@@ -311,34 +307,11 @@ impl Hub {
         Ok(left.map(|s| serde_json::from_str(&s)).transpose()?)
     }
 
-    async fn carried_over(
-        &self,
-        agent: AgentKind,
-        t: &Thread,
-    ) -> Result<(settings::Fitted, Option<String>)> {
-        if let Some(left) = self.left_with(t.id, agent).await? {
-            return Ok((self.fit_settings(agent, &left, agent, None).await?, None));
+    async fn carried_over(&self, agent: AgentKind, t: &Thread) -> Result<settings::Fitted> {
+        match self.left_with(t.id, agent).await? {
+            Some(left) => self.fit_settings(agent, &left, agent, None).await,
+            None => self.fit_settings(agent, &t.settings, t.agent, None).await,
         }
-        let e = match self.fit_settings(agent, &t.settings, t.agent, None).await {
-            Ok(fitted) => return Ok((fitted, None)),
-            Err(e) => e,
-        };
-        let new = agent.harness();
-        let usual = AgentSettings {
-            permission_mode: Some(new.default_mode.clone()),
-            effort: t.settings.effort.clone(),
-            ..Default::default()
-        };
-        let fitted = self.fit_settings(agent, &usual, agent, None).await?;
-        tracing::info!(thread = %t.id, "switched to the new agent's usual mode: {e:#}");
-        let mode = new
-            .mode(&new.default_mode)
-            .map_or(new.default_mode.clone(), |m| m.name.clone());
-        let said = format!(
-            "Runs in {mode}, because {} has no mode as careful as the one before.",
-            new.name
-        );
-        Ok((fitted, Some(said)))
     }
 
     pub(super) async fn start_over(&self, thread: ThreadId) -> Result<()> {

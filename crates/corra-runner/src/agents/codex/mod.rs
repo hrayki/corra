@@ -312,7 +312,7 @@ pub(super) struct Policy {
 
 fn mode_policy(permission_mode: Option<&str>) -> Option<Policy> {
     let codex = corra_proto::HarnessInfo::of(corra_proto::AgentKind::Codex);
-    let (approval, sandbox, reviewer) = match permission_mode.unwrap_or(&codex.default_mode) {
+    let (approval, sandbox, reviewer) = match permission_mode.or(codex.asking_mode())? {
         "bypassPermissions" => ("never", "danger-full-access", "user"),
         BYPASS_EVERYTHING => ("on-request", "danger-full-access", "user"),
         "agent" => ("on-request", "workspace-write", "auto_review"),

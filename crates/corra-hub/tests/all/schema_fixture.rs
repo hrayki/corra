@@ -876,19 +876,7 @@ async fn stored_modes_move_onto_ones_their_harness_offers() {
     .map(|(t, m)| (t.to_string(), Some(m.to_string())))
     .collect();
     assert_eq!(modes_by_title(&hub).await, want);
-    let picked = |picks: Vec<AgentPick>| -> Vec<(AgentKind, Option<String>)> {
-        picks
-            .into_iter()
-            .map(|p| (p.agent, p.settings.permission_mode))
-            .collect()
-    };
-    assert_eq!(
-        picked(hub.picks().await),
-        [
-            (AgentKind::Antigravity, Some("acceptEdits".into())),
-            (AgentKind::Claude, None),
-            (AgentKind::Codex, Some("read-only".into())),
-            (AgentKind::Opencode, Some("docs".into())),
-        ]
-    );
+    let picks = hub.picks().await;
+    assert_eq!(picks.len(), 4);
+    assert!(picks.iter().all(|p| p.settings.permission_mode.is_none()));
 }
