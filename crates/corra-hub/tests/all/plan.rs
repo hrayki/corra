@@ -938,7 +938,7 @@ async fn a_grok_plan_signs_in_with_a_code_and_machines_get_its_token_but_never_a
         .unwrap();
     assert!(again.token.ends_with(".1"));
 
-    usage::poll(&hub, Some(AgentKind::Grok), false).await;
+    usage::poll(&hub, Some(AgentKind::Grok), usage::Why::Opened).await;
     let weekly = loop {
         if let Some(u) = usage::load(&hub, AgentKind::Grok, now_ms()).await
             && let Some(w) = u.windows.first()

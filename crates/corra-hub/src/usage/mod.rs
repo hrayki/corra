@@ -22,7 +22,31 @@ const SAME_WINDOW_TOLERANCE_MS: i64 = 5 * 60 * 1000;
 pub(crate) const DURING_TURNS_MS: i64 = 5 * 60 * 1000;
 pub(crate) const ON_OPEN_MS: i64 = 60 * 1000;
 
-type Poll = fn(&HubRef, bool) -> futures_util::future::BoxFuture<'_, ()>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    DuringTurns,
+    Opened,
+    LimitHit,
+}
+
+impl Why {
+    fn gap(self) -> i64 {
+        match self {
+            Why::DuringTurns => DURING_TURNS_MS,
+            Why::Opened => ON_OPEN_MS,
+            Why::LimitHit => 0,
+        }
+    }
+
+    async fn run(self, reading: impl Future<Output = ()> + Send + 'static) {
+        let reading = tokio::spawn(reading);
+        if self == Why::LimitHit {
+            reading.await.ok();
+        }
+    }
+}
+
+type Poll = fn(&HubRef, Why) -> futures_util::future::BoxFuture<'_, ()>;
 
 const POLLS: [(AgentKind, Poll); 4] = [
     (AgentKind::Antigravity, antigravity::check),
@@ -31,10 +55,10 @@ const POLLS: [(AgentKind, Poll); 4] = [
     (AgentKind::Opencode, opencode::check),
 ];
 
-pub async fn poll(hub: &HubRef, agent: Option<AgentKind>, during_turns: bool) {
+pub async fn poll(hub: &HubRef, agent: Option<AgentKind>, why: Why) {
     for (polled, check) in POLLS {
         if agent.is_none_or(|a| a == polled) {
-            check(hub, during_turns).await;
+            check(hub, why).await;
         }
     }
 }
@@ -267,6 +291,22 @@ pub async fn record_limit_hit(hub: &Hub, t: &Thread, resets_at: Option<i64>, err
     .await;
 }
 
+pub async fn limit_resets_at(hub: &HubRef, t: &Thread) -> Option<i64> {
+    let (_, check) = POLLS.iter().find(|(polled, _)| *polled == t.agent)?;
+    let asked = now_ms();
+    check(hub, Why::LimitHit).await;
+    let reading = load_for(hub, t, t.agent, now_ms()).await?;
+    if reading.updated_at < asked {
+        return None;
+    }
+    reading
+        .windows
+        .iter()
+        .filter(|w| w.blocked)
+        .filter_map(|w| w.resets_at)
+        .max()
+}
+
 pub async fn note_turn_completed(hub: &Hub, t: &Thread) {
     let account = hub.thread_account(t, t.agent).await;
     change_stored(hub, t.agent, account, |current| {
@@ -288,7 +328,7 @@ pub async fn note_turn_completed(hub: &Hub, t: &Thread) {
 }
 
 pub async fn refresh_for(hub: &HubRef, agent: Option<AgentKind>) -> Vec<AgentUsage> {
-    poll(hub, agent, false).await;
+    poll(hub, agent, Why::Opened).await;
     let now = now_ms();
     let mut out = Vec::new();
     match agent {

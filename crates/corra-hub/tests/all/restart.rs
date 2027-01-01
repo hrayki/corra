@@ -490,12 +490,12 @@ async fn antigravity_usage_is_read_from_a_working_machine() {
     t.status = ThreadStatus::Running;
     hub.db().insert_thread(&t).await.unwrap();
     let (mut ws, _) = connect(&rig, &url, vec![]).await;
-    corra_hub::usage::antigravity::check(&hub, true).await;
+    corra_hub::usage::antigravity::check(&hub, corra_hub::usage::Why::DuringTurns).await;
     hub.set_thread_status(t.id, ThreadStatus::Running)
         .await
         .unwrap();
 
-    corra_hub::usage::antigravity::check(&hub, true).await;
+    corra_hub::usage::antigravity::check(&hub, corra_hub::usage::Why::DuringTurns).await;
     let id = loop {
         if let HubMsg::Request {
             id,

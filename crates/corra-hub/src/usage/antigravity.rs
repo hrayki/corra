@@ -1,9 +1,9 @@
 use corra_proto::AgentKind;
 use futures_util::future::BoxFuture;
 
-use super::machines;
+use super::{Why, machines};
 use crate::hub::HubRef;
 
-pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
-    machines::check(hub, during_turns, AgentKind::Antigravity, "gemini.api_key")
+pub fn check(hub: &HubRef, why: Why) -> BoxFuture<'_, ()> {
+    machines::check(hub, why, AgentKind::Antigravity, "gemini.api_key")
 }

@@ -29,7 +29,7 @@ pub fn on_plan_login(me: std::sync::Weak<Hub>) {
             tokio::spawn(async move {
                 let Some(hub) = me.upgrade() else { return };
                 crate::usage::login_changed(&hub, agent).await;
-                crate::usage::poll(&hub, Some(agent), false).await;
+                crate::usage::poll(&hub, Some(agent), crate::usage::Why::Opened).await;
             });
         });
     }
@@ -98,7 +98,7 @@ pub async fn spawn(hub: Arc<Hub>) {
         }
     });
     every(&hub, Duration::ZERO, soon, |hub| async move {
-        crate::usage::poll(&hub, None, true).await;
+        crate::usage::poll(&hub, None, crate::usage::Why::DuringTurns).await;
     });
     every(&hub, Duration::ZERO, soon, |hub| async move {
         crate::github_auth::keep_fresh(&hub).await;

@@ -5,12 +5,12 @@ use corra_proto::{AgentKind, UsageWindow};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use super::{accounts, plans};
+use super::{Why, accounts, plans};
 use crate::hub::HubRef;
 use crate::plan::{Plan, PlanCredentials, Service};
 
-pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
-    plans::check(hub, during_turns, Service::Chatgpt, "chatgpt-usage", load)
+pub fn check(hub: &HubRef, why: Why) -> BoxFuture<'_, ()> {
+    plans::check(hub, why, Service::Chatgpt, "chatgpt-usage", load)
 }
 
 fn account_of(credentials: &PlanCredentials) -> Result<String> {

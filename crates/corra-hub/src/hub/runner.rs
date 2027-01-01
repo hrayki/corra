@@ -498,6 +498,9 @@ impl Hub {
                     && let Ok(Some(t)) = self.db.thread(thread).await
                 {
                     crate::usage::record_limit_hit(self, &t, None, error.as_deref()).await;
+                    if let Some(hub) = self.me() {
+                        crate::schedule::plan_continue_once_known(hub, t);
+                    }
                 }
                 self.note_context(thread).await;
             }

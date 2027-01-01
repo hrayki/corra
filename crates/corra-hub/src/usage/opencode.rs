@@ -3,7 +3,7 @@ use corra_proto::{AgentKind, AgentUsage, ThreadStatus, UsageWindow, now_ms};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use super::{DURING_TURNS_MS, ON_OPEN_MS, accounts, ingest_usage, parse_rfc3339_ms};
+use super::{Why, accounts, ingest_usage, parse_rfc3339_ms};
 use crate::hub::HubRef;
 
 pub const GO_USAGE: &str = "https://opencode.ai/inference/go/v1/usage";
@@ -15,7 +15,7 @@ const WINDOWS: [(&str, &str, &str); 3] = [
     ("monthly", "monthly", "Go · Monthly"),
 ];
 
-pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
+pub fn check(hub: &HubRef, why: Why) -> BoxFuture<'_, ()> {
     Box::pin(async move {
         let Some(key) = hub
             .secrets()
@@ -27,20 +27,15 @@ pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
         else {
             return;
         };
-        if during_turns && !working(hub).await {
+        if why == Why::DuringTurns && !working(hub).await {
             return;
         }
-        let gap = if during_turns {
-            DURING_TURNS_MS
-        } else {
-            ON_OPEN_MS
-        };
-        if !hub.claim_usage_check(AgentKind::Opencode, now_ms(), gap) {
+        if !hub.claim_usage_check(AgentKind::Opencode, now_ms(), why.gap()) {
             return;
         }
         let hub = hub.clone();
-        tokio::spawn(async move {
-            match fetch(hub.http(), GO_USAGE, key.trim()).await {
+        why.run(async move {
+            match fetch(hub.http(), &hub.go_usage(), key.trim()).await {
                 Ok(Some(windows)) => {
                     ingest_usage(
                         &hub,
@@ -61,7 +56,8 @@ pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
                 Ok(None) => tracing::debug!("the OpenCode key has no OpenCode Go plan"),
                 Err(e) => tracing::debug!("checking OpenCode Go's usage failed: {e:#}"),
             }
-        });
+        })
+        .await;
     })
 }
 

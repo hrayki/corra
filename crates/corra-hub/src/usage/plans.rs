@@ -2,7 +2,7 @@ use anyhow::Result;
 use corra_proto::{AgentKind, AgentUsage, ThreadStatus, UsageWindow, now_ms};
 use futures_util::future::BoxFuture;
 
-use super::{DURING_TURNS_MS, ON_OPEN_MS, ingest_usage};
+use super::{Why, ingest_usage};
 use crate::hub::HubRef;
 use crate::plan::{Plan, Service};
 
@@ -10,7 +10,7 @@ pub type Load = fn(HubRef, Plan) -> BoxFuture<'static, Result<(String, Vec<Usage
 
 pub fn check<'a>(
     hub: &'a HubRef,
-    during_turns: bool,
+    why: Why,
     service: Service,
     source: &'static str,
     load: Load,
@@ -26,20 +26,15 @@ pub fn check<'a>(
         if sign_ins.is_empty() {
             return;
         }
-        if during_turns && !working(hub, agent).await {
+        if why == Why::DuringTurns && !working(hub, agent).await {
             return;
         }
-        let gap = if during_turns {
-            DURING_TURNS_MS
-        } else {
-            ON_OPEN_MS
-        };
-        if !hub.claim_usage_check(agent, now_ms(), gap) {
+        if !hub.claim_usage_check(agent, now_ms(), why.gap()) {
             return;
         }
         for plan in sign_ins {
             let hub = hub.clone();
-            tokio::spawn(async move {
+            why.run(async move {
                 match load(hub.clone(), plan).await {
                     Ok((account, windows)) => {
                         let usage = AgentUsage {
@@ -56,7 +51,8 @@ pub fn check<'a>(
                     }
                     Err(e) => tracing::debug!("checking {}'s usage failed: {e:#}", agent.name()),
                 }
-            });
+            })
+            .await;
         }
     })
 }

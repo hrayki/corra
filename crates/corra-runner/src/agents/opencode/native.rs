@@ -14,6 +14,7 @@ use super::permissions::{self, BUILD, agent_of};
 use super::server::{Heard, Link, Refused, part};
 use super::{Opencode, REFUSED, SIGN_IN, past};
 use crate::agents::acp::effort_for;
+use crate::agents::antigravity::parse_rfc3339_ms;
 use crate::agents::child::{EndedTurn, GaveUp, stopped, with_output};
 use crate::agents::session::{Asks, Turns, Work};
 use crate::agents::{Listed, Message, SessionCmd, SessionCtx, SessionLost, mcp};
@@ -845,6 +846,14 @@ pub(super) fn resets_at(error: &Value) -> Option<i64> {
         || error["type"]
             .as_str()
             .is_some_and(|t| t.contains("limit") || t.contains("quota"));
-    let wait = error["retryAfterMs"].as_i64().filter(|w| *w > 0)?;
-    limited.then(|| now_ms() + wait)
+    if !limited {
+        return None;
+    }
+    let waits = error["retryAfterMs"].as_i64().filter(|w| *w > 0);
+    waits.map(|w| now_ms() + w).or_else(|| {
+        let body: Value = serde_json::from_str(error["response"]["body"].as_str()?).ok()?;
+        [&body["metadata"]["resetsAt"], &body["error"]["resetsAt"]]
+            .into_iter()
+            .find_map(|at| parse_rfc3339_ms(at.as_str()?))
+    })
 }

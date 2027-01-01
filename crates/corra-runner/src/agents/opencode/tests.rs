@@ -465,3 +465,24 @@ async fn a_turn_that_needs_a_sign_in_waits_for_it_and_then_goes_on() {
     lab.oc.tell("session.execution.succeeded", json!({}));
     assert_eq!(lab.ended().await, TurnOutcome::Completed);
 }
+
+#[test]
+fn a_go_limit_says_when_it_resets_from_the_wait_or_from_the_servers_answer() {
+    let limit = |more: serde_json::Value| {
+        let mut error = json!({ "type": "provider.go-limit", "status": 429,
+            "message": "OpenCode Go weekly usage limit reached. Switch to a free model." });
+        for (k, v) in more.as_object().unwrap() {
+            error[k] = v.clone();
+        }
+        super::native::resets_at(&error)
+    };
+    let body = r#"{"type":"error","error":{"type":"GoUsageLimitError","message":"Go usage limit exceeded"},"metadata":{"workspace":"wrk_1","limitName":"weekly","product":"go","resetsAt":"2099-01-05T00:00:00Z"}}"#;
+    let before = now_ms();
+    let waited = limit(json!({ "retryAfterMs": 120_000, "response": { "body": body } })).unwrap();
+    assert!((before + 120_000..=now_ms() + 120_000).contains(&waited));
+    assert_eq!(
+        limit(json!({ "response": { "body": body } })),
+        Some(4_071_254_400_000)
+    );
+    assert_eq!(limit(json!({})), None);
+}

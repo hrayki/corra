@@ -1317,9 +1317,11 @@ with no reset time shows as Limited only when the same classifier calls it a usa
 pause doesn't count.
 
 A turn that hits a usage limit fails with the reset time, and a minute after the reset the hub tells the thread to
-continue, at most twice in a row, unless the thread was settled or trashed meanwhile. With **Resume after a usage
-limit** off in Settings › Threads, the hub plans no continues and drops any already planned within 30 seconds. Usage
-comes from each harness: Claude Code's rate-limit headers through a local proxy in the runner, Antigravity's
+continue, at most twice in a row, unless the thread was settled or trashed meanwhile. When the agent gives no time, as
+OpenCode does for some OpenCode Go limits, the hub reads that account's usage at once and plans for the last reset among
+its full windows, unless a new turn started meanwhile. Without such a reading, as for OpenCode signed in on the machine
+itself, the thread waits for you. With **Resume after a usage limit** off in Settings › Threads, the hub plans no
+continues and drops any already planned within 30 seconds. Usage comes from each harness: Claude Code's rate-limit headers through a local proxy in the runner, Antigravity's
 `agy /usage`, OpenCode Go's `https://opencode.ai/inference/go/v1/usage` (with the OpenCode key), and Codex's
 `https://chatgpt.com/backend-api/wham/usage` (with the hub's ChatGPT sign-in) every five minutes while a thread of
 theirs works and when the usage panel in the sidebar opens, Grok's `https://cli-chat-proxy.grok.com/v1/billing` the same

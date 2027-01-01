@@ -440,6 +440,24 @@ export const ABILITIES: Ability[] = [
     },
   },
   {
+    name: "says when an OpenCode Go limit resets",
+    alone: true,
+    without: {
+      antigravity: "can't run on OpenCode Go",
+      claude: "can't run on OpenCode Go",
+      codex: "can't run on OpenCode Go",
+      grok: "can't run on OpenCode Go",
+    },
+    run: async (lab, agent) => {
+      const resets = "2099-01-05T00:00:00.000Z";
+      const t = await lab.talk(agent, {}, `go limit ${resets}`);
+      const end = await until("the turn ends", () => t.ends[0]);
+      assert.equal(end.outcome, "failed");
+      assert.match(end.error ?? "", /OpenCode Go weekly usage limit reached/);
+      assert.equal(Number(end.resets_at), Date.parse(resets));
+    },
+  },
+  {
     name: "asks you what a tool of yours wants to know",
     without: { antigravity: "answers it with no by itself, without a word" },
     run: async (lab, agent) => {

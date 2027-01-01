@@ -3,7 +3,7 @@ use corra_proto::{AgentKind, AgentUsage, MachineId, ThreadStatus, now_ms};
 use futures_util::future::BoxFuture;
 
 use super::accounts::of_machine;
-use super::{DURING_TURNS_MS, ON_OPEN_MS, ingest_usage};
+use super::{Why, ingest_usage};
 use crate::hub::{Hub, HubRef};
 
 async fn machine_of(hub: &Hub, agent: AgentKind, working_only: bool) -> Option<MachineId> {
@@ -29,7 +29,7 @@ async fn machine_of(hub: &Hub, agent: AgentKind, working_only: bool) -> Option<M
 
 pub fn check<'a>(
     hub: &'a HubRef,
-    during_turns: bool,
+    why: Why,
     agent: AgentKind,
     key: &'static str,
 ) -> BoxFuture<'a, ()> {
@@ -44,19 +44,14 @@ pub fn check<'a>(
         if api_key {
             return;
         }
-        let Some(machine) = machine_of(hub, agent, during_turns).await else {
+        let Some(machine) = machine_of(hub, agent, why == Why::DuringTurns).await else {
             return;
         };
-        let gap = if during_turns {
-            DURING_TURNS_MS
-        } else {
-            ON_OPEN_MS
-        };
-        if !hub.claim_usage_check(agent, now_ms(), gap) {
+        if !hub.claim_usage_check(agent, now_ms(), why.gap()) {
             return;
         }
         let hub = hub.clone();
-        tokio::spawn(async move {
+        why.run(async move {
             let asked = RunnerRequest::AgentUsage { agent };
             match hub
                 .runner_request(machine, asked)
@@ -68,6 +63,7 @@ pub fn check<'a>(
                 }
                 Err(e) => tracing::debug!("checking {}'s usage failed: {e:#}", agent.name()),
             }
-        });
+        })
+        .await;
     })
 }

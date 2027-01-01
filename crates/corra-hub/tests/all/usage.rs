@@ -5,7 +5,8 @@ use corra_hub::secrets::Secrets;
 use corra_hub::usage::{self, accounts};
 use corra_proto::app::HubToApp;
 use corra_proto::{
-    AgentKind, AgentUsage, Event, Thread, ThreadStatus, TurnOutcome, UsageWindow, new_id, now_ms,
+    AgentKind, AgentSettings, AgentUsage, Event, Thread, ThreadStatus, TurnOutcome, UsageWindow,
+    new_id, now_ms,
 };
 use serde_json::json;
 
@@ -1057,4 +1058,75 @@ async fn stored_token_counts_and_context_move_to_the_shared_meaning() {
         "a lifetime total kept as the context size would compact the thread at once"
     );
     assert_eq!(context(&claude).await, Some(23_400_000));
+}
+
+#[tokio::test]
+async fn an_opencode_go_limit_without_a_time_continues_once_the_full_window_resets() {
+    use corra_hub::schedule::planned_continue;
+    const LIMIT: &str = "OpenCode Go weekly usage limit reached. Switch to a free model, or turn on Extra Usage on the Go page in OpenCode Console to keep going.";
+    let asked = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let go_on = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let app = axum::Router::new().route("/usage", {
+        let (asked, go_on) = (asked.clone(), go_on.clone());
+        axum::routing::get(move || async move {
+            asked.add_permits(1);
+            go_on.acquire().await.unwrap().forget();
+            r#"{"usage":{"rolling":{"status":"ok","percent":30,"resetsAt":"2099-01-01T05:00:00.000Z"},"weekly":{"status":"rate-limited","percent":100,"resetsAt":"2099-01-05T00:00:00.000Z"},"monthly":{"status":"ok","percent":50,"resetsAt":"2099-02-01T00:00:00.000Z"}}}"#
+        })
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/usage", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let (_dir, hub) = test_hub().await;
+    hub.set_go_usage(url);
+    hub.secrets()
+        .set("opencode.api_key", "go-key")
+        .await
+        .unwrap();
+    let start = |thread, turn: &'static str| {
+        let event = Event::TurnStarted {
+            turn: turn.into(),
+            input: vec![],
+            settings: AgentSettings::default(),
+            cause: None,
+        };
+        let hub = hub.clone();
+        async move { hub.append(thread, None, now_ms(), event).await.unwrap() }
+    };
+    let hit = |thread, turn: &'static str| {
+        let event = Event::TurnCompleted {
+            turn: turn.into(),
+            outcome: TurnOutcome::Failed,
+            usage: None,
+            error: Some(LIMIT.into()),
+            anchor: None,
+            resets_at: None,
+            summary: None,
+            session_lost: false,
+        };
+        let hub = hub.clone();
+        async move { hub.append(thread, None, now_ms(), event).await.unwrap() }
+    };
+
+    let (waits, moved_on) = (opencode_thread(&hub).await, opencode_thread(&hub).await);
+    start(moved_on, "a").await;
+    hit(moved_on, "a").await;
+    asked.acquire().await.unwrap().forget();
+    start(moved_on, "b").await;
+    start(waits, "a").await;
+    hit(waits, "a").await;
+    asked.acquire().await.unwrap().forget();
+    go_on.add_permits(2);
+
+    super::servers::until(|| async { planned_continue(&hub, waits).await.is_some() }).await;
+    assert_eq!(
+        planned_continue(&hub, waits).await,
+        usage::parse_rfc3339_ms("2099-01-05T00:00:00Z"),
+        "planned for a window that isn't full"
+    );
+    assert_eq!(
+        planned_continue(&hub, moved_on).await,
+        None,
+        "planned over a turn that had started meanwhile"
+    );
 }

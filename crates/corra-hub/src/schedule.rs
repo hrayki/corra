@@ -14,25 +14,47 @@ pub fn auto_resume(hub: &Hub) -> bool {
     hub.settings().auto_resume
 }
 
-async fn set_continue(db: &Db, thread: ThreadId, resets_at: Option<i64>) -> Result<()> {
-    db.write(move |c| -> rusqlite::Result<()> {
+async fn set_continue(
+    db: &Db,
+    thread: ThreadId,
+    resets_at: Option<i64>,
+    unless_turn_after: Option<i64>,
+) -> Result<bool> {
+    db.write(move |c| -> rusqlite::Result<bool> {
         let n = c.execute(
-            "UPDATE threads SET limit_resets_at = ?2, resume_off = 0 WHERE id = ?1",
-            params![thread.to_string(), resets_at],
+            "UPDATE threads SET limit_resets_at = ?2, resume_off = 0 WHERE id = ?1 AND (?3 IS NULL OR NOT EXISTS
+               (SELECT 1 FROM events WHERE thread = ?1 AND seq > ?3 AND kind = 'turn_started'))",
+            params![thread.to_string(), resets_at, unless_turn_after],
         )?;
         if n > 0 {
             corra_core::changes::note(c, corra_core::changes::ChangeKind::Thread, thread)?;
         }
-        Ok(())
+        Ok(n > 0)
     })
     .await
 }
 
+pub fn plan_continue_once_known(hub: HubRef, t: Thread) {
+    tokio::spawn(async move {
+        if let Some(at) = crate::usage::limit_resets_at(&hub, &t).await {
+            plan(&hub, t.id, at, Some(t.last_seq)).await;
+        }
+    });
+}
+
 pub async fn plan_continue(hub: &Hub, thread: ThreadId, resets_at: i64) {
+    plan(hub, thread, resets_at, None).await;
+}
+
+async fn plan(hub: &Hub, thread: ThreadId, resets_at: i64, unless_turn_after: Option<i64>) {
     if resets_at > now_ms() && tries(hub, thread).await < MAX_TRIES && auto_resume(hub) {
-        if let Err(e) = set_continue(hub.db(), thread, Some(resets_at)).await {
-            tracing::warn!(%thread, "couldn't plan to continue after the usage limit: {e:#}");
-            return;
+        match set_continue(hub.db(), thread, Some(resets_at), unless_turn_after).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                tracing::warn!(%thread, "couldn't plan to continue after the usage limit: {e:#}");
+                return;
+            }
         }
         hub.set_live_status(
             thread,
@@ -234,7 +256,7 @@ pub async fn continue_limited(hub: &HubRef, now: i64) -> Result<()> {
         if let Err(e) = hub.send(thread, input, None, false).await {
             tracing::warn!(%thread, "couldn't continue after the usage limit: {e:#}");
             if tries(hub, thread).await < MAX_TRIES {
-                set_continue(hub.db(), thread, Some(at)).await?;
+                set_continue(hub.db(), thread, Some(at), None).await?;
             }
         }
     }

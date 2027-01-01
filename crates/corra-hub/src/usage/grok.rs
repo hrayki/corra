@@ -3,20 +3,20 @@ use corra_proto::{AgentKind, UsageWindow};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use super::{accounts, machines, plans};
+use super::{Why, accounts, machines, plans};
 use crate::hub::HubRef;
 use crate::plan::{Plan, Service};
 use crate::timestamps::parse_rfc3339_ms;
 
-pub fn check(hub: &HubRef, during_turns: bool) -> BoxFuture<'_, ()> {
+pub fn check(hub: &HubRef, why: Why) -> BoxFuture<'_, ()> {
     Box::pin(async move {
-        plans::check(hub, during_turns, Service::Grok, "grok-billing", load).await;
+        plans::check(hub, why, Service::Grok, "grok-billing", load).await;
         let on_hub = match hub.plan(AgentKind::Grok) {
             Some(plan) => plan.usable().await,
             None => false,
         };
         if !on_hub {
-            machines::check(hub, during_turns, AgentKind::Grok, "xai.api_key").await;
+            machines::check(hub, why, AgentKind::Grok, "xai.api_key").await;
         }
     })
 }

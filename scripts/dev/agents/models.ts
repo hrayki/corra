@@ -16,6 +16,7 @@ export type Reply = ({ calls: Call[] } | { text: string }) & {
   tokens?: number;
   thought?: string;
   refused?: string;
+  goResets?: string;
 };
 
 export type Seen = { users: string[]; calls: number; whole: string };
@@ -111,6 +112,8 @@ export function decide(seen: Seen): Reply {
   const last = plan.at(-1) ?? "";
   if (last.startsWith("say ")) return { text: last.slice(4) };
   if (last.startsWith("refuse ")) return { text: "", refused: last.slice(7) };
+  if (last.startsWith("go limit "))
+    return { text: "", goResets: last.slice(9) };
   if (last.startsWith("think ")) {
     const [thought, text] = last.slice(6).split(" ~ ");
     return { text, thought };
@@ -770,6 +773,21 @@ export class Models {
       this.tools.set(name, names.join(", "));
     }
     const reply = decide(s);
+    if (reply.goResets) {
+      r.writeHead(429, { "content-type": "application/json" });
+      const error = {
+        type: "GoUsageLimitError",
+        message: "Go usage limit exceeded",
+      };
+      const metadata = {
+        workspace: "wrk_scripted",
+        limitName: "weekly",
+        product: "go",
+        resetsAt: reply.goResets,
+      };
+      r.end(JSON.stringify({ type: "error", error, metadata }));
+      return;
+    }
     if (reply.refused) {
       r.writeHead(400, { "content-type": "application/json" });
       const error = {

@@ -175,6 +175,7 @@ pub struct Hub {
     presence: Mutex<HashMap<u64, Instant>>,
     devices: Mutex<HashMap<u64, crate::notify::Device>>,
     github_api: Mutex<String>,
+    go_usage: Mutex<String>,
     pub github_auth: crate::github_auth::GithubAuth,
     plans: HashMap<AgentKind, Arc<crate::plan::PlanAuth>>,
     server_links: servers::ServerLinks,
@@ -302,6 +303,7 @@ impl Hub {
             presence: Mutex::new(HashMap::new()),
             devices: Mutex::new(HashMap::new()),
             github_api: Mutex::new("https://api.github.com".into()),
+            go_usage: Mutex::new(crate::usage::opencode::GO_USAGE.into()),
             github_auth: crate::github_auth::GithubAuth::default(),
             plans: crate::plan::Service::ALL
                 .into_iter()
@@ -618,6 +620,14 @@ impl Hub {
 
     pub fn set_github_api(&self, url: impl Into<String>) {
         *self.github_api.lock().unwrap() = url.into();
+    }
+
+    pub(crate) fn go_usage(&self) -> String {
+        self.go_usage.lock().unwrap().clone()
+    }
+
+    pub fn set_go_usage(&self, url: impl Into<String>) {
+        *self.go_usage.lock().unwrap() = url.into();
     }
 
     pub(crate) fn claim_usage_check(&self, agent: AgentKind, now: i64, gap: i64) -> bool {
