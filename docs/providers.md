@@ -89,7 +89,7 @@ Claude Code. Codex can't rewind a conversation it saved in its older format, so 
 rewinds at any message, and each turn is marked with the message it ended on and its place in the conversation, since a
 fork gives every message a new ID. Antigravity forks from any message and rewinds by going on in such a fork. Subagents,
 background commands and waits reach the app in one shape whichever harness ran them. So do pictures
-(`agents/pictures.rs`) and how a step ended: a command that exits
+(`agents/pictures.rs`), the questions an MCP server asks (`agents/forms.rs`), and how a step ended: a command that exits
 with anything but 0 is failed and shows its exit code, and one you declined is denied. Waits are Claude Code's
 `ScheduleWakeup`, Codex's `sleep` and `agy`'s `schedule`; OpenCode has no such tool. A subagent's row shows its model,
 its steps and the tokens its last request held. Corra's MCP tools are named `corra.<tool>` in the timeline whatever

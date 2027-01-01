@@ -7,20 +7,14 @@ use super::tools::{object_or_empty, tool_view};
 use super::turn::{close_text, current};
 use super::{Acp, State};
 use crate::agents::SessionCtx;
+use crate::agents::forms::{self, Form};
 
 pub(super) struct Ask {
     pub(super) rpc: Value,
     pub(super) options: Vec<Value>,
     pub(super) question: bool,
-    pub(super) form: Option<Vec<FormField>>,
+    pub(super) form: Option<Form>,
     pub(super) tool_call: String,
-}
-
-pub(super) struct FormField {
-    pub(super) key: String,
-    pub(super) multi: bool,
-    pub(super) options: Vec<(String, String)>,
-    pub(super) other: Option<String>,
 }
 
 pub(super) async fn answer(
@@ -33,16 +27,8 @@ pub(super) async fn answer(
     let Some(ask) = st.asks.take(request) else {
         return Ok(());
     };
-    if let Some(fields) = &ask.form {
-        let reply = match &response {
-            RequestResponse::Answers { answers } => {
-                json!({ "action": "accept", "content": form_content(fields, answers) })
-            }
-            RequestResponse::Allow { .. }
-            | RequestResponse::Deny { .. }
-            | RequestResponse::Cancelled { .. } => json!({ "action": "cancel" }),
-        };
-        acp.reply(&ask.rpc, reply).await?;
+    if let Some(form) = &ask.form {
+        acp.reply(&ask.rpc, form.reply(&response)).await?;
         return resolved(ctx, acp, st, request, response).await;
     }
     let mut response = response;
@@ -92,106 +78,14 @@ pub(super) async fn resolved(
     Ok(())
 }
 
-const TYPED: [&str; 2] = ["_other", "_custom"];
-
-pub(super) fn form_fields(params: &Value) -> Option<Vec<(FormField, Question)>> {
-    let props = params["requestedSchema"]["properties"].as_object()?;
-    let types_for = |key: &str| {
-        TYPED
-            .iter()
-            .any(|t| key.strip_suffix(t).is_some_and(|k| props.contains_key(k)))
-    };
-    let mut keys: Vec<&String> = props.keys().filter(|k| !types_for(k)).collect();
-    keys.sort_by_key(|k| {
-        let number: Option<u64> = k.strip_prefix('q').and_then(|n| n.parse().ok());
-        (number.unwrap_or(u64::MAX), *k)
-    });
-    let out: Option<Vec<(FormField, Question)>> = keys
-        .into_iter()
-        .map(|key| {
-            let typed = TYPED
-                .iter()
-                .map(|t| format!("{key}{t}"))
-                .find(|k| props.contains_key(k));
-            form_field(key, &props[key], typed)
-        })
-        .collect();
-    out.filter(|fields| !fields.is_empty())
-}
-
-fn form_field(key: &str, f: &Value, other: Option<String>) -> Option<(FormField, Question)> {
-    let (multi, choices) = match f["type"].as_str()? {
-        "array" => (true, &f["items"]["anyOf"]),
-        "string" => (false, &f["oneOf"]),
-        _ => return None,
-    };
-    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(String::from);
-    let mut options = vec![];
-    let mut shown = vec![];
-    for c in choices.as_array().into_iter().flatten() {
-        let Some(value) = c["const"].as_str() else {
-            continue;
-        };
-        let label = text(&c["title"]).unwrap_or_else(|| value.to_string());
-        shown.push(QuestionOption {
-            label: label.clone(),
-            description: text(&c["description"]),
-        });
-        options.push((value.to_string(), label));
-    }
-    let (title, asked) = (text(&f["title"]), text(&f["description"]));
-    let header = title.clone().filter(|_| asked.is_some());
-    let question = Question {
-        question: asked
-            .or(title)
-            .unwrap_or_else(|| "The agent has a question".into()),
-        header,
-        multi_select: multi,
-        options_only: other.is_none() && !options.is_empty(),
-        options: shown,
-    };
-    let field = FormField {
-        key: key.to_string(),
-        multi,
-        options,
-        other,
-    };
-    Some((field, question))
-}
-
-pub(super) fn form_content(fields: &[FormField], answers: &[Vec<String>]) -> Value {
-    let mut content = serde_json::Map::new();
-    for (f, picked) in fields.iter().zip(answers) {
-        let mut values = vec![];
-        let mut typed = vec![];
-        for a in picked.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
-            match f.options.iter().find(|(_, title)| title == a) {
-                Some((value, _)) => values.push(value.clone()),
-                None => typed.push(a.to_string()),
-            }
-        }
-        if f.multi {
-            if !values.is_empty() {
-                content.insert(f.key.clone(), json!(values));
-            }
-        } else if let Some(v) = values.first() {
-            content.insert(f.key.clone(), json!(v));
-        }
-        if !typed.is_empty() {
-            let key = f.other.clone().unwrap_or_else(|| f.key.clone());
-            if f.other.is_some() || (values.is_empty() && f.options.is_empty()) {
-                content.insert(key, json!(typed.join("\n")));
-            }
-        }
-    }
-    Value::Object(content)
+pub(super) fn asked_in(params: &Value) -> Option<(Form, Vec<Question>)> {
+    forms::of_schema(&params["requestedSchema"], &Value::Null)
 }
 
 pub(super) fn on_form(ctx: &SessionCtx, st: &mut State, rpc: Value, params: &Value) {
-    let Some(parsed) = form_fields(params) else {
+    let Some((form, questions)) = asked_in(params) else {
         return;
     };
-    let (fields, questions): (Vec<FormField>, Vec<Question>) = parsed.into_iter().unzip();
     close_text(ctx, st);
     let turn = current(ctx, st);
     st.wake_until = None;
@@ -205,7 +99,7 @@ pub(super) fn on_form(ctx: &SessionCtx, st: &mut State, rpc: Value, params: &Val
             rpc,
             options: vec![],
             question: true,
-            form: Some(fields),
+            form: Some(form),
             tool_call: String::new(),
         },
     );

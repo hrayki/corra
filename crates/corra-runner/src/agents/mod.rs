@@ -4,6 +4,7 @@ pub mod came_with;
 mod child;
 pub mod claude;
 pub mod codex;
+mod forms;
 pub mod mcp;
 pub mod opencode;
 pub mod pictures;

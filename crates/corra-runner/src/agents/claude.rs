@@ -379,6 +379,7 @@ struct PendingPermission {
     input: Value,
     for_session: Vec<Value>,
     why: control::Why,
+    form: Option<super::forms::Form>,
 }
 
 struct ToolInfo {

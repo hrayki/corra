@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::super::child::{EndedTurn, GaveUp, stopped, with_output};
 use super::super::session::{Lasts, ModelSwitch};
-use super::super::{Message, SessionCmd, SessionCtx, SessionLost, SignedOut, mcp};
+use super::super::{Message, SessionCmd, SessionCtx, SessionLost, SignedOut, forms, mcp};
 use super::children::{self, Kids, Next, Running};
 use super::client::{self, Rpc};
 use super::commands::Place;
@@ -916,7 +916,10 @@ async fn apply_settings(
             .filter(|(_, a)| {
                 !matches!(
                     a.kind,
-                    AskKind::Question { .. } | AskKind::Plan { .. } | AskKind::Wonder { .. }
+                    AskKind::Question { .. }
+                        | AskKind::Plan { .. }
+                        | AskKind::Wonder { .. }
+                        | AskKind::Form { .. }
                 )
             })
             .map(|(id, _)| id.clone())
@@ -958,6 +961,7 @@ async fn answer(
                 .resolved(&ctx.out, request, response, st.turns.is_open());
             return Ok(());
         }
+        (AskKind::Form { form }, _) => form.reply(&response),
         (AskKind::Question { ids }, RequestResponse::Answers { answers }) => {
             let mut map = serde_json::Map::new();
             for (id, picked) in ids.iter().zip(answers) {
@@ -1182,7 +1186,8 @@ async fn on_message(
                 kind @ ("item/commandExecution/requestApproval"
                 | "item/fileChange/requestApproval"
                 | "item/permissions/requestApproval"
-                | "item/tool/requestUserInput"),
+                | "item/tool/requestUserInput"
+                | "mcpServer/elicitation/request"),
             ),
             Some(id),
         ) => {
@@ -1239,6 +1244,7 @@ async fn on_request(
         let decline = match kind {
             "item/permissions/requestApproval" => json!({ "permissions": {}, "scope": "turn" }),
             "item/tool/requestUserInput" => json!({ "answers": {} }),
+            "mcpServer/elicitation/request" => json!({ "action": "cancel" }),
             _ => json!({ "decision": "cancel" }),
         };
         return rpc.reply(&id, decline).await;
@@ -1257,6 +1263,12 @@ async fn on_request(
         }
         "item/permissions/requestApproval" => {
             on_permissions(ctx, rpc, st, &route, &id, params).await
+        }
+        "mcpServer/elicitation/request" => {
+            if on_elicitation(ctx, st, &route, id.clone(), params) {
+                return Ok(());
+            }
+            rpc.reply(&id, json!({ "action": "decline" })).await
         }
         _ => {
             if on_question(ctx, st, &route, id.clone(), params) {
@@ -2076,6 +2088,35 @@ async fn on_permissions(
         },
     );
     Ok(())
+}
+
+fn on_elicitation(
+    ctx: &SessionCtx,
+    st: &mut State,
+    route: &Route,
+    id: Value,
+    params: &Value,
+) -> bool {
+    let asked = forms::of_tool(
+        &params["message"],
+        &params["url"],
+        &params["requestedSchema"],
+        &Value::Null,
+    );
+    let Some((form, questions)) = asked else {
+        return false;
+    };
+    st.asks.ask(
+        &ctx.out,
+        format!("codex-{}", uuid::Uuid::now_v7()),
+        route.turn.clone(),
+        AgentRequest::Question { questions },
+        Ask {
+            rpc: id,
+            kind: AskKind::Form { form },
+        },
+    );
+    true
 }
 
 fn on_question(ctx: &SessionCtx, st: &mut State, route: &Route, id: Value, params: &Value) -> bool {

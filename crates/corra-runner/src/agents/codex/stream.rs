@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use corra_proto::*;
 use serde_json::{Value, json};
 
+use super::super::forms::Form;
 use super::super::session::{Asks, Out, Turns, Work, after_note, with_exit_code};
 use super::super::{SessionCtx, pictures};
 use super::commands::Commands;
@@ -24,6 +25,7 @@ pub enum AskKind {
     Question { ids: Vec<String> },
     Plan { item: Item },
     Wonder { questions: Vec<String> },
+    Form { form: Form },
 }
 
 pub struct Ask {

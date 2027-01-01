@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 
 use super::turns::current_turn;
 use super::{PendingPermission, Proc, State};
-use crate::agents::SessionCtx;
 use crate::agents::mcp::{self, Answer};
+use crate::agents::{SessionCtx, forms};
 
 const SKIP_EVEN_MORE: &str = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS";
 
@@ -61,9 +61,11 @@ pub(super) async fn on_control_request(
                     input,
                     for_session: for_session(req),
                     why,
+                    form: None,
                 },
             );
         }
+        "elicitation" => on_elicitation(ctx, st, proc, id, req).await?,
         "mcp_message" if req["server_name"] == mcp::SERVER => {
             on_mcp(st, proc, id, req["message"].clone()).await?;
         }
@@ -75,6 +77,40 @@ pub(super) async fn on_control_request(
             .await?;
         }
     }
+    Ok(())
+}
+
+async fn on_elicitation(
+    ctx: &SessionCtx,
+    st: &mut State,
+    proc: &mut Proc,
+    id: String,
+    req: &Value,
+) -> Result<()> {
+    let asked = forms::of_tool(
+        &req["message"],
+        &req["url"],
+        &req["requested_schema"],
+        &req["property_order"],
+    );
+    let Some((form, questions)) = asked else {
+        return answer(proc, &id, json!({ "action": "decline" })).await;
+    };
+    let turn = current_turn(ctx, st);
+    st.permissions.ask(
+        &ctx.out,
+        id.clone(),
+        turn,
+        AgentRequest::Question { questions },
+        PendingPermission {
+            request_id: id,
+            tool: "AskUserQuestion".into(),
+            input: Value::Null,
+            for_session: vec![],
+            why: Why::default(),
+            form: Some(form),
+        },
+    );
     Ok(())
 }
 
@@ -100,6 +136,7 @@ pub(super) async fn answer_unasked(
     Ok(())
 }
 
+#[derive(Default)]
 pub(super) struct Why {
     kind: Option<String>,
     reason: String,
@@ -209,6 +246,12 @@ pub(super) async fn resolve_permission(
     let Some(p) = st.permissions.take(id) else {
         return Ok(());
     };
+    if let Some(form) = &p.form {
+        answer(proc, &p.request_id, form.reply(&response)).await?;
+        st.permissions
+            .resolved(&ctx.out, id, response, st.turns.is_open());
+        return Ok(());
+    }
     let mut response = response;
     if let RequestResponse::Allow { always } = &mut response {
         *always &= !p.for_session.is_empty();

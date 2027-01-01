@@ -261,7 +261,9 @@ pub(super) async fn on_form(ctx: &SessionCtx, st: &mut State, form: &Value) {
         ctx.out.notice(NoticeLevel::Info, text);
         return;
     };
-    let (fields, questions): (Vec<Field>, Vec<Question>) = fields.into_iter().unzip();
+    let (fields, mut questions): (Vec<Field>, Vec<Question>) = fields.into_iter().unzip();
+    let message = form["metadata"]["message"].as_str().unwrap_or_default();
+    crate::agents::forms::introduce(&mut questions, message.trim());
     let turn = turn_for(ctx, st, session);
     let ask = Ask::Form {
         session: session.to_string(),

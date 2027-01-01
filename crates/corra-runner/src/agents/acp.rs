@@ -33,7 +33,7 @@ mod turn;
 
 use agent::command;
 pub use agent::{AcpAgent, ChildNotice, ChildUpdate, Retry, ScriptCall};
-use asks::{Ask, answer, form_fields, on_form, on_permission};
+use asks::{Ask, answer, asked_in, on_form, on_permission};
 use children::{Child, on_child, on_child_update, on_side};
 pub use left::Task;
 use open::{authenticate, initialize_acp, open_session, respawn_without_bypass};
@@ -1271,7 +1271,7 @@ async fn on_message(
         (Some("session/request_permission"), Some(id)) => {
             on_permission(ctx, acp, st, id.clone(), &msg["params"]).await?;
         }
-        (Some("elicitation/create"), Some(id)) if form_fields(&msg["params"]).is_some() => {
+        (Some("elicitation/create"), Some(id)) if asked_in(&msg["params"]).is_some() => {
             on_form(ctx, st, id.clone(), &msg["params"]);
         }
         (Some("elicitation/create"), Some(id)) => {
