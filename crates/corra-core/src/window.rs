@@ -41,6 +41,18 @@ const SUMMARY_INPUT_KEYS: &[&str] = &[
     "prompt",
     "message",
     "id",
+    "ref",
+    "body",
+    "text",
+    "key",
+    "env",
+    "label",
+    "project",
+    "server",
+    "reason",
+    "ServerName",
+    "Action",
+    "changed",
 ];
 
 fn keep_tool_verbatim(name: &str) -> bool {
@@ -67,12 +79,68 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
     format!("{}…", &s[..end])
 }
 
+pub fn changed(input: &serde_json::Value) -> Option<serde_json::Value> {
+    let text = |v: &serde_json::Value, k: &str| v[k].as_str().map(String::from);
+    let replaced = |v: &serde_json::Value| {
+        let (before, after) = (text(v, "old_string"), text(v, "new_string"));
+        (before.is_some() || after.is_some())
+            .then(|| between(&before.unwrap_or_default(), &after.unwrap_or_default()))
+    };
+    let (files, counts) = if let Some(changes) = input["changes"].as_array() {
+        let patched = |c| Some(patched(&text(c, "diff")?, c["kind"]["type"].as_str()));
+        (changes.len(), changes.iter().filter_map(patched).collect())
+    } else if let Some(edits) = input["edits"].as_array() {
+        (1, edits.iter().filter_map(replaced).collect())
+    } else {
+        let wrote = || text(input, "content").map(|c| between("", &c));
+        let counts: Vec<(usize, usize)> = replaced(input).or_else(wrote).into_iter().collect();
+        (1, counts)
+    };
+    let (added, removed) = counts.into_iter().reduce(|a, b| (a.0 + b.0, a.1 + b.1))?;
+    Some(serde_json::json!({ "files": files, "added": added, "removed": removed }))
+}
+
+fn lines_of(text: &str) -> Vec<&str> {
+    match text.strip_suffix('\n').unwrap_or(text) {
+        "" if text.is_empty() => vec![],
+        whole => whole.split('\n').collect(),
+    }
+}
+
+fn between(before: &str, after: &str) -> (usize, usize) {
+    let (a, b) = (lines_of(before), lines_of(after));
+    let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[start..], &b[start..]);
+    let same = a.iter().rev().zip(b.iter().rev());
+    let end = same.take_while(|(x, y)| x == y).count();
+    (b.len() - end, a.len() - end)
+}
+
+fn patched(diff: &str, kind: Option<&str>) -> (usize, usize) {
+    let lines = lines_of(diff);
+    if !lines.iter().any(|l| l.starts_with("@@")) {
+        return match kind {
+            Some("add") => (lines.len(), 0),
+            Some("delete") => (0, lines.len()),
+            _ => (0, 0),
+        };
+    }
+    let of = |sign: &str| {
+        let head = format!("{} ", sign.repeat(3));
+        let signed = lines.iter().filter(|l| l.starts_with(sign));
+        signed.filter(|l| !l.starts_with(&head)).count()
+    };
+    (of("+"), of("-"))
+}
+
 fn slim_tool_input(input: &mut serde_json::Value, limit: usize) -> bool {
     let serialized_len = serde_json::to_string(input).map(|s| s.len()).unwrap_or(0);
     if serialized_len <= limit {
         return false;
     }
+    let changed = changed(input);
     if let serde_json::Value::Object(map) = input {
+        map.extend(changed.map(|c| ("changed".to_string(), c)));
         let mut slim = serde_json::Map::new();
         for &key in SUMMARY_INPUT_KEYS {
             if let Some(v) = map.get(key) {
@@ -1014,6 +1082,19 @@ mod tests {
             seq,
             ts: seq,
             event: serde_json::from_value(value).unwrap(),
+        }
+    }
+
+    #[test]
+    fn an_edit_too_long_to_send_keeps_the_line_counts_the_app_would_show() {
+        let cases = include_str!("../testdata/changed.json");
+        let cases: Vec<serde_json::Value> = serde_json::from_str(cases).unwrap();
+        assert!(cases.len() > 5);
+        for c in cases {
+            let mut input = c["input"].clone();
+            slim_tool_input(&mut input, 0);
+            let shown = [&input["changed"]["added"], &input["changed"]["removed"]];
+            assert_eq!(shown, [&c["added"], &c["removed"]], "{}", c["says"]);
         }
     }
 

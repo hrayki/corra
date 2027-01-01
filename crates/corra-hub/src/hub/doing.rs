@@ -131,11 +131,18 @@ fn latest_of(item: &Item) -> Option<Latest> {
     else {
         return None;
     };
-    item.parent.is_none().then(|| Latest {
+    if item.parent.is_some() {
+        return None;
+    }
+    let mut shown = brief(input);
+    if let (Value::Object(o), Some(changed)) = (&mut shown, corra_core::window::changed(input)) {
+        o.insert("changed".into(), changed);
+    }
+    Some(Latest {
         id: item.id.clone(),
         step: Step {
             name: name.clone(),
-            input: brief(input),
+            input: shown,
             status: *status,
         },
     })

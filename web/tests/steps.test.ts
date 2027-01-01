@@ -5,7 +5,7 @@ import path from 'node:path'
 import { linesChanged } from '../src/lib/steps.ts'
 
 const cases: { says: string; input: Record<string, never>; added: number | null; removed: number | null }[] = JSON.parse(
-  readFileSync(path.join(import.meta.dirname, 'steps', 'changed.json'), 'utf8'),
+  readFileSync(path.join(import.meta.dirname, '../../crates/corra-core/testdata/changed.json'), 'utf8'),
 )
 
 test('an edit counts its changed lines, whichever agent made it', () => {

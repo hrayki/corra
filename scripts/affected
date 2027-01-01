@@ -9,6 +9,7 @@ SUITES = ("rust-lint", "rust-test", "modal", "web", "desktop", "scripts")
 RUST = ("rust-lint", "rust-test")
 REACH = [
     (r"(docs/.*|[^/]+\.md|LICENSE)", ()),
+    (r"crates/corra-core/testdata/.*", ("web", *RUST)),
     (r"(crates|machines|\.cargo|\.config)/.*|Cargo\.(toml|lock)|rust-toolchain\.toml", RUST),
     (r"helpers/modal/testdata/.*", ("modal", *RUST)),
     (r"helpers/modal/.*", ("modal", "rust-lint")),
