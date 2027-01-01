@@ -660,6 +660,7 @@ fn litestream_bin() -> PathBuf {
 pub async fn run_under_litestream(
     st: Arc<Storage>,
     data: &Path,
+    told: [(&str, std::ffi::OsString); 4],
     early: crate::starting::Early,
     starting: &crate::starting::Starting,
 ) -> Result<()> {
@@ -690,6 +691,7 @@ pub async fn run_under_litestream(
         .arg(&config)
         .arg("-exec")
         .arg(format!("{} serve", exe.display()))
+        .envs(told)
         .env(CHILD, "1")
         .env(HOLDER, &holder)
         .env(SEEN_ENDS, taken.access_ends.to_string())

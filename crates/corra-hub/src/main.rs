@@ -250,7 +250,14 @@ async fn serve(
     if let Some(st) = &storage
         && std::env::var_os(corra_hub::storage::CHILD).is_none()
     {
-        return corra_hub::storage::run_under_litestream(st.clone(), &data, early, &starting).await;
+        let told = [
+            ("CORRA_DATA", data.clone().into_os_string()),
+            ("CORRA_LISTEN", listen.to_string().into()),
+            ("CORRA_PUBLIC_URL", public_url.into()),
+            ("CORRA_DEV_NO_AUTH", dev_no_auth.to_string().into()),
+        ];
+        return corra_hub::storage::run_under_litestream(st.clone(), &data, told, early, &starting)
+            .await;
     }
     let holder = storage
         .as_ref()
