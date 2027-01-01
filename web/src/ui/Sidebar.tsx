@@ -17,6 +17,7 @@ import { pushToast } from '../lib/toast'
 import { openPaletteWith, setPaletteOpen } from '../lib/dialogs'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
+import ChevronDown from 'lucide-solid/icons/chevron-down'
 import { AgentMark, Doing, DoingLine } from './agentmark'
 import { NoProjects } from './NewThread'
 import { toOffer } from '../lib/outside'
@@ -57,7 +58,6 @@ const NAV_BOTTOM = 16
 const BLOCK_GAP = 8
 const OVERSCAN = 320
 const LINE = 20
-const TOUCH_ROOM = 12
 const FILTERS_AFTER_MS = 100
 
 const headBtn = 'flex size-9 shrink-0 items-center justify-center rounded-lg text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text'
@@ -270,8 +270,7 @@ export function Sidebar() {
 
   const narrow = () => windowWidth() < 768
   const headerHeight = () => (narrow() ? 44 : 36)
-  const rowHeight = (quiet: boolean, group?: Group) =>
-    (narrow() ? 44 : 36) + (quiet ? 0 : LINE) + (group ? (group.owns ? LINE : 0) + (narrow() ? TOUCH_ROOM : 0) : 0)
+  const rowHeight = (quiet: boolean, group?: Group) => (narrow() ? 44 : 36) + (quiet ? 0 : LINE) + (group?.owns ? LINE : 0)
   const moreHeight = () => (narrow() ? 40 : 32)
 
   const familyItems = (list: Thread[], prefix: string, placeOf: (t: Thread) => Place) => {
@@ -622,8 +621,8 @@ export function Sidebar() {
           nested={!!item().nested}
           quiet={!!item().quiet}
           separator={!!item().separator}
+          onUnfold={() => toggleGroup(t().id)}
         />
-        <Show when={item().group}>{(g) => <GroupLine group={g()} of={t().title} onToggle={() => toggleGroup(t().id)} />}</Show>
       </div>
     )
   }
@@ -991,24 +990,6 @@ const FLAG: Partial<Record<Shown, string>> = {
   done: 'A thread here is done',
 }
 
-function GroupLine(props: { group: Group; of: string; onToggle: () => void }) {
-  return (
-    <button
-      data-ui="button"
-      data-unfolds
-      type="button"
-      class="group/line absolute right-0 bottom-0 left-[46px] flex h-[27px] items-start pr-3 text-left text-[12px] text-sidebar-mute outline-none! max-md:h-11 max-md:pt-px"
-      aria-expanded={props.group.open}
-      aria-label={`${props.group.line}, started by ${props.of}`}
-      onClick={props.onToggle}
-    >
-      <span class="num -mx-1.5 flex h-5 min-w-0 items-center rounded-md px-1.5 outline-accent group-hover/line:bg-ink/[0.06] group-hover/line:text-sidebar-text group-focus-visible/line:outline-2">
-        <DoingLine kind="agent" live={props.group.live} text={props.group.line} />
-      </span>
-    </button>
-  )
-}
-
 function Row(props: {
   t: Thread
   active: boolean
@@ -1021,6 +1002,7 @@ function Row(props: {
   nested?: boolean
   quiet: boolean
   separator?: boolean
+  onUnfold: () => void
 }) {
   const shown = () => props.status
   const strong = () => shown() === 'waiting' || shown() === 'done'
@@ -1046,52 +1028,84 @@ function Row(props: {
     </Show>
   )
   return (
-    <a
-      href={href({ kind: 'thread', id: props.t.id })}
-      data-ui="thread-row"
-      data-status={shown()}
-      data-selected={props.active ? 'true' : undefined}
-      {...contextMenu(() => threadActions(props.t, (m) => pushToast(m)))}
-      {...threadHover(() => props.t.id)}
-      aria-current={props.active ? 'page' : undefined}
-      class="group/card flex min-w-0 items-center [-webkit-touch-callout:none] gap-2.5 py-2 pr-3 transition-colors duration-100 max-md:py-3"
-      classList={{
-        'border-t border-transparent': props.separator !== false,
-        'pl-2.5': !props.nested,
-        'max-md:pb-6': !!props.group,
-        'relative pl-[34px] before:absolute before:inset-y-0 before:left-[22px] before:w-px before:bg-sidebar-border': !!props.nested,
-      }}
-    >
-      <AgentMark agent={props.t.agent} status={shown()} size={props.nested ? 22 : 26} class="-my-1" />
-      <span class="sr-only">{harnessOf(props.t.agent).name}</span>
-      <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span class="flex items-center gap-2">
-          <span
-            class="min-w-0 flex-1 truncate text-[14px] leading-5 transition-colors duration-100"
-            classList={{
-              'text-faint group-hover/card:text-sidebar-mute': !!props.t.settled_at && !props.nested && !props.active,
-              'font-medium text-sidebar-text': strong() || props.active,
-              'text-sidebar-text/80 group-hover/card:text-sidebar-text':
-                (!props.t.settled_at || !!props.nested) && !strong() && !props.active,
-            }}
-          >
-            {props.t.title}
+    <>
+      <a
+        href={href({ kind: 'thread', id: props.t.id })}
+        data-ui="thread-row"
+        data-status={shown()}
+        data-selected={props.active ? 'true' : undefined}
+        {...contextMenu(() => threadActions(props.t, (m) => pushToast(m)))}
+        {...threadHover(() => props.t.id)}
+        aria-current={props.active ? 'page' : undefined}
+        class="group/card flex min-w-0 items-center [-webkit-touch-callout:none] gap-2.5 py-2 transition-colors duration-100 max-md:py-3"
+        classList={{
+          'border-t border-transparent': props.separator !== false,
+          'pl-2.5': !props.nested,
+          'pr-3': !props.group,
+          'pr-[50px] max-md:pr-[68px]': !!props.group,
+          'relative pl-[34px] before:absolute before:inset-y-0 before:left-[22px] before:w-px before:bg-sidebar-border': !!props.nested,
+        }}
+      >
+        <AgentMark agent={props.t.agent} status={shown()} size={props.nested ? 22 : 26} class="-my-1" />
+        <span class="sr-only">{harnessOf(props.t.agent).name}</span>
+        <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span class="flex items-center gap-2">
+            <span
+              class="min-w-0 flex-1 truncate text-[14px] leading-5 transition-colors duration-100"
+              classList={{
+                'text-faint group-hover/card:text-sidebar-mute': !!props.t.settled_at && !props.nested && !props.active,
+                'font-medium text-sidebar-text': strong() || props.active,
+                'text-sidebar-text/80 group-hover/card:text-sidebar-text':
+                  (!props.t.settled_at || !!props.nested) && !strong() && !props.active,
+              }}
+            >
+              {props.t.title}
+            </span>
+            <Show when={props.quiet && place()}>{(p) => <span class="max-w-20 truncate text-[12px] text-faint">{p()}</span>}</Show>
+            <Show when={!props.group}>{when()}</Show>
           </span>
-          <Show when={props.quiet && place()}>{(p) => <span class="max-w-20 truncate text-[12px] text-faint">{p()}</span>}</Show>
-          {when()}
+          <Show when={!props.quiet && (!props.group || props.group.owns)}>
+            <span class="flex h-[18px] items-center gap-1.5 text-[12px] text-sidebar-mute">
+              <Show when={!props.finished} fallback="Finished">
+                <Doing
+                  thread={props.t}
+                  status={shown()}
+                  context={{ waited: shown() === 'background' ? waitingWord(props.t) : undefined }}
+                />
+              </Show>
+              <Show when={place()}>{(p) => <span class="ml-auto max-w-24 shrink-0 truncate pl-1 text-faint">{p()}</span>}</Show>
+            </span>
+          </Show>
+          <Show when={props.group}>
+            {(g) => (
+              <span class="num flex h-[18px] items-center text-[12px] text-sidebar-mute">
+                <DoingLine kind="agent" live={g().live} text={g().line} />
+              </span>
+            )}
+          </Show>
         </span>
-        <Show when={!props.quiet && (!props.group || props.group.owns)}>
-          <span class="flex h-[18px] items-center gap-1.5 text-[12px] text-sidebar-mute">
-            <Show when={!props.finished} fallback="Finished">
-              <Doing thread={props.t} status={shown()} context={{ waited: shown() === 'background' ? waitingWord(props.t) : undefined }} />
-            </Show>
-            <Show when={place()}>{(p) => <span class="ml-auto max-w-24 shrink-0 truncate pl-1 text-faint">{p()}</span>}</Show>
-          </span>
-        </Show>
-        <Show when={props.group}>
-          <span class="h-[18px]" />
-        </Show>
-      </span>
-    </a>
+      </a>
+      <Show when={props.group}>
+        {(g) => (
+          <button
+            data-ui="button"
+            type="button"
+            class="absolute inset-y-0 right-0 flex w-11 flex-col items-end gap-0.5 border-l border-sidebar-border pt-[9px] pr-3 text-sidebar-mute -outline-offset-2 hover:bg-(--sidebar-row-hover) hover:text-sidebar-text max-md:w-14 max-md:pt-[13px]"
+            aria-expanded={g().open}
+            aria-label={`${g().line}, started by ${props.t.title}`}
+            onClick={() => props.onUnfold()}
+          >
+            <span class="flex h-5 items-center">{when()}</span>
+            <span class="flex h-[18px] items-center">
+              <ChevronDown
+                size={15}
+                class="transition-transform duration-150 motion-reduce:transition-none"
+                classList={{ 'rotate-180': g().open }}
+              />
+            </span>
+          </button>
+        )}
+      </Show>
+    </>
   )
 }

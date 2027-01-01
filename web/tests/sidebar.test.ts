@@ -117,6 +117,28 @@ test('a thread says how many of its sub-threads work, and shows only one that ne
   })
 })
 
+test("a thread's sub-threads open from the right of its row, and anywhere else on it opens the thread", async () => {
+  await nesting(async (page) => {
+    const row = page.locator('nav a[href="#/t/lead"]')
+    const unfold = page.getByRole('button', { name: /^2 of 3 threads working, started by Lead$/ })
+    const [thread, right] = [await row.boundingBox(), await unfold.boundingBox()]
+    assert.ok(thread && right)
+    assert.equal(right.height, thread.height)
+    await page.evaluate(() =>
+      addEventListener('click', (e) => (document.title = e.target instanceof Element ? `${e.target.closest('a')?.hash}` : '')),
+    )
+    const click = async (x: number, y: number) => {
+      await page.mouse.click(x, y)
+      return [await page.title(), await unfold.getAttribute('aria-expanded')]
+    }
+    for (const y of [thread.y + 3, thread.y + thread.height - 3]) {
+      assert.deepEqual(await click(right.x + 3, y), ['undefined', 'true'])
+      assert.deepEqual(await click(right.x - 3, y), ['#/t/lead', 'true'])
+      assert.deepEqual(await click(right.x + 3, y), ['undefined', 'false'])
+    }
+  })
+})
+
 test("an account's limits stay open while threads change", async () => {
   await nesting(
     async (page) => {
@@ -152,14 +174,14 @@ test('the line unfolds the group by keyboard, and nothing moves while its thread
   })
 })
 
-test('on a phone the line is a target of its own, 44 px high, beside the one that opens the thread', async () => {
+test('on a phone the part that opens the sub-threads is 44 px or more each way, beside the title', async () => {
   await nesting(
     async (page) => {
-      const line = await page.getByRole('button', { name: /^2 of 3 threads working/ }).boundingBox()
+      const unfold = await page.getByRole('button', { name: /^2 of 3 threads working/ }).boundingBox()
       const title = await page.getByText('Lead', { exact: true }).boundingBox()
-      assert.ok(line && title)
-      assert.ok(line.height >= 44, `${line.height} px`)
-      assert.ok(line.y >= title.y + title.height, 'the line covers the title')
+      assert.ok(unfold && title)
+      assert.ok(Math.min(unfold.height, unfold.width) >= 44, `${unfold.width} by ${unfold.height} px`)
+      assert.ok(unfold.x >= title.x + title.width, 'it covers the title')
     },
     { width: 390, height: 844 },
   )

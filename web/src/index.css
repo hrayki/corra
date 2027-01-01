@@ -325,7 +325,7 @@ main
   background-color: var(--sidebar-row-selected);
 }
 
-[data-ui='thread-row']:not([data-selected='true']):is(:hover, :has(+ [data-unfolds]:hover)) {
+[data-ui='thread-row']:not([data-selected='true']):hover {
   background-color: var(--sidebar-row-hover);
 }
 
