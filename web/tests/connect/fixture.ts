@@ -2,10 +2,14 @@ import { createEffect, createRoot, createSignal } from 'solid-js'
 import { cacheScope, loadCachedSnapshot } from '../../src/lib/cache'
 import { boot } from '../../src/lib/connect'
 import { state } from '../../src/lib/state'
+import * as managers from '../../src/lib/managers'
 import { call } from '../../src/lib/transport'
+import type { Thread } from '../../src/proto/Thread'
 
 declare global {
   interface Window {
+    managers: typeof managers
+    threadNamed: (id: string) => Thread | undefined
     connection: {
       titles: () => string[]
       cachedTitles: () => Promise<string[]>
@@ -26,6 +30,8 @@ createRoot(() =>
   }),
 )
 
+window.managers = managers
+window.threadNamed = (id) => state.threads[id]
 window.connection = {
   titles,
   cachedTitles: async () => (await loadCachedSnapshot(cacheScope(location.origin)))?.snapshot.threads.map((t) => t.title) ?? [],

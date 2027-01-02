@@ -6,6 +6,7 @@ import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
 import type { Browser, Page, WebSocketRoute } from 'playwright'
 import type { HubToApp } from '../src/proto/HubToApp.ts'
+import type { Project } from '../src/proto/Project.ts'
 import type { Thread } from '../src/proto/Thread.ts'
 
 const web = path.resolve(import.meta.dirname, '..')
@@ -138,4 +139,62 @@ test('after a reload the lists show as they last were, before the hub has said a
     await page.reload()
     await page.waitForFunction(() => window.connection?.titles()[0] === 'renamed since')
     assert.equal(await page.evaluate(() => window.connection.sent('t1')), 42)
+  }))
+
+const home: Project = {
+  id: 'h1',
+  name: 'manager',
+  repos: [],
+  provider: 'modal',
+  size: '',
+  script: '',
+  rules: '',
+  env: [],
+  settings: {},
+  created_at: 1,
+  trusted: true,
+}
+
+test('the app makes a manager, turns a thread into one and back, and changes where it lives', () =>
+  connected(async (page, hub) => {
+    const heard: Record<string, unknown>[] = []
+    hub.heard(({ id, ...asked }) => {
+      heard.push(asked)
+      hub.say({ t: 'project', project: home })
+      hub.say({ t: 'thread', thread: { ...thread('t2', 'lead'), project: asked.op === 'end_manager' ? 'p1' : 'h1' } })
+      hub.say({ t: 'reply', id, ok: { ...thread('t2', 'lead'), project: 'h1' } })
+    })
+    const lead = () =>
+      page.evaluate(() => {
+        const t = window.threadNamed('t2')!
+        return [window.managers.isManager(t), window.managers.managerHome(t)?.name, window.managers.managerHomes().length]
+      })
+    await page.evaluate(() =>
+      window.managers.createManager({
+        place: { on: 'new', provider: 'modal', size: '4x8' },
+        agent: 'claude',
+        settings: {},
+        input: [{ type: 'text', text: 'Look after my projects' }],
+      }),
+    )
+    assert.deepEqual(await lead(), [true, 'manager', 1])
+    await page.evaluate(() => window.managers.endManager('t2', 'p1'))
+    assert.deepEqual(await lead(), [false, undefined, 1])
+    await page.evaluate(() => window.managers.makeManager('t2', { on: 'shared', project: 'h1' }))
+    assert.deepEqual(await lead(), [true, 'manager', 1])
+    await page.evaluate(() => window.managers.makeManager('t1', { on: 'computer', machine: 'm1', path: '~/notes' }))
+    await page.evaluate(() => window.managers.changeManagerHome('h1', { rules: 'Keep it short.' }))
+    assert.deepEqual(heard, [
+      {
+        op: 'create_manager',
+        place: { on: 'new', provider: 'modal', size: '4x8' },
+        agent: 'claude',
+        settings: {},
+        input: [{ type: 'text', text: 'Look after my projects' }],
+      },
+      { op: 'end_manager', thread: 't2', project: 'p1' },
+      { op: 'make_manager', thread: 't2', place: { on: 'shared', project: 'h1' } },
+      { op: 'make_manager', thread: 't1', place: { on: 'computer', machine: 'm1', path: '~/notes' } },
+      { op: 'update_project', project: 'h1', rules: 'Keep it short.' },
+    ])
   }))
