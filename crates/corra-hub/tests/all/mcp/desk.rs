@@ -18,6 +18,9 @@ pub struct State {
     pub done: bool,
     pub heard: Vec<(String, String, Value)>,
     pub names: Vec<&'static str>,
+    pub query: Option<String>,
+    pub lacks: Option<&'static str>,
+    pub fresh_ms: u64,
 }
 
 #[derive(Clone)]
@@ -61,7 +64,7 @@ impl Desk {
         };
         let at = desk.clone();
         let hear = move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
-            let answer = at.answer(&method, uri.path(), &headers, &body);
+            let answer = at.answer(&method, &uri, &headers, &body);
             async move { answer }
         };
         let app = Router::new().fallback(hear);
@@ -101,7 +104,7 @@ impl Desk {
         .into_response()
     }
 
-    fn answer(&self, method: &Method, path: &str, headers: &HeaderMap, body: &[u8]) -> Response {
+    fn answer(&self, method: &Method, uri: &Uri, headers: &HeaderMap, body: &[u8]) -> Response {
         let origin = &self.origin;
         let field = |name: &str| {
             url::form_urlencoded::parse(body)
@@ -109,9 +112,15 @@ impl Desk {
                 .map(|(_, value)| value.into_owned())
                 .unwrap_or_default()
         };
-        match path {
+        let query = self.state().query.clone();
+        if query.is_some() && uri.path() == "/mcp" && uri.query() != query.as_deref() {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        match uri.path() {
             "/mcp" => self.inside(method, headers, body),
-            "/authorize" => StatusCode::BAD_REQUEST.into_response(),
+            "/authorize" if self.state().sign_in || self.state().token.is_none() => {
+                StatusCode::BAD_REQUEST.into_response()
+            }
             _ if !self.state().sign_in => StatusCode::NOT_FOUND.into_response(),
             "/.well-known/oauth-protected-resource/mcp" => axum::Json(json!({
                 "resource": format!("{origin}/mcp"),
@@ -166,12 +175,18 @@ impl Desk {
         let said: Value = serde_json::from_slice(body).unwrap();
         let asks = said["method"].as_str().unwrap_or_default().to_string();
         let params = said["params"].clone();
-        let (wanted, done, names) = {
+        let (wanted, done, names, lacks, fresh_ms) = {
             let mut state = self.state();
             state
                 .heard
                 .push((asks.clone(), key.to_string(), params.clone()));
-            (state.token.clone(), state.done, state.names.clone())
+            (
+                state.token.clone(),
+                state.done,
+                state.names.clone(),
+                state.lacks,
+                state.fresh_ms,
+            )
         };
         if wanted.is_some_and(|token| key != format!("Bearer {token}")) {
             let place = format!("{}/.well-known/oauth-protected-resource/mcp", self.origin);
@@ -182,15 +197,33 @@ impl Desk {
             )
                 .into_response();
         }
+        if lacks.is_some() && (params["name"] == "deep" || asks == "resources/list") {
+            let named = format!(
+                "Bearer error=\"insufficient_scope\", scope=\"{}\"",
+                lacks.unwrap_or_default()
+            );
+            return (StatusCode::FORBIDDEN, [(header::WWW_AUTHENTICATE, named)]).into_response();
+        }
         let result = match asks.as_str() {
             "server/discover" => json!({
                 "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
                 "supportedVersions": ["2026-07-28"],
-                "capabilities": { "tools": {} },
+                "capabilities": if lacks.is_some() {
+                    json!({ "tools": {}, "resources": {} })
+                } else {
+                    json!({ "tools": {} })
+                },
             }),
             "tools/list" => json!({
-                "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
+                "resultType": "complete", "ttlMs": fresh_ms, "cacheScope": "private",
                 "tools": names.iter().map(|n| tool(n)).collect::<Vec<_>>(),
+            }),
+            "resources/templates/list" => json!({
+                "resultType": "complete", "ttlMs": 0, "cacheScope": "private",
+                "resourceTemplates": [],
+            }),
+            "resources/list" => json!({
+                "resultType": "complete", "ttlMs": 0, "cacheScope": "private", "resources": [],
             }),
             "tools/call" => called(&params, key),
             "tasks/get" if done => {

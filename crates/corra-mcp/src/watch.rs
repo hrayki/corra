@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as Shelf};
 use std::time::Duration;
 
 use rmcp::model::{ServerNotification, SubscribeRequestParams, SubscriptionFilter};
@@ -73,8 +73,28 @@ struct Open {
     since: Instant,
 }
 
+#[derive(Clone, Default)]
+pub struct Hearing(Arc<Shelf<Option<Arc<Link>>>>);
+
+impl Hearing {
+    pub fn is_open(&self) -> bool {
+        self.link().as_ref().is_some_and(|link| link.hears())
+    }
+
+    fn link(&self) -> std::sync::MutexGuard<'_, Option<Arc<Link>>> {
+        self.0.lock().unwrap_or_else(|held| held.into_inner())
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        *self.hearing.link() = None;
+    }
+}
+
 pub struct Watch {
     client: Client,
+    hearing: Hearing,
     covered: Wanted,
     open: Option<Open>,
     missed: VecDeque<Change>,
@@ -86,14 +106,26 @@ impl Watch {
     pub(crate) async fn start(client: Client, wanted: &Wanted) -> Result<Watch> {
         let link = client.link().await?;
         let (open, covered) = open(&client, link, wanted).await?;
-        Ok(Watch {
+        let mut watch = Watch {
             client,
+            hearing: Hearing::default(),
             covered,
-            open,
+            open: None,
             missed: VecDeque::new(),
             wait: FIRST_WAIT,
             again_at: Instant::now(),
-        })
+        };
+        watch.hears(open);
+        Ok(watch)
+    }
+
+    fn hears(&mut self, open: Option<Open>) {
+        *self.hearing.link() = open.as_ref().map(|open| open.link.clone());
+        self.open = open;
+    }
+
+    pub fn hearing(&self) -> Hearing {
+        self.hearing.clone()
     }
 
     pub fn covers(&self) -> &Wanted {
@@ -140,7 +172,7 @@ impl Watch {
                     }
                     self.again_at = Instant::now() + self.wait;
                     self.wait = (self.wait * 2).min(LONGEST_WAIT);
-                    self.open = None;
+                    self.hears(None);
                 }
             }
         }
@@ -154,7 +186,7 @@ impl Watch {
         };
         match reopened.await {
             Ok((open, _)) => {
-                self.open = open;
+                self.hears(open);
                 self.missed.extend(self.covered.changes());
             }
             Err(error @ (Error::SignInNeeded | Error::MoreScopes(_) | Error::Forbidden)) => {

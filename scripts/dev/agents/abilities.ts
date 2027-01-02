@@ -778,6 +778,49 @@ export const ABILITIES: Ability[] = [
     },
   },
   {
+    name: "desk: of two calls at once, the denied one shows no answer",
+    run: async (lab, agent) => {
+      const wipe = (drawer: string) =>
+        `mcp ${DESK} wipe {"drawer":"${drawer}"}`;
+      const drawers = [`left-${++seconds}`, `right-${++seconds}`];
+      const t = await lab.talk(
+        agent,
+        { permission_mode: mode(lab, agent, "read") },
+        `both ${drawers.map(wipe).join(" || ")}`,
+        "say Wiped one.",
+      );
+      const asks = (drawer: string) =>
+        until(`it asks about ${drawer}`, () =>
+          t.asks().find((a) => JSON.stringify(a.request).includes(drawer)),
+        );
+      const wiped = (drawer: string) =>
+        lab.desk.calls.some((c) => c.args.drawer === drawer);
+      const [allowed, denied] = drawers;
+      await t.answer((await asks(allowed)).id, {
+        type: "allow",
+        always: false,
+      });
+      await until("the allowed one runs", () => wiped(allowed));
+      await t.answer((await asks(denied)).id, { type: "deny" });
+      await t.over();
+      const step = (drawer: string) =>
+        t.events.flatMap((e) =>
+          e.kind === "item_completed" &&
+          e.item.type === "tool_call" &&
+          JSON.stringify(e.item.input).includes(drawer)
+            ? [e.item]
+            : [],
+        );
+      assert.ok(!wiped(denied), "the denied one never ran");
+      const shown = (drawer: string) =>
+        step(drawer)
+          .map((s) => s.output?.text ?? "")
+          .join();
+      assert.match(shown(allowed), new RegExp(`WIPED ${allowed}`));
+      assert.doesNotMatch(shown(denied), /WIPED/);
+    },
+  },
+  {
     name: "desk: reads its resources and uses its prompts",
     run: async (lab, agent) => {
       const from = lab.models.asked.length;

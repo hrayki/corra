@@ -687,7 +687,7 @@ pub(super) fn complete_tool(
         parts: vec![],
         deferred: None,
     };
-    let output = ctx.out.settle(id, &t.name, &t.input, output);
+    let output = ctx.out.settle(id, &t.name, &t.input, status, output);
     ctx.out.event(Event::ItemCompleted {
         turn,
         item: Item {

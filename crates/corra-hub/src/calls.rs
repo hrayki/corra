@@ -400,7 +400,7 @@ fn exec_call_more<'a>(hub: &'a HubRef, call: AppCall) -> BoxFuture<'a, Result<Va
         c @ AppCall::SetEnv { .. } => to(set_env(hub, c), |r| r.set_env),
         c @ AppCall::DeleteEnv { .. } => to(delete_env(hub, c), |r| r.delete_env),
         AppCall::ListMcp => to(hub.mcp_infos(), |r| r.list_mcp),
-        AppCall::LookMcp { url } => to(hub.look_mcp(url), |r| r.look_mcp),
+        AppCall::LookMcp { url, server } => to(hub.look_mcp(url, server), |r| r.look_mcp),
         AppCall::AddMcp { url, name, key } => {
             let new = NewMcp { url, name, key };
             to(hub.add_mcp(new), |r| r.add_mcp)

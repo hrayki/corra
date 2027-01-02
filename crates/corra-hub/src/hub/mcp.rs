@@ -7,7 +7,7 @@ mod signing;
 pub use servers::{McpChange, NewMcp};
 pub use signing::CameBack;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
@@ -35,7 +35,6 @@ pub(super) struct Mcp {
     running: Mutex<HashMap<(MachineId, u64), Running>>,
     told: Mutex<HashSet<(MachineId, ThreadId)>>,
     publishing: tokio::sync::Mutex<()>,
-    signing: tokio::sync::Mutex<()>,
     address: std::sync::OnceLock<String>,
 }
 
@@ -53,6 +52,7 @@ pub(super) struct Talk {
     turn: String,
     route: Option<CallRef>,
     asking: AtomicUsize,
+    refused: AtomicBool,
     task: Mutex<Option<String>>,
 }
 
@@ -225,6 +225,7 @@ impl Hub {
             }
         }
         given.unavailable = ask::why_not(&s, unlisted);
+        given.instance = Some(s.key);
         given.name = s.name;
         given
     }
@@ -296,10 +297,8 @@ impl Hub {
         turn: String,
         route: Option<CallRef>,
     ) -> Arc<Talk> {
-        let title = match self.live(&saved).await {
-            Ok(live) => live.lists().and_then(|l| l.title.clone()),
-            Err(_) => None,
-        };
+        let lists = self.known_lists(&saved).await;
+        let title = lists.and_then(|l| l.title.clone());
         Arc::new(Talk {
             hub: self.clone(),
             thread,
@@ -308,6 +307,7 @@ impl Hub {
             turn,
             route,
             asking: AtomicUsize::new(0),
+            refused: AtomicBool::new(false),
             task: Mutex::default(),
         })
     }
@@ -484,11 +484,19 @@ impl Hub {
         params: Value,
     ) -> Result<Value, McpError> {
         let saved = self.given(&thread, &page.server).await?;
+        if page.instance != Some(saved.key) {
+            return Err(McpError::new(
+                McpError::REFUSED,
+                format!(
+                    "{} has changed since this page was shown; its tool has to run again to show a new one",
+                    page.server
+                ),
+            ));
+        }
         match method {
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or_default();
-                let live = self.live(&saved).await;
-                let lists = live.ok().and_then(|live| live.lists());
+                let lists = self.known_lists(&saved).await;
                 let mut tools = lists.iter().flat_map(|l| &l.tools);
                 if !tools.any(|t| t.name == name && t.for_pages()) {
                     return Err(McpError::new(

@@ -163,6 +163,12 @@ fn what_codex_did_shows_as_what_it_was() {
         "status": "declined", "exitCode": null, "aggregatedOutput": null,
     }));
     assert_eq!(refused.status, ToolStatus::Denied);
+    let refused = view(json!({
+        "type": "mcpToolCall", "id": "exec-1", "server": "desk", "tool": "wipe",
+        "arguments": { "drawer": "a" }, "status": "failed", "result": null,
+        "error": { "message": "user rejected MCP tool call" },
+    }));
+    assert_eq!(refused.status, ToolStatus::Denied);
     let page = view(json!({
         "type": "webSearch", "id": "i2", "query": "https://example.com/a",
         "action": { "type": "openPage", "url": "https://example.com/a" },

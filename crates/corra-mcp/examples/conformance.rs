@@ -31,6 +31,10 @@ struct Person;
 
 #[async_trait]
 impl Caller for Person {
+    fn whose(&self) -> Option<String> {
+        Some("the suite".to_string())
+    }
+
     async fn ask(&self, question: Question) -> Answer {
         let Question::Form { schema, .. } = question else {
             return Answer::Accept(Map::new());

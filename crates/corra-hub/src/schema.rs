@@ -2927,6 +2927,8 @@ fn mcp_servers(tx: &Transaction) -> Result<()> {
              client_id TEXT,
              signed_in_at INTEGER,
              asked_at INTEGER,
+             sign_in_failed TEXT,
+             wants_more TEXT,
              protocol TEXT,
              lists TEXT,
              answered_at INTEGER,

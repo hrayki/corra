@@ -76,10 +76,11 @@ follow a skill, ask a question, also one of an MCP server of the user's own (`sh
 was given (`desk.ts`, and `wrong.ts` in the agent's own settings under the same name), show pictures, a subagent's
 thinking and what it spent, mark what failed, say how a crash ended it, sign in, run on a plan the hub signed in to.
 Only the models are scripted. `models.ts` speaks the APIs the agents call and does what the `do:` lines of a message
-say, like `do: leave sleep 60` or `do: agent Kid | run ls`, so it needs no account and costs nothing. `issuer.ts` stands
-in for OpenAI's and xAI's sign-in. An ability an agent can't have says why in `without`. What the agents and the runner
-said to each other is in the kept folder, under `bench/home/.corra/recordings`. A check deletes its threads when it
-ends, so their agents' processes don't fill the memory.
+say, like `do: leave sleep 60` or `do: agent Kid | run ls`, and `do: both mcp … || mcp …` makes two calls at once. So it
+needs no account and costs nothing. `issuer.ts` stands in for OpenAI's and xAI's sign-in. An ability an agent can't have
+says why in `without`. What the agents and the runner said to each other is in the kept folder, under
+`bench/home/.corra/recordings`. A check deletes its threads when it ends, so their agents' processes don't fill the
+memory.
 
 `.github/workflows/agents.yml` runs it when the runner changes on `next`, and every morning, because an agent's own
 update can break Corra too. It isn't part of the `ci` workflow, so a company's outage can't hold up a release.

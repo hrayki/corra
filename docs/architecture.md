@@ -911,11 +911,19 @@ A manager is given servers as a thread, never through the project its machine be
 can have different ones. Only the user signs in. Managers do the rest with four tools, `mcp.list`, `mcp.save`,
 `mcp.give` and `mcp.remove` (`manage/mcp.rs`), and name servers for the threads they start.
 
-**Keys.** A token, a sign-in, a client secret and a sign-in under way are secrets named `mcp.<key>.*` in the hub's
-encrypted table. `<key>` is new each time the address or the way to sign in changes, and a renewal is saved only while a
-server still has its key, so a late one can't bring back what was removed. A new address on the same origin keeps a
-pasted token. On another origin it is dropped, so a changed address can't send it elsewhere. A sign-in in the browser is
-always done again. The app gets `McpServerInfo`, which has no key in it, and a runner gets only the lists.
+**Keys.** A token, a sign-in, a client secret, a sign-in under way and what follows the `?` in an address are secrets
+named `mcp.<key>.*` in the hub's encrypted table. `<key>` is new each time the address or the way to sign in changes,
+and a renewal is saved only while a server still has its key, so a late one can't bring back what was removed. A new
+address on the same origin keeps a pasted token and client. On another origin they are dropped, so a changed address
+can't send them elsewhere. A sign-in in the browser is always done again. The app gets `McpServerInfo`, which has no key
+in it, and a runner gets only the lists.
+
+Many servers take a key in the address, like `?apiKey=…`, and no one can tell which value is one. So the row and
+everyone who sees it have `?apiKey=[hidden]`, and only `whole_url` puts the values back, for a connection. A change that
+sends the shown address back means the same address; one with `[hidden]` in another is refused. A login in an address
+(`https://user:password@…`) is refused, and a key in the path isn't noticed.
+
+One server that can't be used never hides or blocks another: the app's list comes from the rows, without a connection.
 
 **One connection.** `live` in `live.rs` is the only place that makes a `Client`, one per server for all threads, under a
 lock. So a refresh token that works once is used once, also when twelve calls find the access token expired. A renewed
@@ -923,14 +931,20 @@ sign-in is saved before it's used, and a hub that stops waits up to 5 seconds fo
 (`settle_mcp`). A connection nobody used for 30 minutes is closed.
 
 **Lists.** They are kept in the database, so a hub that just started has them, and reread when the server says they
-changed. A server that can't say so is asked again at a message once its lists are older than it allows. A message waits
-4 seconds for that, 30 when the server never answered before, and goes out with the old lists after that. One that
+changed. That counts only while a stream it would say so on is open (`Watch::hearing`), whatever the server declares.
+Otherwise it is asked again at a message once its lists are older than it allows. Try again always rereads. A message
+waits 4 seconds for that, 30 when the server never answered before, and goes out with the old lists after that. One that
 didn't answer isn't asked again by a message for 30 seconds.
 
 **When something's wrong**, `McpState` says what: it needs a sign-in, a token or a client ID, which only the user can
 give, or it doesn't answer, and why. While it needs the user, the hub refuses calls itself and asks the server nothing,
 so nothing retries in circles. The agent reads what is missing and that it should wait for the user. A server that
-doesn't answer is tried again by the next call.
+doesn't answer is tried again by the next call. When a server added without a key wants one, the hub looks for a sign-in
+first, and asks for a token where there is none.
+
+A call that wants a permission the sign-in lacks fails alone, and its agent reads which one. The server stays fine, and
+`wants_more` lets the app offer a sign-in for more, which then asks for both. Prompts or resources the sign-in may not
+list count as none.
 
 **Signing in.** `sign_in_mcp` returns the address the app opens in a browser. The server's sign-in page sends that
 browser to `/mcp/signed-in` on the hub (`mcp_pages.rs`), which needs no sign-in to Corra, since it may be another
@@ -938,6 +952,14 @@ browser, like a phone's. It takes a sign-in only with the state the hub made for
 what happened. The other open page is `/mcp/client.json`, which tells a sign-in server who Corra is. The hub names it
 only when its own address is https and public; otherwise it registers itself at the server. Everything else under `/mcp/`
 is 404.
+
+`signing_in` is true while the address `sign_in_mcp` gave can still be used, also after a restart, and `sign_in_failed`
+says why the last one didn't work. A newer start replaces an older one. The sign-in under way is taken from its row in
+one write, so nothing is locked and a slow server holds up nobody else.
+
+How a server signs in changes only once the new way has worked. A token, or none, is tried before it's saved. A sign-in
+for a server with another way runs beside it, with a `Client` of its own, and replaces it after the server took it
+(`switch_to_browser`).
 
 **Long tasks.** When a server answers a call with a task, the hub writes it to `mcp_tasks` and tells the runner the call
 waits (`CallWaits` with `mcp-<call>`). After a restart the runner names the calls it still waits for, and the hub
@@ -978,14 +1000,17 @@ by itself:
 
 An agent may send its own version of the answer with the step, or none. So the runner keeps what it made (`Parked` in
 `agents/session.rs`) and puts it in the step when the agent says the step is done, matched by the call's id where the
-agent sends one (Claude Code, Codex), else by the tool and its input.
+agent sends one (Claude Code, Codex), else by the tool and its input. An answer with another call's id, or one that fits
+another running step, never goes in, and a denied step gets none.
 
 A server's question is the hub's to ask, through `Talk::elicit`, and is always Corra's card: a form's fields become
 questions and a link becomes one with the address in it (`corra-proto/src/forms.rs`, which an agent's own servers use
 too). The request also carries the form as the server asked it (`AskedForm`): who asks, and each field's kind, limits
 and default. Declining reaches the server as `decline`, a call that ends as `cancel`. Its request id starts with `hub-`.
 It is taken back when the call ends, and when the hub restarts. The call ends with the hub, unless it had become a task:
-then the question is asked again.
+then the question is asked again. All threads share the connection, so a question of an older server that names no call
+is asked only when every running call is one thread's. Otherwise nobody is asked: the server gets an error, and the
+agents read in their answers that a question was refused.
 
 Resources go to the agent's own way of reading them, which all five have. Prompts do so where the agent shows a server's
 prompts as commands, and elsewhere as one more tool, `get_prompt`.
@@ -996,8 +1021,8 @@ input, its status, and what the page may do (`PageRules`: the addresses it may c
 permissions it asks for). It starts when the page is read and completes with the call. Addresses that aren't a plain
 origin are dropped. The page's own requests go from the app to the hub with `page_ask`, naming the event, and the hub
 lets through only `resources/read` and `tools/call` of a tool the server lets pages call, at the server the page came
-from. Those calls don't ask, and a question they lead to is cancelled. How the app shows a page is in
-[In the app](#in-the-app).
+from: it carries that server's `<key>` (`instance`), and is refused once a server of its name has another. Those calls
+don't ask, and a question they lead to is cancelled. How the app shows a page is in [In the app](#in-the-app).
 
 A laptop keeps the last list each project's threads had in its copy. Without the hub, a new thread lists those servers
 as not available, and a call answers that the hub can't be reached. A runner older than `RUNNER_API` 18 gets no servers:
@@ -1076,8 +1101,9 @@ the server, and after `Limits::total` in any case. The time a person takes to an
 
 The `Caller` passed with a call hears its progress, its task and its questions. A question is a form or a link, and
 comes the same way from every protocol version. `Question::problems` checks a form before it is sent. For a link,
-answer `Accept` once the person is done there, since the call then goes out again. When an older server doesn't say
-which call a question is for, the newest one gets it.
+answer `Accept` once the person is done there, since the call then goes out again. An older server may not say which
+call a question is for. The newest gets it if `Caller::whose` is the same for all running calls and isn't `None`.
+Otherwise the server gets an error and each of them hears `Caller::question_refused`.
 
 A server that turns a call into a task ([the tasks extension](https://github.com/modelcontextprotocol/ext-tasks)) is
 asked for its state until it is done, and `call_tool` returns the result as usual. `Caller::task` names the task early,
@@ -1087,7 +1113,8 @@ An answer may be 16 MiB, and a whole list 16 MiB or 5,000 entries. Descriptions 
 32 KiB. A tool's answer isn't checked against its output schema: a mismatch would only throw the answer away.
 
 `Client::watch` says when a list or a resource changed. `Watch::covers` names what the server agreed to. After a broken
-stream everything counts as changed. Servers without it give lists a lifetime, `Listed::fresh_for`.
+stream everything counts as changed. An older server may declare changes and have no stream for them, so
+`Watch::hearing` says whether one is open. Without one, go by a list's lifetime, `Listed::fresh_for`.
 
 ### Signing in
 

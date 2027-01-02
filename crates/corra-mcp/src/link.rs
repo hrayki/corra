@@ -21,6 +21,7 @@ use url::Url;
 
 use crate::apps::{APP_MIME_TYPE, APPS_EXTENSION_ID};
 use crate::calls::{Call, Calls};
+use crate::ear::Ear;
 use crate::error::{Error, Result};
 use crate::handler::Handler;
 use crate::http::{Http, transport};
@@ -57,6 +58,7 @@ pub(crate) struct Link {
     pub(crate) calls: Calls,
     pub(crate) changes: broadcast::Sender<Change>,
     pub(crate) tools_known: tokio::sync::OnceCell<()>,
+    ear: Option<Arc<Ear>>,
     service: RunningService<RoleClient, Handler>,
 }
 
@@ -106,7 +108,13 @@ impl Endpoint {
     }
 
     async fn attempt(&self, protocol: &Protocol) -> Result<Link, Failed> {
-        let streamable = || transport(self.http.clone(), self.url.as_str(), self.largest);
+        let (changes, _) = broadcast::channel(MOST_MISSED_CHANGES);
+        let ear = Ear::new(changes.clone());
+        let listening = Http {
+            ear: Some(ear.clone()),
+            ..self.http.clone()
+        };
+        let streamable = || transport(listening.clone(), self.url.as_str(), self.largest);
         let once = ClientLifecycleMode::Initialize;
         let connecting = async {
             match protocol {
@@ -115,14 +123,16 @@ impl Endpoint {
                         preferred_versions: vec![ProtocolVersion::V_2026_07_28],
                         legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),
                     };
-                    self.serve(streamable(), auto, None, false).await
+                    self.serve(streamable(), auto, None, Some(ear), changes)
+                        .await
                 }
                 Protocol::Handshake(version) => {
-                    self.serve(streamable(), once, Some(version), false).await
+                    self.serve(streamable(), once, Some(version), Some(ear), changes)
+                        .await
                 }
                 Protocol::OldSse(version) => {
                     let old = OldSse::open(self.http.clone(), &self.url, self.largest).await?;
-                    self.serve(old, once, Some(version), true).await
+                    self.serve(old, once, Some(version), None, changes).await
                 }
             }
         };
@@ -136,14 +146,14 @@ impl Endpoint {
         transport: T,
         mode: ClientLifecycleMode,
         version: Option<&String>,
-        old_sse: bool,
+        ear: Option<Arc<Ear>>,
+        changes: broadcast::Sender<Change>,
     ) -> Result<Link, Failed>
     where
         T: IntoTransport<RoleClient, E, A>,
         E: std::error::Error + Send + Sync + 'static,
     {
         let calls = Calls::default();
-        let (changes, _) = broadcast::channel(MOST_MISSED_CHANGES);
         let handler = Handler {
             config: self.config(version),
             calls: calls.clone(),
@@ -165,7 +175,7 @@ impl Endpoint {
             .unwrap_or_default();
         let named = spoken.as_str().to_string();
         Ok(Link {
-            protocol: match (old_sse, spoken.has_initialize()) {
+            protocol: match (ear.is_none(), spoken.has_initialize()) {
                 (true, _) => Protocol::OldSse(named),
                 (false, true) => Protocol::Handshake(named),
                 (false, false) => Protocol::Modern,
@@ -173,6 +183,7 @@ impl Endpoint {
             calls,
             changes,
             tools_known: tokio::sync::OnceCell::new(),
+            ear,
             service,
         })
     }
@@ -310,6 +321,11 @@ impl Link {
 
     pub(crate) fn alive(&self) -> bool {
         !self.service.is_closed() && !self.peer().is_transport_closed()
+    }
+
+    pub(crate) fn hears(&self) -> bool {
+        let has_stream = self.ear.as_ref().is_none_or(|ear| ear.is_open());
+        self.alive() && (self.modern() || has_stream)
     }
 
     pub(crate) fn hang_up(&self) {

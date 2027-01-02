@@ -13,7 +13,7 @@ use rmcp::service::{InboundStreamOrigin, NotificationContext, RequestContext, Ro
 use tokio::sync::broadcast;
 
 use crate::ask;
-use crate::calls::Calls;
+use crate::calls::{Asker, Calls};
 use crate::watch::Change;
 
 pub(crate) struct Handler {
@@ -30,6 +30,7 @@ impl Handler {
     }
 }
 
+const WHOSE: &str = "this question doesn't say which call it belongs to, and calls of different people are running, so nobody was asked";
 const OFFERED_BY_NOBODY: &str = "this client doesn't offer that";
 
 fn not_offered() -> ErrorData {
@@ -66,8 +67,16 @@ impl ClientHandler for Handler {
             Some(InboundStreamOrigin::Unassociated) | None => None,
         };
         let cancel = || ElicitResult::new(ElicitationAction::Cancel);
-        let Some(call) = self.calls.that_asked(during).await else {
-            return Ok(cancel());
+        let call = match self.calls.that_asked(during).await {
+            Asker::Is(call) => call,
+            Asker::Ended => return Ok(cancel()),
+            Asker::Unclear(calls) => {
+                for call in calls {
+                    call.caller.question_refused();
+                }
+                let why = ErrorData::new(ErrorCode::INVALID_REQUEST, WHOSE, None);
+                return Err(why);
+            }
         };
         let _asking = call.asking();
         tokio::select! {

@@ -23,6 +23,9 @@ pub(super) struct Saved {
     pub(super) protocol: Option<Protocol>,
     pub(super) answered_at: Option<i64>,
     pub(super) state: McpState,
+    pub(super) asked_at: Option<i64>,
+    pub(super) sign_in_failed: Option<String>,
+    pub(super) wants_more: Option<McpWantsMore>,
 }
 
 impl Saved {
@@ -34,7 +37,7 @@ impl Saved {
     }
 }
 
-const COLUMNS: &str = "SELECT id, name, url, sign_in, key, client_id, signed_in_at, protocol, answered_at, trouble FROM mcp_servers";
+const COLUMNS: &str = "SELECT id, name, url, sign_in, key, client_id, signed_in_at, protocol, answered_at, trouble, asked_at, sign_in_failed, wants_more FROM mcp_servers";
 
 fn kind_of(said: &str) -> McpSignInKind {
     match said {
@@ -55,6 +58,7 @@ fn word(kind: McpSignInKind) -> &'static str {
 fn saved(r: &Row) -> rusqlite::Result<Saved> {
     let protocol: Option<String> = r.get(7)?;
     let trouble: Option<String> = r.get(9)?;
+    let wants_more: Option<String> = r.get(12)?;
     Ok(Saved {
         id: uuid(r.get(0)?),
         name: r.get(1)?,
@@ -69,6 +73,9 @@ fn saved(r: &Row) -> rusqlite::Result<Saved> {
             Some(t) => from_json(9, t)?,
             None => McpState::Fine,
         },
+        asked_at: r.get(10)?,
+        sign_in_failed: r.get(11)?,
+        wants_more: wants_more.map(|w| from_json(12, w)).transpose()?,
     })
 }
 
@@ -200,10 +207,10 @@ pub(super) fn insert(c: &Connection, s: &Saved) -> rusqlite::Result<()> {
     .map(drop)
 }
 
-pub(super) fn change(c: &Connection, s: &Saved) -> rusqlite::Result<()> {
-    c.execute(
+pub(super) fn change(c: &Connection, s: &Saved, old: uuid::Uuid) -> rusqlite::Result<bool> {
+    let n = c.execute(
         "UPDATE mcp_servers SET name = ?2, url = ?3, sign_in = ?4, key = ?5, client_id = ?6, signed_in_at = ?7,
-                protocol = ?8, trouble = ?9, asked_at = NULL WHERE id = ?1",
+                protocol = ?8, trouble = ?9, asked_at = NULL, sign_in_failed = NULL, wants_more = NULL WHERE id = ?1 AND key = ?10",
         params![
             s.id.to_string(),
             s.name,
@@ -214,9 +221,43 @@ pub(super) fn change(c: &Connection, s: &Saved) -> rusqlite::Result<()> {
             s.signed_in_at,
             s.protocol.as_ref().map(json),
             trouble(&s.state),
+            old.to_string(),
         ],
+    )?;
+    Ok(n > 0)
+}
+
+pub(super) fn rename(c: &Connection, id: McpServerId, name: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE mcp_servers SET name = ?2 WHERE id = ?1",
+        [id.to_string().as_str(), name],
     )
     .map(drop)
+}
+
+pub(super) fn set_client(c: &Connection, s: &Saved, secret: Option<&str>) -> rusqlite::Result<()> {
+    let n = c.execute(
+        "UPDATE mcp_servers SET client_id = ?2, trouble = ?3, asked_at = NULL, sign_in_failed = NULL WHERE key = ?1",
+        params![s.key.to_string(), s.client_id, trouble(&s.state)],
+    )?;
+    if n == 0 {
+        return Ok(());
+    }
+    secrets::forget(c, &keys::mcp(s.key, McpPart::Pending))?;
+    let name = keys::mcp(s.key, McpPart::Client);
+    match secret {
+        Some(secret) => secrets::keep(c, &name, secret),
+        None => secrets::forget(c, &name),
+    }
+}
+
+pub(super) fn carry(
+    c: &Connection,
+    from: uuid::Uuid,
+    to: uuid::Uuid,
+    part: McpPart,
+) -> rusqlite::Result<()> {
+    secrets::rename(c, &keys::mcp(from, part), &keys::mcp(to, part))
 }
 
 pub(super) fn remove(c: &Connection, s: &Saved) -> rusqlite::Result<()> {
@@ -263,7 +304,7 @@ pub(super) fn answered(
 
 pub(super) fn signed_in(c: &Connection, key: uuid::Uuid, at: i64) -> rusqlite::Result<()> {
     c.execute(
-        "UPDATE mcp_servers SET signed_in_at = ?2, asked_at = NULL, trouble = NULL WHERE key = ?1",
+        "UPDATE mcp_servers SET signed_in_at = ?2, asked_at = NULL, sign_in_failed = NULL, wants_more = NULL, trouble = NULL WHERE key = ?1",
         params![key.to_string(), at],
     )
     .map(drop)
@@ -276,13 +317,113 @@ pub(super) fn asks_for_a_sign_in(
     sealed: &str,
 ) -> rusqlite::Result<()> {
     let n = c.execute(
-        "UPDATE mcp_servers SET asked_at = ?2 WHERE key = ?1",
+        "UPDATE mcp_servers SET asked_at = ?2, sign_in_failed = NULL WHERE key = ?1",
         params![key.to_string(), at],
     )?;
     if n > 0 {
         secrets::keep(c, &keys::mcp(key, McpPart::Pending), sealed)?;
     }
     Ok(())
+}
+
+pub(super) fn take_sign_in(
+    c: &Connection,
+    key: uuid::Uuid,
+    asked_at: Option<i64>,
+) -> rusqlite::Result<bool> {
+    let taken = c.execute(
+        "UPDATE mcp_servers SET asked_at = NULL WHERE key = ?1 AND asked_at = ?2",
+        params![key.to_string(), asked_at],
+    )?;
+    if taken > 0 {
+        secrets::forget(c, &keys::mcp(key, McpPart::Pending))?;
+    }
+    Ok(taken > 0)
+}
+
+pub(super) fn sign_in_failed(c: &Connection, key: uuid::Uuid, why: &str) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE mcp_servers SET sign_in_failed = ?2 WHERE key = ?1 AND asked_at IS NULL",
+        [key.to_string().as_str(), why],
+    )
+    .map(drop)
+}
+
+pub(super) fn switch_to_browser(
+    c: &Connection,
+    from: uuid::Uuid,
+    to: uuid::Uuid,
+    at: i64,
+    login: &str,
+) -> rusqlite::Result<bool> {
+    let n = c.execute(
+        "UPDATE mcp_servers SET key = ?2, sign_in = 'browser', signed_in_at = ?3, asked_at = NULL,
+                sign_in_failed = NULL, wants_more = NULL, trouble = NULL WHERE key = ?1",
+        params![from.to_string(), to.to_string(), at],
+    )?;
+    if n == 0 {
+        return Ok(false);
+    }
+    carry(c, from, to, McpPart::Client)?;
+    carry(c, from, to, McpPart::Query)?;
+    forget_keys(c, from)?;
+    secrets::keep(c, &keys::mcp(to, McpPart::Login), login)?;
+    Ok(true)
+}
+
+pub(super) fn run_out(c: &Connection, before: i64) -> rusqlite::Result<usize> {
+    let old: Vec<(uuid::Uuid, Option<i64>)> = c
+        .prepare("SELECT key, asked_at FROM mcp_servers WHERE asked_at <= ?1")?
+        .query_map([before], |r| Ok((uuid(r.get(0)?), r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (key, asked_at) in &old {
+        take_sign_in(c, *key, *asked_at)?;
+    }
+    Ok(old.len())
+}
+
+pub(super) fn wants_more(
+    c: &Connection,
+    key: uuid::Uuid,
+    at: i64,
+    scopes: &[String],
+) -> rusqlite::Result<bool> {
+    let known: Option<Option<String>> = c
+        .query_row(
+            "SELECT wants_more FROM mcp_servers WHERE key = ?1 AND sign_in = 'browser'",
+            [key.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(known) = known else {
+        return Ok(false);
+    };
+    let known: Option<McpWantsMore> = known.map(|w| from_json(0, w)).transpose()?;
+    let mut wants = known.clone().unwrap_or(McpWantsMore {
+        since: at,
+        scopes: vec![],
+    });
+    for scope in scopes {
+        if !wants.scopes.contains(scope) {
+            wants.scopes.push(scope.clone());
+        }
+    }
+    if known.as_ref() == Some(&wants) {
+        return Ok(false);
+    }
+    c.execute(
+        "UPDATE mcp_servers SET wants_more = ?2 WHERE key = ?1",
+        [key.to_string(), json(&wants)],
+    )?;
+    Ok(true)
+}
+
+pub(super) fn wants_no_more(c: &Connection, key: uuid::Uuid) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE mcp_servers SET wants_more = NULL WHERE key = ?1",
+        [key.to_string()],
+    )
+    .map(drop)
 }
 
 pub(super) fn lists(c: &Connection, key: uuid::Uuid) -> rusqlite::Result<Option<McpServer>> {

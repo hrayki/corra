@@ -54,7 +54,7 @@ and neither has OpenCode.
 | GitHub sign-in | encrypted | every machine, in `~/.corra/gh`, without the refresh token | **Settings › Accounts** |
 | Cloud and Exa keys | encrypted | no, except Sail's while it builds an image | **Settings › Accounts** |
 | Env vars | encrypted | wherever their project runs | **Settings › Accounts** |
-| MCP servers' tokens, sign-ins and client secrets | encrypted | no | **Settings › Accounts** |
+| MCP servers' tokens, sign-ins and client secrets, and what follows the `?` in their address | encrypted | no | **Settings › Accounts** |
 | Server token | hashed | `/etc/corra-server`, on the server and not in its machines | **Settings › Machines** |
 | Machine token | hashed, and encrypted for cloud machines | its own machine | **Settings › Machines** |
 | Secret an agent asks for | never on the hub's disk | `~/.corra/secrets`, for about a day | at its issuer |
@@ -192,8 +192,9 @@ The shelf's list isn't signed, and nothing records a review.
 A tool of an MCP server can show a page in the chat. The page runs in a frame of its own without an origin, so it can't
 read Corra, its storage or your sign-in. It reaches the sites its server named and no others, never the address you use
 Corra at. Through Corra it can call that server's tools for pages, for the thread it's in, without asking you: switch a
-tool off in **Settings › Accounts** to stop that. It opens a link, writes into your message box or uses the camera,
-microphone, place or clipboard only after you say yes. What you type into a page goes to its server.
+tool off in **Settings › Accounts** to stop that. It can't once that server was changed, removed or replaced. It opens a
+link, writes into your message box or uses the camera, microphone, place or clipboard only after you say yes. What you
+type into a page goes to its server.
 
 ## Report a problem
 

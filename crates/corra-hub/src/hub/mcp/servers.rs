@@ -1,21 +1,22 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
-use corra_mcp::{Auth, Client, Error, PastedClient, Way};
+use corra_mcp::{Auth, Client, Error, PastedClient};
 use corra_proto::app::HubToApp;
 use corra_proto::mcp::McpDef;
 use corra_proto::*;
 use url::Url;
 
-use super::live::{Why, options};
+use super::live::{Why, options, wanted_by};
 use super::saved::{self, Saved};
-use super::signing::OneSignIn;
 use crate::hub::{Hub, Outbound};
 use crate::keys::{self, McpPart};
 use crate::secrets;
 
 const LONGEST_NAME: usize = 32;
 const LONGEST_ABOUT: usize = 160;
+const HIDDEN: &str = "[hidden]";
 
 pub struct NewMcp {
     pub url: String,
@@ -67,10 +68,41 @@ fn address(said: &str) -> Result<Url> {
     } else {
         format!("https://{said}")
     };
-    Url::parse(&whole)
-        .ok()
-        .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
-        .ok_or_else(|| anyhow!("{said} isn't an address; it looks like https://example.com/mcp"))
+    let url = Url::parse(&whole).ok();
+    let url = url.filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
+    let mut url =
+        url.ok_or_else(|| anyhow!("that isn't an address; it looks like https://example.com/mcp"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("put the login in its own field, not in the address");
+    }
+    let hidden =
+        |(name, value): (Cow<str>, Cow<str>)| name.contains(HIDDEN) || value.contains(HIDDEN);
+    if url.query_pairs().any(hidden) {
+        bail!("{HIDDEN} stands for a key Corra keeps; give the whole address, or leave it out");
+    }
+    url.set_fragment(None);
+    Ok(url)
+}
+
+pub(super) fn hides(url: &str) -> bool {
+    url.split_once('?')
+        .is_some_and(|(_, query)| query.contains(HIDDEN))
+}
+
+fn shown(url: &Url) -> String {
+    let Some(query) = url.query() else {
+        return url.to_string();
+    };
+    let parts = query.split('&').map(|part| match part.split_once('=') {
+        Some((_, "")) => part.to_string(),
+        Some((name, _)) => format!("{name}={HIDDEN}"),
+        None if part.is_empty() => String::new(),
+        None => HIDDEN.to_string(),
+    });
+    let query = parts.collect::<Vec<_>>().join("&");
+    let mut url = url.clone();
+    url.set_query(Some(&query));
+    url.to_string()
 }
 
 fn guessed_name(title: Option<&str>, url: &Url) -> String {
@@ -155,6 +187,13 @@ impl Hub {
         })
     }
 
+    fn query_key(&self, url: &Url) -> Result<Option<(McpPart, String)>> {
+        let query = url.query().filter(|_| hides(&shown(url)));
+        query
+            .map(|q| Ok((McpPart::Query, self.secrets.seal(q)?)))
+            .transpose()
+    }
+
     pub(super) async fn saved_mcp(&self, server: McpServerId) -> Result<Saved> {
         let found = self.db.read(move |c| saved::one(c, server)).await?;
         found.ok_or_else(|| anyhow!("that MCP server was removed"))
@@ -182,7 +221,7 @@ impl Hub {
     }
 
     async fn mcp_info_of(&self, s: Saved, given: Option<saved::Given>) -> Result<McpServerInfo> {
-        let lists = self.live(&s).await?.lists();
+        let lists = self.known_lists(&s).await;
         let id = s.id;
         let off = self.db.read(move |c| saved::tools_off(c, id)).await?;
         let tools = lists.iter().flat_map(|l| &l.tools).map(|t| McpToolInfo {
@@ -197,12 +236,16 @@ impl Hub {
             id: s.id,
             name: s.name,
             title: lists.as_ref().and_then(|l| l.title.clone()),
+            url_hidden: hides(&s.url),
             url: s.url,
             sign_in: s.sign_in,
             client_id: s.client_id,
             signed_in_at: s.signed_in_at,
             answered_at: s.answered_at,
             state: s.state,
+            signing_in: s.asked_at.is_some(),
+            sign_in_failed: s.sign_in_failed,
+            wants_more: s.wants_more,
             projects,
             threads,
             tools: tools.collect(),
@@ -217,10 +260,17 @@ impl Hub {
         }
     }
 
-    pub async fn look_mcp(&self, url: String) -> Result<McpFound> {
-        let url = address(&url)?;
-        let once = Arc::new(OneSignIn::default());
-        let client = Client::new(options(url.as_str(), Auth::SignIn(once)))?;
+    pub async fn look_mcp(
+        &self,
+        url: Option<String>,
+        server: Option<McpServerId>,
+    ) -> Result<McpFound> {
+        let url = match (url, server) {
+            (Some(url), None) => address(&url)?,
+            (None, Some(server)) => self.whole_url(&self.saved_mcp(server).await?).await?,
+            (Some(_), Some(_)) | (None, None) => bail!("give an address or a server, one of them"),
+        };
+        let (client, _) = self.apart(url.as_str())?;
         let answered = async {
             let server = client.server().await?;
             client.tools().await?;
@@ -247,23 +297,16 @@ impl Hub {
                     offer.map(|o| o.issuer),
                 )
             }
-            (Err(Error::SignInNeeded), Ok(offer)) => {
-                let needs = match offer.way {
-                    Way::Ready => McpNeeds::SignIn,
-                    Way::PastedClient => McpNeeds::Client,
-                };
-                found(needs, true, None, Some(offer.issuer))
+            (Err(Error::SignInNeeded), offer) => {
+                let (needs, issuer) = wanted_by(offer).unwrap_or_else(|why| {
+                    tracing::info!("an MCP server's sign-in didn't answer: {why}");
+                    (McpNeeds::Token, None)
+                });
+                found(needs, issuer.is_some(), None, issuer)
             }
-            (Err(Error::SignInNeeded), Err(Error::NoSignIn)) => {
-                found(McpNeeds::Token, false, None, None)
-            }
-            (Err(Error::SignInNeeded), Err(why)) => {
-                tracing::info!("an MCP server's sign-in can't be used: {why}");
-                found(McpNeeds::Token, false, None, None)
-            }
-            (Err(Error::Unreachable(why)), _) => bail!("{} can't be reached: {why}", url.as_str()),
+            (Err(Error::Unreachable(why)), _) => bail!("{} can't be reached: {why}", shown(&url)),
             (Err(Error::Protocol(_) | Error::Server { .. }), _) => {
-                bail!("no MCP server answers at {}", url.as_str())
+                bail!("no MCP server answers at {}", shown(&url))
             }
             (Err(e), _) => return Err(e.into()),
         };
@@ -280,15 +323,19 @@ impl Hub {
         Ok(name)
     }
 
-    async fn takes(&self, url: &Url, headers: Vec<(String, String)>) -> Result<()> {
-        let client = Client::new(options(url.as_str(), Auth::Headers(headers)))?;
+    async fn takes(&self, url: &Url, auth: Auth) -> Result<()> {
+        let refused = match &auth {
+            Auth::None => "the server asks for a token or a sign-in",
+            Auth::Headers(_) | Auth::SignIn(_) | Auth::Machine(_) => {
+                "the server doesn't take this token"
+            }
+        };
+        let client = Client::new(options(url.as_str(), auth))?;
         let tried = client.tools().await;
         client.close().await;
         match tried {
             Ok(_) => Ok(()),
-            Err(Error::SignInNeeded | Error::Forbidden) => {
-                bail!("the server doesn't take this token")
-            }
+            Err(Error::SignInNeeded | Error::Forbidden) => bail!(refused),
             Err(e) => Err(e.into()),
         }
     }
@@ -296,14 +343,15 @@ impl Hub {
     pub async fn add_mcp(self: &Arc<Self>, new: NewMcp) -> Result<McpServerInfo> {
         let url = address(&new.url)?;
         let name = self.free_mcp_name(&new.name, None).await?;
-        let keys = self.mcp_keys(&new.key)?;
+        let mut keys = self.mcp_keys(&new.key)?;
         if let Some(headers) = headers(&new.key) {
-            self.takes(&url, headers).await?;
+            self.takes(&url, Auth::Headers(headers)).await?;
         }
+        keys.sealed.extend(self.query_key(&url)?);
         let s = Saved {
             id: new_id(),
             name,
-            url: url.to_string(),
+            url: shown(&url),
             sign_in: keys.sign_in,
             key: new_id(),
             client_id: keys.client_id,
@@ -314,6 +362,9 @@ impl Hub {
                 McpSignInKind::Browser => McpState::SignIn { since: now_ms() },
                 McpSignInKind::None | McpSignInKind::Token => McpState::Fine,
             },
+            asked_at: None,
+            sign_in_failed: None,
+            wants_more: None,
         };
         let (row, sealed) = (s.clone(), keys.sealed);
         self.db
@@ -341,53 +392,84 @@ impl Hub {
         if let Some(name) = &change.name {
             s.name = self.free_mcp_name(name, Some(server)).await?;
         }
+        let old = self.whole_url(&before).await;
         let url = match &change.url {
-            Some(url) => address(url)?,
-            None => address(&before.url)?,
+            Some(said) if said.trim() != before.url => address(said)?,
+            Some(_) | None => old.as_ref().map_err(|e| anyhow!("{e:#}"))?.clone(),
         };
-        let moved = url.as_str() != before.url;
-        if !moved && change.key.is_none() {
-            self.db.write(move |c| saved::change(c, &s)).await?;
-            self.publish_mcp().await;
-            return self.mcp_info(server).await;
+        let moved = old.ok().as_ref() != Some(&url);
+        if !moved {
+            match &change.key {
+                None => {
+                    let name = s.name;
+                    self.db
+                        .write(move |c| saved::rename(c, server, &name))
+                        .await?;
+                    self.publish_mcp().await;
+                    return self.mcp_info(server).await;
+                }
+                Some(key @ McpKey::Browser { .. }) => {
+                    let keys = self.mcp_keys(key)?;
+                    return self.sign_in_later(s, keys).await;
+                }
+                Some(McpKey::None | McpKey::Token { .. } | McpKey::Header { .. }) => {}
+            }
         }
-        let same_place = address(&before.url)?.origin() == url.origin();
-        let kept = keys::mcp(before.key, McpPart::Headers);
+        let same_place = Url::parse(&before.url)?.origin() == url.origin();
         let mut sealed = vec![];
+        let mut carried = vec![];
         s.key = new_id();
         s.protocol = None;
         s.state = McpState::Fine;
+        if moved {
+            s.url = shown(&url);
+            sealed.extend(self.query_key(&url)?);
+        } else {
+            carried.push(McpPart::Query);
+        }
         if let Some(key) = &change.key {
             let keys = self.mcp_keys(key)?;
             if let Some(headers) = headers(key) {
-                self.takes(&url, headers).await?;
+                self.takes(&url, Auth::Headers(headers)).await?;
+            } else if !moved {
+                self.takes(&url, Auth::None).await?;
             }
-            (s.sign_in, s.client_id, sealed) = (keys.sign_in, keys.client_id, keys.sealed);
-        } else if let (true, Some(headers)) = (same_place, self.secrets.get(&kept).await?) {
-            sealed = vec![(McpPart::Headers, self.secrets.seal(&headers)?)];
+            (s.sign_in, s.client_id) = (keys.sign_in, keys.client_id);
+            sealed.extend(keys.sealed);
+        } else if same_place {
+            carried.extend([McpPart::Headers, McpPart::Client]);
         } else {
             s.client_id = None;
         }
-        s.url = url.to_string();
         match s.sign_in {
             McpSignInKind::Browser => {
                 s.signed_in_at = None;
                 s.state = McpState::SignIn { since: now_ms() };
             }
-            McpSignInKind::Token if sealed.is_empty() => {
+            McpSignInKind::Token if change.key.is_none() && !same_place => {
                 s.state = McpState::Token { since: now_ms() };
             }
             McpSignInKind::None | McpSignInKind::Token => {}
         }
-        self.live(&before).await?.client.settled().await;
+        self.settle_one(&before).await;
         let (row, old) = (s.clone(), before.key);
-        self.db
-            .write(move |c| -> rusqlite::Result<()> {
-                saved::change(c, &row)?;
+        let changed = self
+            .db
+            .write(move |c| -> rusqlite::Result<bool> {
+                if !saved::change(c, &row, old)? {
+                    return Ok(false);
+                }
+                for part in carried {
+                    saved::carry(c, old, row.key, part)?;
+                }
                 saved::forget_keys(c, old)?;
-                keep_keys(c, row.key, &sealed)
+                keep_keys(c, row.key, &sealed)?;
+                Ok(true)
             })
             .await?;
+        if !changed {
+            bail!("{} was changed meanwhile; look again", before.name);
+        }
         self.leave_mcp(&before).await;
         if !s.needs_the_user()
             && let Err(e) = self.read_mcp(&s, Why::Due).await
@@ -396,6 +478,30 @@ impl Hub {
         }
         self.publish_mcp().await;
         self.mcp_info(server).await
+    }
+
+    async fn sign_in_later(&self, mut s: Saved, keys: Keys) -> Result<McpServerInfo> {
+        s.client_id = keys.client_id;
+        if s.needs_the_user() {
+            s.state = McpState::SignIn { since: now_ms() };
+        }
+        let id = s.id;
+        let secret = keys.sealed.into_iter().next().map(|(_, sealed)| sealed);
+        self.db
+            .write(move |c| -> rusqlite::Result<()> {
+                saved::rename(c, s.id, &s.name)?;
+                saved::set_client(c, &s, secret.as_deref())
+            })
+            .await?;
+        self.publish_mcp().await;
+        self.mcp_info(id).await
+    }
+
+    async fn settle_one(&self, s: &Saved) {
+        match self.live(s).await {
+            Ok(live) => live.client.settled().await,
+            Err(e) => tracing::warn!(server = s.name, "an MCP server can't be used: {e:#}"),
+        }
     }
 
     async fn leave_mcp(&self, s: &Saved) {
@@ -460,7 +566,7 @@ impl Hub {
 
     pub async fn remove_mcp(&self, server: McpServerId) -> Result<()> {
         let s = self.saved_mcp(server).await?;
-        self.live(&s).await?.client.settled().await;
+        self.settle_one(&s).await;
         let gone = s.clone();
         self.db.write(move |c| saved::remove(c, &gone)).await?;
         self.leave_mcp(&s).await;

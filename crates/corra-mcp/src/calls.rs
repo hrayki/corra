@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as Shelf};
 use std::time::Duration;
 
 use rmcp::model::{ProgressNotificationParam, ProgressToken, RequestId};
@@ -103,43 +103,82 @@ impl Drop for Asking<'_> {
 }
 
 struct Waiting {
-    since: Instant,
     token: ProgressToken,
     call: Arc<Call>,
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Calls(Arc<Mutex<HashMap<RequestId, Waiting>>>);
+pub(crate) struct Calls {
+    waiting: Arc<Mutex<HashMap<RequestId, Waiting>>>,
+    running: Arc<Shelf<Vec<Arc<Call>>>>,
+}
+
+pub(crate) enum Asker {
+    Is(Arc<Call>),
+    Ended,
+    Unclear(Vec<Arc<Call>>),
+}
+
+pub(crate) struct Runs {
+    calls: Calls,
+    call: Arc<Call>,
+}
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        let mut running = self.calls.running();
+        running.retain(|call| !Arc::ptr_eq(call, &self.call));
+    }
+}
 
 pub(crate) struct Entry<'a>(tokio::sync::MutexGuard<'a, HashMap<RequestId, Waiting>>);
 
 impl Entry<'_> {
     pub(crate) fn add(&mut self, id: RequestId, token: ProgressToken, call: Arc<Call>) {
-        let since = Instant::now();
-        self.0.insert(id, Waiting { since, token, call });
+        self.0.insert(id, Waiting { token, call });
     }
 }
 
 impl Calls {
+    fn running(&self) -> std::sync::MutexGuard<'_, Vec<Arc<Call>>> {
+        self.running.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    pub(crate) fn runs(&self, call: &Arc<Call>) -> Runs {
+        self.running().push(call.clone());
+        Runs {
+            calls: self.clone(),
+            call: call.clone(),
+        }
+    }
+
     pub(crate) async fn entry(&self) -> Entry<'_> {
-        Entry(self.0.lock().await)
+        Entry(self.waiting.lock().await)
     }
 
     pub(crate) async fn done(&self, id: &RequestId) {
-        self.0.lock().await.remove(id);
+        self.waiting.lock().await.remove(id);
     }
 
-    pub(crate) async fn that_asked(&self, id: Option<&RequestId>) -> Option<Arc<Call>> {
-        let calls = self.0.lock().await;
-        if let Some(waiting) = id.and_then(|id| calls.get(id)) {
-            return Some(waiting.call.clone());
+    pub(crate) async fn that_asked(&self, id: Option<&RequestId>) -> Asker {
+        if let Some(id) = id {
+            let calls = self.waiting.lock().await;
+            let named = calls.get(id).map(|waiting| waiting.call.clone());
+            return named.map_or(Asker::Ended, Asker::Is);
         }
-        let newest = calls.values().max_by_key(|waiting| waiting.since)?;
-        Some(newest.call.clone())
+        let running = self.running().clone();
+        let Some(newest) = running.last() else {
+            return Asker::Ended;
+        };
+        let whose = newest.caller.whose();
+        if whose.is_some() && running.iter().all(|call| call.caller.whose() == whose) {
+            return Asker::Is(newest.clone());
+        }
+        Asker::Unclear(running)
     }
 
     pub(crate) async fn progress(&self, said: ProgressNotificationParam) {
-        let calls = self.0.lock().await;
+        let calls = self.waiting.lock().await;
         let Some(waiting) = calls.values().find(|w| w.token == said.progress_token) else {
             return;
         };
@@ -152,8 +191,8 @@ impl Calls {
     }
 
     pub(crate) async fn link_finished(&self, id: &str) {
-        for waiting in self.0.lock().await.values() {
-            waiting.call.caller.link_finished(id);
+        for call in self.running().iter() {
+            call.caller.link_finished(id);
         }
     }
 }

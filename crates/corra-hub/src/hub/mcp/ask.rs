@@ -1,13 +1,14 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use corra_mcp::{Answer, Caller, Error, Progress, Question, model};
 use corra_proto::mcp::McpError;
-use corra_proto::{McpState, now_ms};
+use corra_proto::{McpSignInKind, McpState};
 use serde_json::{Map, Value, json};
 
 use super::Talk;
-use super::live::{self, Live};
+use super::live::Live;
 use super::saved::{self, Saved};
 
 const WHERE: &str = "in Corra under Settings › Accounts › MCP servers";
@@ -67,6 +68,15 @@ impl Caller for Heard {
 
     fn task(&self, task: &model::Task) {
         self.0.keep(&task.task_id);
+    }
+
+    fn whose(&self) -> Option<String> {
+        let agents = self.0.route.is_some();
+        agents.then(|| self.0.thread.id.to_string())
+    }
+
+    fn question_refused(&self) {
+        self.0.refused.store(true, Ordering::Relaxed);
     }
 }
 
@@ -162,7 +172,62 @@ fn broken(e: anyhow::Error) -> McpError {
     McpError::new(McpError::FAILED, format!("{e:#}"))
 }
 
+fn lacks(talk: &Talk, scopes: &[String]) -> String {
+    let server = &talk.shown_as;
+    let what = if scopes.is_empty() {
+        "a permission".to_string()
+    } else {
+        format!("the permission {}", scopes.join(" "))
+    };
+    if talk.saved.sign_in == McpSignInKind::Browser {
+        format!(
+            "{server} wants {what} for this, which its sign-in doesn't have. The user can allow it by signing in again, {WHERE}. The rest of {server} still works"
+        )
+    } else {
+        format!(
+            "{server} wants {what} for this, which its token doesn't have. The user can set another one {WHERE}. The rest of {server} still works"
+        )
+    }
+}
+
+fn unasked(talk: &Talk) -> Option<String> {
+    let refused = talk.route.is_some() && talk.refused.load(Ordering::Relaxed);
+    refused.then(|| {
+        format!(
+            "While this ran, {} asked a question without saying which call it was for. Calls of more than one thread were running, so Corra showed it to nobody and refused it. If something is missing here because of that, call again.",
+            talk.shown_as
+        )
+    })
+}
+
+fn with_note(answer: &mut Value, note: &str) {
+    let text = json!({ "type": "text", "text": note });
+    if let Some(content) = answer.get_mut("content").and_then(Value::as_array_mut) {
+        content.push(text);
+    } else if let Some(messages) = answer.get_mut("messages").and_then(Value::as_array_mut) {
+        messages.push(json!({ "role": "user", "content": text }));
+    } else if let Some(contents) = answer.get_mut("contents").and_then(Value::as_array_mut) {
+        let uri = contents.first().map_or(Value::Null, |c| c["uri"].clone());
+        contents.push(json!({ "uri": uri, "mimeType": "text/plain", "text": note }));
+    }
+}
+
 async fn said(talk: &Talk, live: &Live, answer: Result<Value, Error>) -> Result<Value, McpError> {
+    let note = unasked(talk);
+    match (plain(talk, live, answer).await, note) {
+        (Ok(mut answer), Some(note)) => {
+            with_note(&mut answer, &note);
+            Ok(answer)
+        }
+        (Err(mut error), Some(note)) => {
+            error.message = format!("{}. {note}", error.message);
+            Err(error)
+        }
+        (answer, None) => answer,
+    }
+}
+
+async fn plain(talk: &Talk, live: &Live, answer: Result<Value, Error>) -> Result<Value, McpError> {
     let (hub, s) = (&talk.hub, &talk.saved);
     let error = match answer {
         Ok(mut answer) => {
@@ -174,7 +239,11 @@ async fn said(talk: &Talk, live: &Live, answer: Result<Value, Error>) -> Result<
         }
         Err(error) => error,
     };
-    if let Some(state) = live::trouble(s, &error, now_ms()) {
+    if let Error::MoreScopes(scopes) = &error {
+        hub.lacks(s, scopes).await;
+        return Err(McpError::new(McpError::FAILED, lacks(talk, scopes)));
+    }
+    if let Some(state) = hub.trouble_with(s, &error).await {
         hub.set_mcp_state(s, state.clone()).await;
         let now = Saved { state, ..s.clone() };
         if now.needs_the_user() {

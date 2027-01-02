@@ -463,6 +463,7 @@ impl Given {
             };
             let mut page = AppPage {
                 server: me.0.server.name.clone(),
+                instance: me.0.server.instance,
                 tool,
                 title,
                 uri,

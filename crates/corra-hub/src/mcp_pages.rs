@@ -39,7 +39,10 @@ fn said(came: anyhow::Result<CameBack>) -> Said {
         Ok(CameBack::Failed { server, why }) => Said {
             status: StatusCode::BAD_REQUEST,
             title: format!("Couldn’t sign in to {server}"),
-            text: format!("{why}. Close this page and try again in Corra."),
+            text: format!(
+                "{}. Close this page and try again in Corra.",
+                sentence(&why)
+            ),
         },
         Ok(CameBack::Unknown) => Said {
             status: StatusCode::BAD_REQUEST,
@@ -55,6 +58,12 @@ fn said(came: anyhow::Result<CameBack>) -> Said {
             }
         }
     }
+}
+
+fn sentence(why: &str) -> String {
+    let mut rest = why.chars();
+    let first = rest.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(rest.as_str().chars()).collect()
 }
 
 fn plain(text: &str) -> String {

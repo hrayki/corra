@@ -233,7 +233,8 @@ fn described(net: &Net, issuer: &str, document: &Value) -> Result<SignInServer> 
 async fn usual_places(net: &Net, server: &Url, origin: &str) -> Result<SignInServer> {
     let authorize = format!("{origin}/authorize");
     let page = net.client_for(server).get(&authorize);
-    if matches!(net.send(page, LARGEST_DOCUMENT).await?.status, 404 | 405) {
+    let status = net.send(page, LARGEST_DOCUMENT).await?.status;
+    if !matches!(status, 200..=399 | 400 | 422) {
         return Err(Error::NoSignIn);
     }
     Ok(SignInServer {

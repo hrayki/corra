@@ -2,14 +2,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::Result;
-use corra_mcp::{Auth, Client, Error, Limits, Offers, Options, Wanted};
+use anyhow::{Result, anyhow};
+use corra_mcp::{
+    Auth, Client, Error, Hearing, Limits, Listed, Offers, Options, SignInOffer, Wanted, Way,
+};
 use corra_proto::mcp::{McpDef, McpServer};
 use corra_proto::*;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
+use url::Url;
 
 use super::saved::{self, Logins, Saved};
+use super::servers;
 use crate::hub::Hub;
 use crate::keys::{self, McpPart};
 
@@ -42,7 +46,7 @@ pub(super) enum Why {
 #[derive(Default)]
 struct Fresh {
     until: Option<Instant>,
-    watched: bool,
+    heard: Option<Hearing>,
     away: Option<Instant>,
 }
 
@@ -71,14 +75,14 @@ impl Live {
         if fresh.away.is_some_and(|at| now < at + AWAY_REST) {
             return false;
         }
-        !fresh.watched && fresh.until.is_none_or(|until| until <= now)
+        let hears = fresh.heard.as_ref().is_some_and(Hearing::is_open);
+        !hears && fresh.until.is_none_or(|until| until <= now)
     }
 
     fn stop_watching(&self) {
         if let Some(watch) = self.watch.lock().unwrap().take() {
             watch.abort();
         }
-        self.fresh.lock().unwrap().watched = false;
     }
 
     fn quiet(&self) -> bool {
@@ -91,23 +95,52 @@ fn definitions<T: serde::Serialize>(listed: Vec<T>) -> Vec<McpDef> {
     listed.into_iter().filter_map(read).collect()
 }
 
-async fn read_lists(client: &Client) -> Result<(McpServer, Option<Duration>), Error> {
+struct Read {
+    lists: McpServer,
+    fresh_for: Option<Duration>,
+    lacks: Option<Vec<String>>,
+}
+
+fn if_allowed<T>(
+    listed: Result<Listed<T>, Error>,
+    lacks: &mut Option<Vec<String>>,
+) -> Result<Listed<T>, Error> {
+    let refused = match listed {
+        Err(Error::MoreScopes(scopes)) => Some(scopes),
+        Err(Error::Forbidden) => None,
+        listed => return listed,
+    };
+    if let Some(scopes) = refused {
+        lacks.get_or_insert_default().extend(scopes);
+    }
+    Ok(Listed {
+        items: vec![],
+        fresh_for: Some(Duration::MAX),
+    })
+}
+
+async fn read_lists(client: &Client) -> Result<Read, Error> {
     let server = client.server().await?;
-    let (tools, prompts, resources, templates) = tokio::try_join!(
+    let (tools, prompts, resources, templates) = tokio::join!(
         client.tools(),
         client.prompts(),
         client.resources(),
         client.resource_templates()
-    )?;
+    );
+    let mut lacks = None;
+    let tools = tools?;
+    let prompts = if_allowed(prompts, &mut lacks)?;
+    let resources = if_allowed(resources, &mut lacks)?;
+    let templates = if_allowed(templates, &mut lacks)?;
     let fresh_for = [
         tools.fresh_for,
         prompts.fresh_for,
         resources.fresh_for,
         templates.fresh_for,
     ];
-    let shortest = fresh_for.into_iter().min().flatten();
     let lists = McpServer {
         name: String::new(),
+        instance: None,
         title: server.about.and_then(|about| about.title),
         instructions: server.instructions,
         tools: definitions(tools.items),
@@ -116,7 +149,11 @@ async fn read_lists(client: &Client) -> Result<(McpServer, Option<Duration>), Er
         prompts: definitions(prompts.items),
         unavailable: None,
     };
-    Ok((lists, shortest))
+    Ok(Read {
+        lists,
+        fresh_for: fresh_for.into_iter().min().flatten(),
+        lacks,
+    })
 }
 
 pub(super) fn options(url: &str, auth: Auth) -> Options {
@@ -130,16 +167,32 @@ pub(super) fn options(url: &str, auth: Auth) -> Options {
     }
 }
 
-pub(super) fn trouble(s: &Saved, error: &Error, now: i64) -> Option<McpState> {
-    let signed_out = || match s.sign_in {
-        McpSignInKind::None | McpSignInKind::Browser => McpState::SignIn { since: now },
-        McpSignInKind::Token => McpState::Token { since: now },
-    };
-    match error {
-        Error::SignInNeeded => Some(signed_out()),
-        Error::MoreScopes(_) if s.sign_in == McpSignInKind::Browser => {
-            Some(McpState::SignIn { since: now })
+pub(super) fn wanted_by(
+    offer: Result<SignInOffer, Error>,
+) -> Result<(McpNeeds, Option<String>), Error> {
+    match offer {
+        Ok(offer) => {
+            let needs = match offer.way {
+                Way::Ready => McpNeeds::SignIn,
+                Way::PastedClient => McpNeeds::Client,
+            };
+            Ok((needs, Some(offer.issuer)))
         }
+        Err(Error::NoSignIn) => Ok((McpNeeds::Token, None)),
+        Err(why @ (Error::Unreachable(_) | Error::TimedOut | Error::Busy { .. })) => Err(why),
+        Err(why) => {
+            tracing::info!("an MCP server's sign-in can't be used: {why}");
+            Ok((McpNeeds::Token, None))
+        }
+    }
+}
+
+fn trouble(s: &Saved, error: &Error, now: i64) -> Option<McpState> {
+    match error {
+        Error::SignInNeeded => Some(match s.sign_in {
+            McpSignInKind::None | McpSignInKind::Browser => McpState::SignIn { since: now },
+            McpSignInKind::Token => McpState::Token { since: now },
+        }),
         Error::ClientNeeded { issuer } => Some(McpState::Client {
             since: now,
             issuer: issuer.clone(),
@@ -182,6 +235,73 @@ impl Hub {
         })
     }
 
+    pub(super) async fn known_lists(&self, s: &Saved) -> Option<Arc<McpServer>> {
+        let running = self.mcp.live.lock().await.get(&s.id).cloned();
+        if let Some(live) = running.filter(|live| live.key == s.key) {
+            return live.lists();
+        }
+        let key = s.key;
+        let lists = self.db.read(move |c| saved::lists(c, key)).await;
+        let lists = lists.unwrap_or_else(|e| {
+            tracing::warn!(
+                server = s.name,
+                "couldn't read what an MCP server has: {e:#}"
+            );
+            None
+        });
+        lists.map(Arc::new)
+    }
+
+    pub(super) async fn whole_url(&self, s: &Saved) -> Result<Url> {
+        let mut url = Url::parse(&s.url)?;
+        if servers::hides(&s.url) {
+            let query = self.secrets.get(&keys::mcp(s.key, McpPart::Query)).await?;
+            let query = query.ok_or_else(|| anyhow!("the keys in its address are gone"))?;
+            url.set_query(Some(&query));
+        }
+        Ok(url)
+    }
+
+    pub(super) async fn trouble_with(&self, s: &Saved, error: &Error) -> Option<McpState> {
+        let now = now_ms();
+        if s.sign_in != McpSignInKind::None || !matches!(error, Error::SignInNeeded) {
+            return trouble(s, error, now);
+        }
+        Some(match self.way_in(s).await {
+            Ok((McpNeeds::Client, Some(issuer))) => McpState::Client { since: now, issuer },
+            Ok((McpNeeds::SignIn, _)) => McpState::SignIn { since: now },
+            Ok((McpNeeds::Token | McpNeeds::Client | McpNeeds::Nothing, _)) => {
+                McpState::Token { since: now }
+            }
+            Err(e) => McpState::Away {
+                since: now,
+                why: format!("it wants a sign-in or a token, and its sign-in didn't answer: {e}"),
+            },
+        })
+    }
+
+    async fn way_in(&self, s: &Saved) -> Result<(McpNeeds, Option<String>)> {
+        let (client, _) = self.apart(self.whole_url(s).await?.as_str())?;
+        let me = self.mcp_identity(self.pasted_client(s).await?).await;
+        Ok(wanted_by(client.sign_in_offer(&me).await)?)
+    }
+
+    pub(super) async fn lacks(&self, s: &Saved, scopes: &[String]) {
+        let (key, now, scopes) = (s.key, now_ms(), scopes.to_vec());
+        let noted = self
+            .db
+            .write(move |c| saved::wants_more(c, key, now, &scopes))
+            .await;
+        match noted {
+            Ok(true) => self.publish_mcp().await,
+            Ok(false) => {}
+            Err(e) => tracing::warn!(
+                server = s.name,
+                "couldn't note what an MCP server wants: {e:#}"
+            ),
+        }
+    }
+
     pub(super) async fn live(&self, s: &Saved) -> Result<Arc<Live>> {
         let mut all = self.mcp.live.lock().await;
         if let Some(live) = all.get(&s.id)
@@ -193,7 +313,7 @@ impl Hub {
         let lists = self.db.read(move |c| saved::lists(c, key)).await?;
         let client = Client::new(Options {
             known: s.protocol.clone(),
-            ..options(&s.url, self.auth_of(s).await?)
+            ..options(self.whole_url(s).await?.as_str(), self.auth_of(s).await?)
         })?;
         let live = Arc::new(Live {
             key,
@@ -268,27 +388,43 @@ impl Hub {
             return Ok(());
         }
         let _in_use = live.in_use();
-        let read = Box::pin(read_lists(&live.client)).await;
-        let read = read.and_then(|(lists, fresh)| {
-            let text = corra_core::json(&lists);
+        let read = Box::pin(async {
+            if why == Why::Changed {
+                live.client.refresh().await?;
+            }
+            read_lists(&live.client).await
+        });
+        let read = read.await.and_then(|read| {
+            let text = corra_core::json(&read.lists);
             if text.len() > LARGEST_LISTS {
                 return Err(Error::TooLarge);
             }
-            Ok((lists, text, fresh))
+            Ok((read, text))
         });
-        let (lists, text, fresh_for) = match read {
+        let (read, text) = match read {
             Ok(read) => read,
             Err(error) => {
                 live.fresh.lock().unwrap().away = Some(Instant::now());
-                let now = now_ms();
-                let state = trouble(s, &error, now).unwrap_or_else(|| McpState::Away {
-                    since: now,
+                if let Error::MoreScopes(scopes) = &error {
+                    self.lacks(s, scopes).await;
+                }
+                let state = self.trouble_with(s, &error).await;
+                let state = state.unwrap_or_else(|| McpState::Away {
+                    since: now_ms(),
                     why: error.to_string(),
                 });
                 self.set_mcp_state(s, state).await;
                 return Err(error);
             }
         };
+        let Read {
+            lists,
+            fresh_for,
+            lacks,
+        } = read;
+        if let Some(scopes) = lacks {
+            self.lacks(s, &scopes).await;
+        }
         {
             let mut fresh = live.fresh.lock().unwrap();
             fresh.until = fresh_for.and_then(|most| Instant::now().checked_add(most));
@@ -384,8 +520,8 @@ impl Hub {
                     && (covers.resources
                         || (l.resources.is_empty() && l.resource_templates.is_empty()))
             });
-            if let Some(live) = of.upgrade() {
-                live.fresh.lock().unwrap().watched = whole;
+            if let Some(live) = of.upgrade().filter(|_| whole) {
+                live.fresh.lock().unwrap().heard = Some(watch.hearing());
             }
             while watch.next().await.is_ok() {
                 while tokio::time::timeout(CHANGES_SETTLE, watch.next())
@@ -395,22 +531,15 @@ impl Hub {
                 let (Some(hub), Some(live)) = (hub.upgrade(), of.upgrade()) else {
                     return;
                 };
-                if let Err(e) = live.client.refresh().await {
-                    tracing::debug!(
-                        server = s.name,
-                        "couldn't drop an MCP server's old lists: {e}"
-                    );
-                }
+                drop(live);
                 if hub.read_mcp(&s, Why::Changed).await.is_err() {
-                    live.fresh.lock().unwrap().watched = false;
                     return;
                 }
             }
-            if let (Some(hub), Some(live)) = (hub.upgrade(), of.upgrade()) {
-                live.fresh.lock().unwrap().watched = false;
-                if let Err(e) = hub.read_mcp(&s, Why::Changed).await {
-                    tracing::debug!(server = s.name, "an MCP server's stream ended: {e}");
-                }
+            if let (Some(hub), true) = (hub.upgrade(), of.strong_count() > 0)
+                && let Err(e) = hub.read_mcp(&s, Why::Changed).await
+            {
+                tracing::debug!(server = s.name, "an MCP server's stream ended: {e}");
             }
         });
         *watch = Some(task.abort_handle());

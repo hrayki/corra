@@ -52,7 +52,9 @@ impl Credentials {
             Auth::None | Auth::SignIn(_) => Vec::new(),
         };
         let asked = server.query_pairs().map(|(_, value)| value.into_owned());
-        let secrets = asked.chain(secrets).collect();
+        let query = server.query().unwrap_or_default().split('&');
+        let as_sent = query.map(|one| one.split_once('=').map_or(one, |(_, v)| v).to_string());
+        let secrets = asked.chain(as_sent).chain(secrets).collect();
         Ok(Credentials {
             net,
             server,

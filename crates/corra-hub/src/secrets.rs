@@ -30,6 +30,11 @@ pub(crate) fn forget(c: &Connection, name: &str) -> rusqlite::Result<()> {
         .map(drop)
 }
 
+pub(crate) fn rename(c: &Connection, from: &str, to: &str) -> rusqlite::Result<()> {
+    c.execute("UPDATE secrets SET name = ?2 WHERE name = ?1", [from, to])
+        .map(drop)
+}
+
 impl Secrets {
     pub async fn open(db: Db, data: &Path) -> Result<Self> {
         let key = match std::env::var("CORRA_MASTER_KEY") {

@@ -243,11 +243,17 @@ impl Out {
     }
 
     fn take_result_of(&self, item: &str, tool: &str, input: &Value) -> Option<ToolResult> {
+        let steps = self.steps.lock().unwrap();
+        let of_another = |p: &Parked| {
+            let mut others = steps.iter().filter(|s| s.item != item);
+            others.any(|s| p.is_of(&s.name, Some(&s.input)))
+        };
         let mut parked = self.parked.lock().unwrap();
         let by = |fits: &dyn Fn(&Parked) -> bool| parked.iter().position(fits);
+        let unnamed = |p: &Parked| p.step.call.is_none();
         let at = by(&|p| p.step.call.as_deref() == Some(item))
-            .or_else(|| by(&|p| p.is_of(tool, Some(input))))
-            .or_else(|| by(&|p| p.is_of(tool, None)));
+            .or_else(|| by(&|p| unnamed(p) && p.is_of(tool, Some(input))))
+            .or_else(|| by(&|p| unnamed(p) && p.is_of(tool, None) && !of_another(p)));
         let found = parked.remove(at?);
         Some(ToolResult {
             text: found.text,
@@ -262,8 +268,12 @@ impl Out {
         item: &str,
         tool: &str,
         input: &Value,
+        status: ToolStatus,
         mut output: ToolOutput,
     ) -> ToolOutput {
+        if status == ToolStatus::Denied {
+            return output;
+        }
         let Some(ours) = self.take_result_of(item, tool, input) else {
             return output;
         };
@@ -714,5 +724,85 @@ pub fn add_usage(a: Usage, b: Usage) -> Usage {
         duration_ms: add_count(a.duration_ms, b.duration_ms),
         reasoning_tokens: add_count(a.reasoning_tokens, b.reasoning_tokens),
         models,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn out() -> Out {
+        Out::new(mpsc::unbounded_channel().0)
+    }
+
+    fn wipe(drawer: &str) -> Value {
+        json!({ "drawer": drawer })
+    }
+
+    fn answers(out: &Out, call: Option<&str>, drawer: &str) {
+        let step = Step {
+            call: call.map(String::from),
+            name: "desk.wipe".into(),
+            input: wipe(drawer),
+        };
+        let answer = Fitted {
+            text: format!("wiped {drawer}"),
+            ..Fitted::default()
+        };
+        out.park_answer(step, answer);
+    }
+
+    fn shown(out: &Out, item: &str, drawer: &str, status: ToolStatus) -> String {
+        let own = ToolOutput {
+            text: "its own words".into(),
+            is_error: status != ToolStatus::Completed,
+            images: vec![],
+            parts: vec![],
+            deferred: None,
+        };
+        out.settle(item, "desk.wipe", &wipe(drawer), status, own)
+            .text
+    }
+
+    #[test]
+    fn a_step_never_shows_the_answer_of_another_call() {
+        let out = out();
+        answers(&out, Some("left"), "a");
+        for status in [ToolStatus::Denied, ToolStatus::Failed] {
+            assert_eq!(shown(&out, "right", "b", status), "its own words");
+            assert_eq!(shown(&out, "right", "a", status), "its own words");
+        }
+        assert_eq!(shown(&out, "left", "a", ToolStatus::Completed), "wiped a");
+    }
+
+    #[test]
+    fn an_agent_that_doesnt_name_its_calls_gets_each_answer_at_its_own_step() {
+        let out = out();
+        for (id, drawer) in [("left", "a"), ("right", "b")] {
+            out.started(
+                "t".into(),
+                Item {
+                    id: id.into(),
+                    parent: None,
+                    body: ItemBody::ToolCall {
+                        name: "desk.wipe".into(),
+                        input: wipe(drawer),
+                        output: None,
+                        status: ToolStatus::Running,
+                        subagent: None,
+                    },
+                },
+            );
+        }
+        answers(&out, None, "a");
+        assert_eq!(
+            shown(&out, "right", "b", ToolStatus::Failed),
+            "its own words"
+        );
+        assert_eq!(
+            shown(&out, "left", "a", ToolStatus::Denied),
+            "its own words"
+        );
+        assert_eq!(shown(&out, "left", "a", ToolStatus::Completed), "wiped a");
     }
 }

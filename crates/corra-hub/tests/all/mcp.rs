@@ -1,4 +1,5 @@
 mod desk;
+mod older;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -10,6 +11,7 @@ use corra_proto::mcp::{AppPage, McpError};
 use corra_proto::runner::{HubMsg, RunnerMsg, WaitingCall};
 use corra_proto::*;
 use desk::Desk;
+use older::Older;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -164,12 +166,17 @@ async fn a_page_asks_its_own_server_only_for_what_pages_may() {
     let hub = super::titles::open(dir.path()).await;
     let desk = Desk::open().await;
     let server = add(&hub, &desk, json!({ "kind": "none" })).await.id;
-    let (project, machine, _rx) = super::titles::setup(&hub).await;
+    let (project, machine, mut rx) = super::titles::setup(&hub).await;
     let thread = thread_in(&hub, project, machine).await;
     give(&hub, server, json!({ "thread": thread }), true).await;
+    let sent = hub.clone();
+    let sending = tokio::spawn(async move { exec_call(&sent, say(thread)).await });
+    let given = prompted(&hub, &mut rx, machine).await;
+    sending.await.unwrap().unwrap();
     let html = hub.put_blob(b"<p>".to_vec()).await.unwrap();
     let page = AppPage {
         server: "desk".into(),
+        instance: serde_json::from_value(given[0]["instance"].clone()).unwrap(),
         tool: "board".into(),
         title: None,
         uri: "ui://desk/board".into(),
@@ -234,6 +241,21 @@ async fn a_page_asks_its_own_server_only_for_what_pages_may() {
         .unwrap();
     assert_eq!(refused["error"]["code"], McpError::REFUSED);
     assert_eq!(desk.calls("tools/call").len(), 1);
+
+    let other = Desk::open().await;
+    app(&hub, json!({ "op": "remove_mcp", "server": server }))
+        .await
+        .unwrap();
+    let of_the_same_name = add(&hub, &other, json!({ "kind": "none" })).await.id;
+    give(&hub, of_the_same_name, json!({ "thread": thread }), true).await;
+    for (method, params) in [
+        ("tools/call", json!({ "name": "turn" })),
+        ("resources/read", json!({ "uri": "ui://desk/board" })),
+    ] {
+        let refused = ask(seq, method, params).await.unwrap();
+        assert_eq!(refused["error"]["code"], McpError::REFUSED, "{method}");
+        assert!(other.calls(method).is_empty(), "{method}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -580,6 +602,7 @@ async fn the_page_a_sign_in_comes_back_to_takes_each_sign_in_once_and_no_other()
     let back = sign_in(&hub, server).await;
     let replaced = page(&at, &format!("/mcp/signed-in?{old}")).await;
     assert_eq!(replaced.0, StatusCode::BAD_REQUEST);
+    assert!(now(&hub, server).await.signing_in);
     let denied = back.replace(
         "code=one-time-code",
         "error=access_denied&error_description=%3Cb%3Eno",
@@ -587,12 +610,18 @@ async fn the_page_a_sign_in_comes_back_to_takes_each_sign_in_once_and_no_other()
     let (status, said) = page(&at, &format!("/mcp/signed-in?{denied}")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(!said.contains("<b>"), "{said}");
+    let after = now(&hub, server).await;
+    assert!(!after.signing_in);
+    let failed = after.sign_in_failed.unwrap();
+    assert!(!failed.contains("access_denied"), "{failed}");
     assert!(matches!(
         now(&hub, server).await.state,
         McpState::SignIn { .. }
     ));
 
     let back = sign_in(&hub, server).await;
+    let asked = now(&hub, server).await;
+    assert_eq!((asked.signing_in, asked.sign_in_failed), (true, None));
     let path = format!("/mcp/signed-in?{back}");
     assert_eq!(page(&at, &path).await.0, StatusCode::OK);
     assert_eq!(page(&at, &path).await.0, StatusCode::BAD_REQUEST);
@@ -735,4 +764,317 @@ async fn a_manager_saves_a_server_and_hands_it_out() {
     assert_eq!(refused.code, McpError::REFUSED);
     let left = run("mcp.list", json!({})).await.unwrap();
     assert_eq!(left.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_server_nobody_can_reach_hides_no_other_and_can_still_be_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = super::titles::open(dir.path()).await;
+    let desk = Desk::open().await;
+    let login = desk.url().replace("http://", "http://ada:secret@");
+    for op in ["add_mcp", "look_mcp"] {
+        let with_login = json!({ "op": op, "url": login, "name": "x", "key": { "kind": "none" } });
+        let error = app(&hub, with_login).await.unwrap_err().to_string();
+        assert!(!error.contains("secret"), "{error}");
+    }
+    let server = add(&hub, &desk, json!({ "kind": "none" })).await.id;
+    drop(hub);
+    let saved = rusqlite::Connection::open(dir.path().join("corra.db")).unwrap();
+    saved
+        .execute("UPDATE mcp_servers SET url = ?1", [login])
+        .unwrap();
+    drop(saved);
+
+    let hub = super::titles::open(dir.path()).await;
+    assert_eq!(now(&hub, server).await.tools.len(), 4);
+    let change = json!({ "op": "change_mcp", "server": server, "url": desk.url() });
+    app(&hub, change).await.unwrap();
+    assert_eq!(now(&hub, server).await.url, desk.url());
+    app(&hub, json!({ "op": "remove_mcp", "server": server }))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_that_names_no_call_is_asked_in_its_thread_or_nowhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = super::titles::open(dir.path()).await;
+    let older = Older::open(true).await;
+    let new =
+        json!({ "op": "add_mcp", "url": older.url, "name": "desk", "key": { "kind": "none" } });
+    let server = app(&hub, new).await.unwrap()["id"].clone();
+    let (project, machine, _rx) = super::titles::setup(&hub).await;
+    give(
+        &hub,
+        serde_json::from_value(server).unwrap(),
+        json!({ "project": project }),
+        true,
+    )
+    .await;
+    let (one, two) = (
+        thread_in(&hub, project, machine).await,
+        thread_in(&hub, project, machine).await,
+    );
+    let both = async { tokio::join!(use_tool(&hub, one, "wait"), use_tool(&hub, two, "wait")) };
+    let refuses = async {
+        older.asks_during(2).await;
+        while older.answers.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        for thread in [one, two] {
+            assert!(hub.db().open_requests(thread).await.unwrap().is_empty());
+        }
+        older.finish(2);
+    };
+    let (answers, ()) = tokio::join!(both, refuses);
+    assert!(older.answers.lock().unwrap()[0]["error"].is_object());
+    for answer in [answers.0, answers.1] {
+        let content = answer.unwrap()["content"].as_array().unwrap().clone();
+        assert_eq!(content[0]["text"], "waited");
+        assert_eq!(content.len(), 2, "its agent is told of the question");
+    }
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    for id in [1, 2] {
+        from_runner(&hub, machine, &tx, asks(id, one, "wait"))
+            .await
+            .unwrap();
+    }
+    older.asks_during(4).await;
+    let asked = || async { hub.db().open_requests(one).await.unwrap().len() == 1 };
+    crate::until(&hub, "its question", asked).await;
+    assert!(hub.db().open_requests(two).await.unwrap().is_empty());
+    for id in [1, 2] {
+        let cancel = RunnerMsg::McpCancel { id };
+        from_runner(&hub, machine, &tx, cancel).await.unwrap();
+    }
+    rx.close();
+}
+
+#[tokio::test]
+async fn a_tool_that_wants_more_permission_fails_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = super::titles::open(dir.path()).await;
+    let desk = Desk::with_sign_in(3600).await;
+    {
+        let mut state = desk.state();
+        state.lacks = Some("notes:write");
+        state.names.push("deep");
+    }
+    let server = add(&hub, &desk, json!({ "kind": "browser" })).await.id;
+    let (project, machine, _rx) = super::titles::setup(&hub).await;
+    give(&hub, server, json!({ "project": project }), true).await;
+    let thread = thread_in(&hub, project, machine).await;
+    let back = sign_in(&hub, server).await;
+    hub.mcp_came_back(&back).await.unwrap();
+
+    let error = use_tool(&hub, thread, "deep").await.unwrap_err();
+    assert_eq!(error.code, McpError::FAILED);
+    assert!(error.message.contains("notes:write"), "{}", error.message);
+    assert_eq!(said(use_tool(&hub, thread, "greet").await), "hello");
+    app(&hub, json!({ "op": "try_mcp", "server": server }))
+        .await
+        .unwrap();
+    let info = now(&hub, server).await;
+    assert_eq!((info.state, info.tools.len()), (McpState::Fine, 5));
+    assert_eq!(info.wants_more.unwrap().scopes, ["notes:write"]);
+
+    let started = app(&hub, json!({ "op": "sign_in_mcp", "server": server }));
+    let url = started.await.unwrap()["url"].as_str().unwrap().to_string();
+    let url = url::Url::parse(&url).unwrap();
+    let asked = url.query_pairs().find(|(name, _)| name == "scope").unwrap();
+    assert!(asked.1.contains("notes:write"), "{}", asked.1);
+    desk.state().lacks = None;
+    let back = sign_in(&hub, server).await;
+    hub.mcp_came_back(&back).await.unwrap();
+    assert_eq!(now(&hub, server).await.wants_more, None);
+    assert_eq!(said(use_tool(&hub, thread, "deep").await), "hello");
+}
+
+#[tokio::test]
+async fn a_server_keeps_its_way_in_until_another_has_worked() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = super::titles::open(dir.path()).await;
+    let closed = Desk::with_token("nobody typed it").await;
+    let wants = add(&hub, &closed, json!({ "kind": "none" })).await;
+    assert!(
+        matches!(wants.state, McpState::Token { .. }),
+        "{:?}",
+        wants.state
+    );
+    let start = json!({ "op": "sign_in_mcp", "server": wants.id });
+    assert!(app(&hub, start).await.is_err());
+    assert_eq!(now(&hub, wants.id).await.sign_in, McpSignInKind::None);
+    app(&hub, json!({ "op": "remove_mcp", "server": wants.id }))
+        .await
+        .unwrap();
+
+    let desk = Desk::with_sign_in(3600).await;
+    desk.state().token = Some("typed-once".into());
+    let typed = json!({ "kind": "token", "token": "typed-once" });
+    let server = add(&hub, &desk, typed).await.id;
+    let (project, machine, _rx) = super::titles::setup(&hub).await;
+    give(&hub, server, json!({ "project": project }), true).await;
+    let thread = thread_in(&hub, project, machine).await;
+    for key in [json!({ "kind": "browser" }), json!({ "kind": "none" })] {
+        let change = json!({ "op": "change_mcp", "server": server, "key": key });
+        let changed = app(&hub, change).await;
+        assert_eq!(changed.is_ok(), key["kind"] == "browser", "{key}");
+        assert_eq!(said(use_tool(&hub, thread, "greet").await), "hello");
+    }
+    let back = sign_in(&hub, server).await;
+    hub.mcp_came_back(&back.replace("code=one-time-code", "error=access_denied"))
+        .await
+        .unwrap();
+    assert_eq!(now(&hub, server).await.sign_in, McpSignInKind::Token);
+    assert_eq!(said(use_tool(&hub, thread, "greet").await), "hello");
+
+    let back = sign_in(&hub, server).await;
+    hub.mcp_came_back(&back).await.unwrap();
+    let info = now(&hub, server).await;
+    assert_eq!(
+        (info.sign_in, info.state),
+        (McpSignInKind::Browser, McpState::Fine)
+    );
+    assert_eq!(said(use_tool(&hub, thread, "greet").await), "hello");
+}
+
+#[tokio::test]
+async fn a_list_is_read_again_when_no_stream_would_tell_of_a_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = super::titles::open(dir.path()).await;
+    let older = Older::open(false).await;
+    let new =
+        json!({ "op": "add_mcp", "url": older.url, "name": "older", "key": { "kind": "none" } });
+    let server = app(&hub, new).await.unwrap()["id"].clone();
+    let (project, machine, _rx) = super::titles::setup(&hub).await;
+    give(
+        &hub,
+        serde_json::from_value(server).unwrap(),
+        json!({ "project": project }),
+        true,
+    )
+    .await;
+    let thread = thread_in(&hub, project, machine).await;
+    for tools in [vec!["wait"], vec!["wait", "another"]] {
+        older.tools.lock().unwrap().clone_from(&tools);
+        hub.detach_runner(machine);
+        let mut rx = comes_back(&hub, machine, vec![]).await;
+        let sent = hub.clone();
+        let sending = tokio::spawn(async move { exec_call(&sent, say(thread)).await });
+        let given = prompted(&hub, &mut rx, machine).await;
+        sending.await.unwrap().unwrap();
+        assert_eq!(given[0]["tools"].as_array().unwrap().len(), tools.len());
+        hub.set_thread_status(thread, ThreadStatus::Idle)
+            .await
+            .unwrap();
+    }
+
+    let desk = Desk::open().await;
+    desk.state().fresh_ms = 3_600_000;
+    let server = add(&hub, &desk, json!({ "kind": "none" })).await.id;
+    desk.state().names.push("another");
+    let tried = app(&hub, json!({ "op": "try_mcp", "server": server }));
+    assert_eq!(tried.await.unwrap()["tools"].as_array().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn a_key_in_an_address_stays_secret_and_outlives_other_changes() {
+    const KEY: &str = "key-in-the-address";
+    let dir = tempfile::tempdir().unwrap();
+    let hub = super::titles::open(dir.path()).await;
+    let desk = Desk::open().await;
+    desk.state().query = Some(format!("apiKey={KEY}&v=2"));
+    let whole = format!("{}?apiKey={KEY}&v=2", desk.url());
+    let shown = format!("{}?apiKey=[hidden]&v=[hidden]", desk.url());
+    let mut told = hub.subscribe();
+    let new = json!({ "op": "add_mcp", "url": whole, "name": "desk", "key": { "kind": "none" } });
+    let server = app(&hub, new).await.unwrap()["id"].clone();
+    let server: McpServerId = serde_json::from_value(server).unwrap();
+    let (project, machine, _rx) = super::titles::setup(&hub).await;
+    give(&hub, server, json!({ "project": project }), true).await;
+    let thread = thread_in(&hub, project, machine).await;
+    let works = async |hub: &HubRef, after: &str| {
+        let info = now(hub, server).await;
+        assert_eq!(
+            (info.url, info.url_hidden),
+            (shown.clone(), true),
+            "{after}"
+        );
+        assert_eq!(
+            said(use_tool(hub, thread, "greet").await),
+            "hello",
+            "{after}"
+        );
+    };
+    works(&hub, "adding it").await;
+    for change in [
+        json!({ "name": "desk" }),
+        json!({ "url": shown }),
+        json!({ "url": shown, "key": { "kind": "token", "token": "typed" } }),
+        json!({ "url": whole }),
+        json!({ "key": { "kind": "none" } }),
+    ] {
+        let mut call = json!({ "op": "change_mcp", "server": server });
+        let fields = call.as_object_mut().unwrap();
+        fields.extend(change.as_object().unwrap().clone());
+        app(&hub, call).await.unwrap();
+        works(&hub, &change.to_string()).await;
+    }
+    let half = format!("{}?apiKey=[hidden]&v=3", desk.url());
+    let half = json!({ "op": "change_mcp", "server": server, "url": half });
+    assert!(app(&hub, half).await.is_err());
+    let look = json!({ "op": "look_mcp", "server": server });
+    assert_eq!(app(&hub, look).await.unwrap()["needs"], "nothing");
+
+    let gone = format!("http://127.0.0.1:1/mcp?apiKey={KEY}");
+    let look = json!({ "op": "look_mcp", "url": gone });
+    let mut out = app(&hub, look).await.unwrap_err().to_string();
+    let moved = json!({ "op": "change_mcp", "server": server, "url": gone });
+    out += &app(&hub, moved).await.unwrap().to_string();
+    out += &use_tool(&hub, thread, "greet").await.unwrap_err().message;
+    let back = json!({ "op": "change_mcp", "server": server, "url": whole });
+    out += &app(&hub, back).await.unwrap().to_string();
+    while let Ok(msg) = told.try_recv() {
+        if let Outbound::All(msg) | Outbound::Notice(msg) | Outbound::Thread(_, msg) = &*msg {
+            out += &serde_json::to_string(msg).unwrap();
+        }
+    }
+    assert!(!out.contains(KEY), "{out}");
+    hub.begin_shutdown();
+    hub.settle_mcp().await;
+    drop(hub);
+    for file in std::fs::read_dir(dir.path()).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            let found = bytes.windows(KEY.len()).any(|w| w == KEY.as_bytes());
+            assert!(!found, "{}", path.display());
+        }
+    }
+    let hub = super::titles::open(dir.path()).await;
+    works(&hub, "a restart").await;
+}
+
+#[tokio::test]
+async fn a_slow_server_holds_up_nobody_elses_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = super::titles::open(dir.path()).await;
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", silent.local_addr().unwrap());
+    let new = json!({ "op": "add_mcp", "url": url, "name": "slow", "key": { "kind": "browser" } });
+    let slow = app(&hub, new).await.unwrap()["id"].clone();
+    let desk = Desk::with_sign_in(3600).await;
+    let server = add(&hub, &desk, json!({ "kind": "browser" })).await.id;
+    let starts = app(&hub, json!({ "op": "sign_in_mcp", "server": slow }));
+    let signs_in = async {
+        let (_asked, _) = silent.accept().await.unwrap();
+        let back = sign_in(&hub, server).await;
+        hub.mcp_came_back(&back).await.unwrap();
+    };
+    tokio::select! {
+        _ = starts => panic!("the slow one came first"),
+        () = signs_in => {}
+    }
+    assert_eq!(now(&hub, server).await.state, McpState::Fine);
 }

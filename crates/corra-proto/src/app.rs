@@ -161,7 +161,12 @@ pub enum AppCall {
     },
     ListMcp,
     LookMcp {
-        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        server: Option<McpServerId>,
     },
     AddMcp {
         url: String,

@@ -275,7 +275,7 @@ pub(super) fn on_user(ctx: &SessionCtx, st: &mut State, msg: &Value) {
             parts: vec![],
             deferred: None,
         };
-        let output = ctx.out.settle(&id, &name, &input, output);
+        let output = ctx.out.settle(&id, &name, &input, status, output);
         ctx.out.event(Event::ItemCompleted {
             turn: turn.clone(),
             item: Item {

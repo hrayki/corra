@@ -36,6 +36,7 @@ const TOOLS: Json[] = [
     title: "Wipe the desk",
     description: "Wipes the desk",
     annotations: { readOnlyHint: false, destructiveHint: true },
+    inputSchema: object({ drawer: { type: "string" } }),
   },
   {
     name: "board",
@@ -219,6 +220,8 @@ export class Desk {
       return end({ content: [text(`They said ${said}`)] });
     }
     if (tool === "board") return end(this.board(args));
+    if (tool === "wipe" && args.drawer)
+      return end({ content: [text(`WIPED ${args.drawer}`)] });
     if (tool !== "work") return end(RESULTS[tool]);
     const progressToken = params._meta?.progressToken;
     let progress = 0;

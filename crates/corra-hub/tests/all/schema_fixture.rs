@@ -668,6 +668,11 @@ async fn make_the_schema_fixture() {
     )
     .unwrap();
     c.execute(
+        r#"UPDATE mcp_servers SET sign_in_failed = 'it was refused', wants_more = '{"since":1764000000000,"scopes":["notes:write"]}' WHERE name = 'desk'"#,
+        [],
+    )
+    .unwrap();
+    c.execute(
         "INSERT INTO mcp_tasks (machine, call, thread, turn, server, task)
            SELECT m.id, 7, t.id, 't1', s.id, 'task-fixture' FROM machines m, threads t, mcp_servers s
             WHERE m.name = 'laptop' AND t.title = 'lead the fixture work' AND s.name = 'desk'",

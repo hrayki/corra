@@ -11,6 +11,7 @@ use rmcp::transport::streamable_http_client::{
 };
 use sse_stream::{Error as SseError, Sse};
 
+use crate::ear::Ear;
 use crate::error::{Error, shorten};
 use crate::net::unreachable;
 use crate::signin::{Credentials, Keys};
@@ -19,12 +20,13 @@ const LONGEST_REASON: usize = 300;
 
 type Trouble = StreamableHttpError<Error>;
 type Headers = HashMap<HeaderName, HeaderValue>;
-type Events = BoxStream<'static, Result<Sse, SseError>>;
+pub(crate) type Events = BoxStream<'static, Result<Sse, SseError>>;
 
 #[derive(Clone)]
 pub(crate) struct Http {
     pub(crate) client: reqwest::Client,
     pub(crate) credentials: Arc<Credentials>,
+    pub(crate) ear: Option<Arc<Ear>>,
 }
 
 pub(crate) fn transport(
@@ -213,15 +215,24 @@ impl StreamableHttpClient for Http {
         headers: Headers,
         largest: usize,
     ) -> Result<Events, Trouble> {
-        self.with_keys(headers, |client, headers| {
-            let (uri, session, last) = (uri.clone(), session.clone(), last_event.clone());
-            async move {
-                client
-                    .get_stream_with_max_sse_event_size(uri, session, last, None, headers, largest)
-                    .await
-            }
+        let events = self
+            .with_keys(headers, |client, headers| {
+                let (uri, session, last) = (uri.clone(), session.clone(), last_event.clone());
+                async move {
+                    client
+                        .get_stream_with_max_sse_event_size(
+                            uri, session, last, None, headers, largest,
+                        )
+                        .await
+                }
+            })
+            .await?;
+        let ear = self.ear.as_ref();
+        let ear = ear.filter(|ear| ear.goes_on_from(last_event.as_deref()));
+        Ok(match ear {
+            Some(ear) => ear.listens(events),
+            None => events,
         })
-        .await
     }
 }
 

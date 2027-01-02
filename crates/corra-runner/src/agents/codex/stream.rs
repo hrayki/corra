@@ -382,6 +382,8 @@ pub fn complete_tool(ctx: &SessionCtx, turn: &str, id: &str, view: ToolView) {
     });
 }
 
+const MCP_REJECTED: &str = "user rejected MCP tool call";
+
 pub struct ToolView {
     pub name: String,
     pub input: Value,
@@ -404,7 +406,7 @@ impl ToolView {
             parts: vec![],
             deferred: None,
         };
-        out.settle(id, &self.name, &self.input, own)
+        out.settle(id, &self.name, &self.input, self.status, own)
     }
 }
 
@@ -565,7 +567,11 @@ fn mcp_view(item: &Value) -> Option<ToolView> {
         input: item["arguments"].clone(),
         output,
         images: pictures::in_result(&result["content"]),
-        status: status_of(item, !item["error"].is_null()),
+        status: if item["error"]["message"] == MCP_REJECTED {
+            ToolStatus::Denied
+        } else {
+            status_of(item, !item["error"].is_null())
+        },
         subagent: None,
     })
 }

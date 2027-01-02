@@ -1,10 +1,10 @@
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Result, bail};
-use corra_mcp::{Error, Identity, Login, LoginStore, PastedClient, PendingSignIn};
+use anyhow::{Result, anyhow, bail};
+use corra_mcp::{Auth, Client, Error, Identity, Login, LoginStore, PastedClient, PendingSignIn};
 use corra_proto::*;
 
-use super::live::Why;
+use super::live::{Why, options};
 use super::saved::{self, Saved};
 use crate::hub::Hub;
 use crate::keys::{self, McpPart};
@@ -82,36 +82,44 @@ impl Hub {
         }
     }
 
-    pub async fn sign_in_mcp(self: &Arc<Self>, server: McpServerId) -> Result<McpSignIn> {
-        let _one_at_a_time = self.mcp.signing.lock().await;
-        let mut s = self.saved_mcp(server).await?;
-        if s.sign_in != McpSignInKind::Browser {
-            let key = McpKey::Browser { client: None };
-            let change = super::McpChange {
-                key: Some(key),
-                ..Default::default()
-            };
-            self.change_mcp(server, change).await?;
-            s = self.saved_mcp(server).await?;
+    pub(super) fn apart(&self, url: &str) -> Result<(Client, Arc<OneSignIn>)> {
+        let login = Arc::new(OneSignIn::default());
+        let client = Client::new(options(url, Auth::SignIn(login.clone())))?;
+        Ok((client, login))
+    }
+
+    async fn signs_in_with(&self, s: &Saved) -> Result<(Client, Option<Arc<OneSignIn>>)> {
+        if s.sign_in == McpSignInKind::Browser {
+            return Ok((self.live(s).await?.client.clone(), None));
         }
+        let (client, login) = self.apart(self.whole_url(s).await?.as_str())?;
+        Ok((client, Some(login)))
+    }
+
+    pub async fn sign_in_mcp(self: &Arc<Self>, server: McpServerId) -> Result<McpSignIn> {
+        let s = self.saved_mcp(server).await?;
         let me = self.mcp_identity(self.pasted_client(&s).await?).await;
-        let live = self.live(&s).await?;
-        let started = match live.client.start_sign_in(&me).await {
+        let (client, _) = self.signs_in_with(&s).await?;
+        let started = match client.start_sign_in(&me).await {
             Ok(started) => started,
             Err(Error::ClientNeeded { issuer }) => {
                 let since = now_ms();
-                let state = McpState::Client {
-                    since,
-                    issuer: issuer.clone(),
-                };
-                self.set_mcp_state(&s, state).await;
-                bail!("{issuer} only knows apps registered there by hand, so it needs a client ID");
+                let why = format!(
+                    "{issuer} only knows apps registered there by hand, so it needs a client ID"
+                );
+                self.still_needs(&s, McpState::Client { since, issuer })
+                    .await;
+                bail!(why);
             }
             Err(Error::Settings(_)) if !self.address().starts_with("https://") => bail!(
                 "to sign in, Corra has to be at an https address or on this computer, and it's at {}",
                 self.address()
             ),
-            Err(Error::NoSignIn) => bail!("{} has no sign-in; it takes a token", s.name),
+            Err(Error::NoSignIn) => {
+                self.still_needs(&s, McpState::Token { since: now_ms() })
+                    .await;
+                bail!("{} has no sign-in; it takes a token", s.name)
+            }
             Err(e) => return Err(e.into()),
         };
         let sealed = self.secrets.seal(&corra_core::json(&started.pending))?;
@@ -119,7 +127,14 @@ impl Hub {
         self.db
             .write(move |c| saved::asks_for_a_sign_in(c, key, now, &sealed))
             .await?;
+        self.publish_mcp().await;
         Ok(McpSignIn { url: started.url })
+    }
+
+    async fn still_needs(&self, s: &Saved, state: McpState) {
+        if s.needs_the_user() {
+            self.set_mcp_state(s, state).await;
+        }
     }
 
     async fn pending_mcp(&self, state: &str) -> Result<Option<(Saved, PendingSignIn)>> {
@@ -134,10 +149,15 @@ impl Hub {
                 continue;
             };
             let pending: PendingSignIn = serde_json::from_str(&kept)?;
-            if crate::hub::hash_token(pending.state()) == crate::hub::hash_token(state) {
-                self.secrets.delete(&name).await?;
-                return Ok(Some((s, pending)));
+            if crate::hub::hash_token(pending.state()) != crate::hub::hash_token(state) {
+                continue;
             }
+            let (key, asked_at) = (s.key, s.asked_at);
+            let ours = self
+                .db
+                .write(move |c| saved::take_sign_in(c, key, asked_at))
+                .await?;
+            return Ok(ours.then_some((s, pending)));
         }
         Ok(None)
     }
@@ -148,23 +168,27 @@ impl Hub {
         let Some((_, state)) = state.filter(|(_, state)| !state.is_empty()) else {
             return Ok(CameBack::Unknown);
         };
-        let _one_at_a_time = self.mcp.signing.lock().await;
         let Some((s, pending)) = self.pending_mcp(&state).await? else {
             return Ok(CameBack::Unknown);
         };
-        let live = self.live(&s).await?;
-        let server = live.lists().and_then(|l| l.title.clone());
+        let server = self.known_lists(&s).await.and_then(|l| l.title.clone());
         let server = server.unwrap_or_else(|| s.name.clone());
-        if let Err(e) = live.client.finish_sign_in(pending, query).await {
-            tracing::info!(server = s.name, "signing in to an MCP server failed: {e}");
-            self.publish_mcp().await;
-            let why = e.to_string();
+        let finished = self.finish_mcp(&s, pending, query).await;
+        let failed = match finished {
+            Ok(Ok(())) => None,
+            Ok(Err(why)) => Some(why),
+            Err(e) => {
+                self.sign_in_failed(&s, "something broke in Corra; its log says what")
+                    .await;
+                return Err(e);
+            }
+        };
+        if let Some(why) = failed {
+            tracing::info!(server = s.name, "signing in to an MCP server failed: {why}");
+            self.sign_in_failed(&s, &why).await;
             return Ok(CameBack::Failed { server, why });
         }
-        let (key, now) = (s.key, now_ms());
-        self.db
-            .write(move |c| saved::signed_in(c, key, now))
-            .await?;
+        self.publish_mcp().await;
         let (hub, id) = (self.clone(), s.id);
         tokio::spawn(async move {
             let Ok(s) = hub.saved_mcp(id).await else {
@@ -178,6 +202,67 @@ impl Hub {
         Ok(CameBack::SignedIn(server))
     }
 
+    async fn sign_in_failed(&self, s: &Saved, why: &str) {
+        let (key, kept) = (s.key, why.to_string());
+        let noted = self
+            .db
+            .write(move |c| saved::sign_in_failed(c, key, &kept))
+            .await;
+        if let Err(e) = noted {
+            tracing::warn!(server = s.name, "couldn't note a failed sign-in: {e:#}");
+        }
+        self.publish_mcp().await;
+    }
+
+    async fn finish_mcp(
+        &self,
+        s: &Saved,
+        pending: PendingSignIn,
+        query: &str,
+    ) -> Result<Result<(), String>> {
+        let (client, apart) = self.signs_in_with(s).await?;
+        if let Err(e) = client.finish_sign_in(pending, query).await {
+            return Ok(Err(plainly(e)));
+        }
+        let (key, now) = (s.key, now_ms());
+        let Some(login) = apart else {
+            self.db
+                .write(move |c| saved::signed_in(c, key, now))
+                .await?;
+            return Ok(Ok(()));
+        };
+        let tried = client.tools().await;
+        client.close().await;
+        if let Err(e) = tried {
+            return Ok(Err(format!(
+                "the server didn't take the sign-in: {}",
+                plainly(e)
+            )));
+        }
+        let login = login.0.lock().unwrap().clone();
+        let login = login.ok_or_else(|| anyhow!("the sign-in left nothing to keep"))?;
+        let sealed = self.secrets.seal(&corra_core::json(&login))?;
+        let to = new_id();
+        let switched = self
+            .db
+            .write(move |c| saved::switch_to_browser(c, key, to, now, &sealed))
+            .await?;
+        if !switched {
+            return Ok(Err("the server was changed meanwhile".to_string()));
+        }
+        self.hang_up_mcp(s.id).await;
+        Ok(Ok(()))
+    }
+
+    pub(crate) async fn end_old_mcp_sign_ins(&self) {
+        let before = now_ms() - ANSWER_WITHIN;
+        match self.db.write(move |c| saved::run_out(c, before)).await {
+            Ok(0) => {}
+            Ok(_) => self.publish_mcp().await,
+            Err(e) => tracing::warn!("couldn't end old sign-ins to MCP servers: {e:#}"),
+        }
+    }
+
     pub async fn sign_out_mcp(&self, server: McpServerId) -> Result<()> {
         let s = self.saved_mcp(server).await?;
         if s.sign_in != McpSignInKind::Browser {
@@ -185,8 +270,31 @@ impl Hub {
         }
         let live = self.live(&s).await?;
         live.client.sign_out().await?;
+        let key = s.key;
+        self.db.write(move |c| saved::wants_no_more(c, key)).await?;
         let state = McpState::SignIn { since: now_ms() };
         self.set_mcp_state(&s, state).await;
         Ok(())
+    }
+}
+
+fn plainly(e: Error) -> String {
+    match e {
+        Error::SignIn(why) => why,
+        Error::SignInNeeded
+        | Error::MoreScopes(_)
+        | Error::ClientNeeded { .. }
+        | Error::NoSignIn
+        | Error::Forbidden
+        | Error::Unreachable(_)
+        | Error::Busy { .. }
+        | Error::TimedOut
+        | Error::TooLarge
+        | Error::Blocked(_)
+        | Error::Server { .. }
+        | Error::Cancelled
+        | Error::Protocol(_)
+        | Error::Store(_)
+        | Error::Settings(_) => e.to_string(),
     }
 }

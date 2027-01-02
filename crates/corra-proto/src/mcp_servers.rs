@@ -16,6 +16,7 @@ pub struct McpServerInfo {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub title: Option<String>,
     pub url: String,
+    pub url_hidden: bool,
     pub sign_in: McpSignInKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -27,6 +28,13 @@ pub struct McpServerInfo {
     #[cfg_attr(feature = "ts", ts(optional))]
     pub answered_at: Option<i64>,
     pub state: McpState,
+    pub signing_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub sign_in_failed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub wants_more: Option<McpWantsMore>,
     pub projects: Vec<ProjectId>,
     pub threads: Vec<ThreadId>,
     pub tools: Vec<McpToolInfo>,
@@ -52,6 +60,14 @@ pub enum McpState {
     Token { since: i64 },
     Client { since: i64, issuer: String },
     Away { since: i64, why: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[cfg_attr(feature = "ts", ts(export))]
+pub struct McpWantsMore {
+    pub since: i64,
+    pub scopes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

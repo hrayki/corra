@@ -30,11 +30,19 @@ type Wire = {
   write: (reply: Reply, n: number, body: Json) => string;
 };
 
+type Step = Call | { do: "both"; calls: Call[] };
+
 const steps = (text: string) =>
   [...text.matchAll(/(?:^|content=)do: (.+)$/gm)].map((m) => m[1].trim());
 
 export const program = (...lines: string[]) =>
   lines.map((l) => `do: ${l}`).join("\n");
+
+function step(said: string): Step | null {
+  if (!said.startsWith("both ")) return call(said);
+  const calls = said.slice(5).split(" || ").map(call);
+  return { do: "both", calls: calls.filter((c) => c !== null) };
+}
 
 function call(step: string): Call | null {
   const [verb, ...rest] = step.split(" ");
@@ -114,9 +122,9 @@ export function decide(seen: Seen): Reply {
     return { text: "Scripted thread" };
   if (seen.users.at(-1)?.includes(SUMMARY_ASKED)) return { text: SUMMARY };
   const plan = steps(seen.users.findLast((u) => steps(u).length) ?? "");
-  const calls = plan.map(call);
+  const calls = plan.map(step);
   const next = calls.filter((c) => c !== null)[seen.calls];
-  if (next) return { calls: [next] };
+  if (next) return { calls: next.do === "both" ? next.calls : [next] };
   const last = plan.at(-1) ?? "";
   if (last.startsWith("say ")) return { text: last.slice(4) };
   if (last.startsWith("refuse ")) return { text: "", refused: last.slice(7) };
@@ -173,19 +181,19 @@ const anthropic: Wire = {
     seen(
       b.messages.map((m: Json) => ({
         user: m.role === "user" ? texts(m.content) : undefined,
-        calls: Array.isArray(m.content)
-          ? m.content.filter((c: Json) => c.type === "tool_use").length
-          : 0,
+        calls: Number(
+          Array.isArray(m.content) &&
+            m.content.some((c: Json) => c.type === "tool_use"),
+        ),
       })),
       b,
     ),
   write: (reply, n, b) => {
-    const block =
+    const blocks: Json[] =
       "text" in reply
-        ? { type: "text", text: reply.text }
-        : (() => {
-            const c = reply.calls[0];
-            const id = `toolu_${n}`;
+        ? [{ type: "text", text: reply.text }]
+        : reply.calls.map((c, at) => {
+            const id = at ? `toolu_${n}_${at}` : `toolu_${n}`;
             const tool = (name: string, input: Json) => ({
               type: "tool_use",
               id,
@@ -245,19 +253,25 @@ const anthropic: Wire = {
               subagent_type: "general-purpose",
               run_in_background: true,
             });
-          })();
+          });
     const usage = { input_tokens: reply.tokens ?? 900, output_tokens: 20 };
-    const started =
-      block.type === "text"
-        ? { type: "text", text: "" }
-        : { ...block, input: {} };
-    const delta =
-      block.type === "text"
-        ? { type: "text_delta", text: (block as Json).text }
+    const shown = (block: Json, index: number): Json[] => {
+      const text = block.type === "text";
+      const delta = text
+        ? { type: "text_delta", text: block.text }
         : {
             type: "input_json_delta",
-            partial_json: JSON.stringify((block as Json).input),
+            partial_json: JSON.stringify(block.input),
           };
+      const content_block = text
+        ? { type: "text", text: "" }
+        : { ...block, input: {} };
+      return [
+        { type: "content_block_start", index, content_block },
+        { type: "content_block_delta", index, delta },
+        { type: "content_block_stop", index },
+      ];
+    };
     const thinks = (delta: Json) => ({
       type: "content_block_delta",
       index: 0,
@@ -291,13 +305,11 @@ const anthropic: Wire = {
         },
       },
       ...thought,
-      { type: "content_block_start", index: at, content_block: started },
-      { type: "content_block_delta", index: at, delta },
-      { type: "content_block_stop", index: at },
+      ...blocks.flatMap((block, i) => shown(block, at + i)),
       {
         type: "message_delta",
         delta: {
-          stop_reason: block.type === "text" ? "end_turn" : "tool_use",
+          stop_reason: "text" in reply ? "end_turn" : "tool_use",
           stop_sequence: null,
         },
         usage,
@@ -355,6 +367,12 @@ const responses: Wire = {
         input: js,
       });
       const given = (v: Json) => JSON.stringify(v);
+      const mcp = (c: Extract<Call, { do: "mcp" }>) =>
+        `tools.${`mcp__${c.server}__${c.tool}`.replaceAll("-", "_")}(${given(c.args)})`;
+      if (reply.calls.length > 1) {
+        const all = reply.calls.filter((c) => c.do === "mcp").map(mcp);
+        return script(`text(await Promise.allSettled([${all.join(", ")}]))`);
+      }
       if (c.do === "run") {
         const args = {
           cmd: c.command,
@@ -380,12 +398,7 @@ const responses: Wire = {
         return script(
           `text(await tools.apply_patch(${given(change(c.path, c.from, c.to))}))`,
         );
-      if (c.do === "mcp") {
-        const tool = `mcp__${c.server}__${c.tool}`.replaceAll("-", "_");
-        return script(
-          `const r = await tools.${tool}(${given(c.args)}); text(r)`,
-        );
-      }
+      if (c.do === "mcp") return script(`const r = await ${mcp(c)}; text(r)`);
       if (c.do === "resource") {
         const args = { server: c.server, uri: c.uri };
         return script(`text(await tools.read_mcp_resource(${given(args)}))`);
@@ -488,15 +501,13 @@ const gemini: Wire = {
         ].map((m) => m[1]);
         return {
           user: asked.join("\n") || (steps(said).length ? said : undefined),
-          calls: (c.parts ?? []).filter((p: Json) => p.functionCall).length,
+          calls: Number((c.parts ?? []).some((p: Json) => p.functionCall)),
         };
       }),
       b,
     ),
   write: (reply, _n, b) => {
-    const part = (() => {
-      if ("text" in reply) return { text: reply.text };
-      const c = reply.calls[0];
+    const part = (c: Call) => {
       const tool = (name: string, args: Json) => ({
         functionCall: { name, args },
       });
@@ -557,7 +568,9 @@ const gemini: Wire = {
         Role: c.name,
         Prompt: c.prompt,
       });
-    })();
+    };
+    const parts =
+      "text" in reply ? [{ text: reply.text }] : reply.calls.map(part);
     return sse([
       [
         null,
@@ -570,7 +583,7 @@ const gemini: Wire = {
                   ...(reply.thought
                     ? [{ text: reply.thought, thought: true }]
                     : []),
-                  part,
+                  ...parts,
                 ],
               },
               finishReason: "STOP",
@@ -696,7 +709,7 @@ const chat: Wire = {
     seen(
       b.messages.map((m: Json) => ({
         user: m.role === "user" ? texts(m.content) : undefined,
-        calls: m.tool_calls?.length ?? 0,
+        calls: Number(Boolean(m.tool_calls?.length)),
       })),
       b,
     ),
@@ -709,18 +722,16 @@ const chat: Wire = {
     };
     const delta = (() => {
       if ("text" in reply) return { role: "assistant", content: reply.text };
-      const [name, args] = called(reply.calls[0], b);
-      return {
-        role: "assistant",
-        tool_calls: [
-          {
-            index: 0,
-            id: `call_${n}`,
-            type: "function",
-            function: { name, arguments: JSON.stringify(args) },
-          },
-        ],
-      };
+      const tool_calls = reply.calls.map((c, index) => {
+        const [name, args] = called(c, b);
+        return {
+          index,
+          id: index ? `call_${n}_${index}` : `call_${n}`,
+          type: "function",
+          function: { name, arguments: JSON.stringify(args) },
+        };
+      });
+      return { role: "assistant", tool_calls };
     })();
     const says = (delta: Json): [null, Json] => [
       null,

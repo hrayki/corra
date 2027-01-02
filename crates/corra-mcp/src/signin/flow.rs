@@ -313,6 +313,29 @@ fn failed(why: &str) -> Error {
     Error::SignIn(why.to_string())
 }
 
+fn why_not(code: &str, description: Option<&str>) -> String {
+    let words = match code {
+        "access_denied" => "it wasn't allowed on the sign-in page",
+        "login_required" | "interaction_required" | "consent_required" => {
+            "nobody finished the sign-in page"
+        }
+        "invalid_scope" => "the sign-in server doesn't give the permissions this server needs",
+        "unauthorized_client" => "the sign-in server doesn't let Corra in",
+        "temporarily_unavailable" => "the sign-in server is too busy right now",
+        "server_error" => "the sign-in server broke",
+        _ => {
+            let said = serde_json::json!({ "error": code, "error_description": description });
+            return grant::reason(&said, 400);
+        }
+    };
+    let said = description.map(|said| said.trim().trim_end_matches('.'));
+    let Some(said) = said.filter(|said| !said.is_empty()) else {
+        return words.to_string();
+    };
+    let said = serde_json::json!({ "error_description": said });
+    format!("{words}: {}", grant::reason(&said, 400))
+}
+
 fn checked_code(pending: &PendingSignIn, callback: &str) -> Result<String> {
     let query = callback
         .split_once('?')
@@ -360,8 +383,7 @@ fn checked_code(pending: &PendingSignIn, callback: &str) -> Result<String> {
         Some(_) | None => {}
     }
     if let Some(error) = error {
-        let said = serde_json::json!({ "error": error, "error_description": description });
-        return Err(Error::SignIn(grant::reason(&said, 400)));
+        return Err(Error::SignIn(why_not(&error, description.as_deref())));
     }
     code.ok_or_else(|| failed("the answer has no code"))
 }

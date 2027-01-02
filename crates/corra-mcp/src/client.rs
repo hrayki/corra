@@ -111,6 +111,7 @@ impl Client {
             http: Http {
                 client: net.typed.clone(),
                 credentials,
+                ear: None,
             },
             url,
             largest: options.limits.answer_bytes,
@@ -392,6 +393,7 @@ impl Client {
         let link = self.link().await?;
         let call = Call::new(caller, &self.0.limits);
         let _over = call.over.clone().drop_guard();
+        let _runs = link.calls.runs(&call);
         let result = tokio::select! {
             result = work(link, call.clone()) => result,
             () = call.out_of_time() => Err(Error::TimedOut),

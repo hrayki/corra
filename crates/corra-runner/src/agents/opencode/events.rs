@@ -300,12 +300,12 @@ impl Scope {
             parts: vec![],
             deferred: None,
         };
-        let output = at.out.settle(id, &t.name, &t.input, output);
         let status = match data["error"]["type"].as_str() {
             _ if !failed => ToolStatus::Completed,
             Some("permission.rejected") => ToolStatus::Denied,
             _ => ToolStatus::Failed,
         };
+        let output = at.out.settle(id, &t.name, &t.input, status, output);
         self.show(at, id, &t, status, Some(output));
         if t.name == SCRIPT {
             self.show_calls(at, id, &t, metadata);

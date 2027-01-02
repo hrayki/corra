@@ -24,7 +24,7 @@ pub(super) fn defs() -> Vec<ToolDef> {
             "Save a new MCP server, or change a saved one. It reaches nobody until mcp.give. Where it needs a sign-in in the browser, only the user can give that; the answer says so.",
             json!({
                 "server": { "type": "string", "description": "The saved server to change. Leave out to add one." },
-                "url": { "type": "string", "description": "Like https://mcp.example.com/mcp; required for a new one. Another host than before drops its token or sign-in." },
+                "url": { "type": "string", "description": "Like https://mcp.example.com/mcp; required for a new one. Keys in it after the ? are kept secret and shown as [hidden]. Another host than before drops its token or sign-in." },
                 "name": { "type": "string", "description": "Short, lowercase: agents see its tools under it. Defaults to one made from the address." },
                 "file": { "type": "string", "description": "A file on this machine that holds the server's token, like the one secret.request returns. Never write the token in the chat." },
                 "header": { "type": "string", "description": "The header the token goes in, as it is, like X-API-Key. Defaults to Authorization with Bearer." },
@@ -89,7 +89,13 @@ pub(super) async fn find(hub: &HubRef, name: &str) -> Result<McpServerInfo> {
 
 fn state_line(s: &McpServerInfo) -> String {
     match &s.state {
-        McpState::Fine => "fine".to_string(),
+        McpState::Fine => match &s.wants_more {
+            Some(more) => format!(
+                "fine, but some calls want a permission its sign-in doesn't have: {}; the user can sign in again under {SETTINGS}",
+                more.scopes.join(" ")
+            ),
+            None => "fine".to_string(),
+        },
         McpState::SignIn { .. } => {
             format!("waits for the user to sign in under {SETTINGS}")
         }
@@ -177,7 +183,7 @@ async fn add(
     let (key, name) = if let (Some(key), Some(name)) = (&key, &name) {
         (key.clone(), name.clone())
     } else {
-        let found = hub.look_mcp(url.clone()).await?;
+        let found = hub.look_mcp(Some(url.clone()), None).await?;
         let key = match (key, found.needs) {
             (Some(key), _) => key,
             (None, McpNeeds::Nothing) => McpKey::None,

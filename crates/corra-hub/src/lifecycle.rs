@@ -108,6 +108,7 @@ pub async fn spawn(hub: Arc<Hub>) {
     });
     every(&hub, soon, soon, |hub| async move {
         hub.rest_mcp().await;
+        hub.end_old_mcp_sign_ins().await;
     });
     every(&hub, soon, soon, |hub| async move {
         hub.retry_updates(tokio::time::Instant::now());

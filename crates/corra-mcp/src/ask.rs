@@ -14,6 +14,12 @@ pub trait Caller: Send + Sync + 'static {
     fn task(&self, _task: &Task) {}
 
     fn link_finished(&self, _id: &str) {}
+
+    fn whose(&self) -> Option<String> {
+        None
+    }
+
+    fn question_refused(&self) {}
 }
 
 impl Caller for () {}

@@ -57,6 +57,7 @@ pub fn mcp(key: uuid::Uuid, part: McpPart) -> String {
         McpPart::Login => "login",
         McpPart::Client => "client",
         McpPart::Pending => "pending",
+        McpPart::Query => "query",
     };
     format!("{MCP}{key}.{part}")
 }
@@ -67,14 +68,16 @@ pub enum McpPart {
     Login,
     Client,
     Pending,
+    Query,
 }
 
 impl McpPart {
-    pub const ALL: [McpPart; 4] = [
+    pub const ALL: [McpPart; 5] = [
         McpPart::Headers,
         McpPart::Login,
         McpPart::Client,
         McpPart::Pending,
+        McpPart::Query,
     ];
 }
 
