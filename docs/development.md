@@ -202,12 +202,13 @@ reads from there: the protocol types, `index.html`, `public/` and the policy fil
 
 `scripts/check web` and `scripts/check desktop` run the Prettier check, `scripts/guard web` or `desktop`, the build
 (which typechecks, in web `tests/` too) and the tests; web then holds `web/dist` to the gzipped budgets in
-`scripts/bundle-budget`. Those guard modes run oxlint with `@interfere/landmines` over each app's `src` and `tests` (and
-web's `vite.config.ts`), and hold `web/src` and `desktop/src` to the counts in `scripts/ratchets.json`: `localStorage`
-outside `web/src/lib/prefs.ts`, `'#/'` literals outside `web/src/lib/route.ts`, `keydown` listeners outside
-`web/src/lib/keymap.ts`, `as any`, `as never` and `as unknown as`, empty catch blocks, comparisons with an agent's name,
-and import cycles. `web/src/lib` never imports `web/src/ui`. `scripts/check tighten` lowers all
-of them, Rust and TypeScript, at once.
+`scripts/bundle-budget`. The build keeps everything the first page needs in one `app` file (`codeSplitting` in
+`web/vite.config.ts`); left to itself it cuts that up again with each lazily loaded screen. Those guard modes run oxlint
+with `@interfere/landmines` over each app's `src` and `tests` (and web's `vite.config.ts`), and hold `web/src` and
+`desktop/src` to the counts in `scripts/ratchets.json`: `localStorage` outside `web/src/lib/prefs.ts`, `'#/'` literals
+outside `web/src/lib/route.ts`, `keydown` listeners outside `web/src/lib/keymap.ts`, `as any`, `as never` and `as
+unknown as`, empty catch blocks, comparisons with an agent's name, and import cycles. `web/src/lib` never imports
+`web/src/ui`. `scripts/check tighten` lowers all of them, Rust and TypeScript, at once.
 
 `scripts/check scripts` runs `bash -n` and shellcheck over the shell scripts in `scripts/` and `.githooks/`, actionlint
 over `.github/workflows/`, and the tests of the guard, the pre-push hook and what CI runs in `scripts/tests/`. A
