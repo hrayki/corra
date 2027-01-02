@@ -192,20 +192,27 @@ fn using(folder: &Path) -> Vec<i32> {
             let said = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
             let open = std::fs::read_dir(format!("/proc/{pid}/fd"));
             let mut open = open.into_iter().flatten().flatten();
+            let inside =
+                |link: PathBuf| std::fs::read_link(link).is_ok_and(|to| to.starts_with(folder));
             String::from_utf8_lossy(&said).contains(folder.to_str().unwrap())
-                || open
-                    .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to.starts_with(folder)))
+                || inside(format!("/proc/{pid}/cwd").into())
+                || open.any(|fd| inside(fd.path()))
         })
         .collect()
 }
 
-async fn kill_all(pids: Vec<i32>) {
-    assert!(!pids.is_empty());
-    for pid in &pids {
-        unsafe { libc::kill(*pid, libc::SIGKILL) };
-    }
-    for pid in pids {
-        assert!(exits(pid).await);
+async fn kill_all_in(folder: &Path) {
+    loop {
+        let pids = using(folder);
+        if pids.is_empty() {
+            return;
+        }
+        for pid in &pids {
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        }
+        for pid in pids {
+            assert!(exits(pid).await);
+        }
     }
 }
 
@@ -273,7 +280,7 @@ async fn a_clone_killed_halfway_leaves_no_repo_and_the_next_start_clears_it_once
             cut_off,
             "a clone still running was cleared"
         );
-        kill_all(left).await;
+        kill_all_in(&beside.join(&cut_off[0])).await;
 
         hub.lets_clones_finish();
         assert_eq!(hub.fill(&root, name).await, Vec::<String>::new());
@@ -351,7 +358,7 @@ async fn a_half_made_repo_from_before_is_cloned_again_only_when_it_is_nobodys() 
         target.join(".git").exists(),
         "a clone still running was cleared"
     );
-    kill_all(using(&target)).await;
+    kill_all_in(&target).await;
     cloning.wait().unwrap();
 
     let header = format!("http.{}/.extraHeader", hub.url);
