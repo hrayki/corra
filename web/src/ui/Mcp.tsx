@@ -9,7 +9,7 @@ import type { McpServerInfo } from '../proto/McpServerInfo'
 import { errorText, useAction, type Action } from '../lib/action'
 import { listed } from '../lib/format'
 import { giveMcp, mcpFailed, mcpServer, mcpServers, mcpTrouble, needsTheUser, shortAddress } from '../lib/mcp'
-import { openSignIn, signInPage } from '../lib/mcpsignin'
+import { leaveSignIn, openSignIn, signInPage } from '../lib/mcpsignin'
 import { go } from '../lib/nav'
 import { hubConnected } from '../lib/state'
 import { Btn, quietMenu } from './controls'
@@ -187,7 +187,16 @@ export function FixServer(props: { s: McpServerInfo; act: Action; plain?: boolea
           </Btn>
         }
       >
-        {(url) => <PageLink url={url()} class={size()} />}
+        {(url) => (
+          <span class="flex items-center gap-1">
+            <PageLink url={url()} class={size()} />
+            <Show when={!props.onForm}>
+              <Btn small kind="ghost" class="max-md:h-10" onClick={() => leaveSignIn(props.s.id)}>
+                Cancel
+              </Btn>
+            </Show>
+          </span>
+        )}
       </Show>
     </Show>
   )

@@ -1,31 +1,25 @@
 import { createSignal } from 'solid-js'
 import type { McpServerInfo } from '../proto/McpServerInfo'
 import { desktop } from './bridge'
-import { mcpServer, signInToMcp } from './mcp'
-import { now } from './now'
+import { askMcp, signInToMcp } from './mcp'
 
-type Opened = { url: string; before?: number; until: number }
+const [opened, setOpened] = createSignal<Record<string, string | undefined>>({})
 
-const LASTS = 10 * 60_000
-
-const [opened, setOpened] = createSignal<Record<string, Opened | undefined>>({})
-
-export function signInPage(s: McpServerInfo): string | undefined {
-  const page = opened()[s.id]
-  return page && page.before === s.signed_in_at && page.until > now() ? page.url : undefined
-}
+export const signInPage = (s: McpServerInfo) => (s.signing_in ? opened()[s.id] : undefined)
 
 export const leaveSignIn = (server: string) => setOpened({ ...opened(), [server]: undefined })
 
 export async function openSignIn(server: string): Promise<void> {
   const tab = desktop() ? null : window.open('', '_blank')
   if (tab) tab.opener = null
+  leaveSignIn(server)
   try {
     const url = await signInToMcp(server)
     if (!/^https?:\/\//i.test(url)) throw new Error('The server gave an address that isn’t a web page.')
-    setOpened({ ...opened(), [server]: { url, before: mcpServer(server)?.signed_in_at, until: Date.now() + LASTS } })
     if (tab) tab.location.replace(url)
     else window.open(url, '_blank', 'noopener')
+    await askMcp()
+    setOpened({ ...opened(), [server]: url })
   } catch (e) {
     tab?.close()
     throw e

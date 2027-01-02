@@ -23,6 +23,9 @@ function SignInLine(props: { s: McpServerInfo }) {
     <div class="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 py-2 text-[13px]">
       <span class="min-w-0 flex-1 wrap-anywhere">
         <span class="font-medium">{props.s.name}</span> <span class="text-mute">{words()}</span>
+        <Show when={!signInPage(props.s) && props.s.sign_in_failed}>
+          {(why) => <span class="block text-[12.5px] text-mute">The last sign-in didn’t work: {why()}</span>}
+        </Show>
       </span>
       <FixServer s={props.s} act={act} />
       <Show when={act.error()}>

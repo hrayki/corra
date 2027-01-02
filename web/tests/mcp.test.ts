@@ -100,7 +100,7 @@ test('a server that needs your own app is added with it, and its sign-in opens i
     await press(page, 'Connect')
     await page.getByText('https://corra.test/mcp/signed-in').waitFor()
     await page.getByLabel('Client ID').fill('app-1')
-    await answers(page, 'sign_in_mcp', { url: signIn })
+    await page.evaluate((url) => void (window.replies.page = url), signIn)
     const opened = page.context().waitForEvent('page')
     await page.getByLabel('Client ID').press('Enter')
     const { key } = await sent(page, 'add_mcp')
@@ -183,13 +183,61 @@ test('a manager gets a server for itself alone', () =>
 
 test('where a sign-in ended, the thread has the way back in, and says when the browser tab is open', () =>
   at('#/', async (page) => {
-    await answers(page, 'sign_in_mcp', { url: signIn })
+    await page.evaluate((url) => void (window.replies.page = url), signIn)
     const opened = page.context().waitForEvent('page')
     await press(page, 'Sign in again')
     assert.deepEqual(await sent(page, 'sign_in_mcp'), { op: 'sign_in_mcp', server: 's2' })
     await (await opened).waitForURL(signIn)
     const again = page.getByRole('link', { name: 'Open again' })
     assert.equal(await again.getAttribute('href'), signIn)
+    await press(page, 'Cancel')
+    await page.getByRole('button', { name: 'Sign in again' }).waitFor()
+  }))
+
+test('a sign-in that failed or was declined leaves a fresh one to start, not the page that was used up', () =>
+  at('#/', async (page) => {
+    await page.evaluate((url) => void (window.replies.page = url), signIn)
+    await press(page, 'Sign in again')
+    await page.getByRole('link', { name: 'Open again' }).waitFor()
+    await sent(page, 'sign_in_mcp')
+    await page.evaluate(() => window.nowIs('s2', { signing_in: false, sign_in_failed: 'you said no there' }))
+    await page.getByText('you said no there').waitFor()
+    await press(page, 'Sign in again')
+    assert.deepEqual(await sent(page, 'sign_in_mcp'), { op: 'sign_in_mcp', server: 's2' })
+  }))
+
+test('a server that asks for a sign-in can be given a token instead, also when it can’t be looked at', () =>
+  at('#/settings/accounts', async (page) => {
+    const one = row(page, 's5')
+    await press(one, 'parcel')
+    await refusing(page, 'look_mcp', async (why) => {
+      await press(one.getByText('Not signed in yet').locator('xpath=../..'), 'Change')
+      await one.getByText(why).waitFor()
+      await one.getByLabel('Token').waitFor()
+    })
+    await press(one, 'Cancel')
+    await answers(page, 'look_mcp', { needs: 'sign_in', can_sign_in: true, name: 'parcel', back: 'https://corra.test/mcp/signed-in' })
+    await press(one.getByText('Not signed in yet').locator('xpath=../..'), 'Change')
+    assert.deepEqual(await sent(page, 'look_mcp'), { op: 'look_mcp', server: 's5' })
+    await press(one, 'Use a token')
+    await one.getByLabel('Token').fill('t0ken')
+    await press(one, 'Save')
+    assert.deepEqual(await sent(page, 'change_mcp'), { op: 'change_mcp', server: 's5', key: { kind: 'token', token: 't0ken' } })
+  }))
+
+test('a server that could do more is fine, and an address with hidden values never goes back', () =>
+  at('#/settings/accounts', async (page) => {
+    const one = row(page, 's6')
+    await press(one, 'Sign in for more')
+    assert.deepEqual(await sent(page, 'sign_in_mcp'), { op: 'sign_in_mcp', server: 's6' })
+    await press(one, 'soundings')
+    await press(one.getByText('soundings.test/mcp?key=[hidden]').locator('xpath=../../..'), 'Change')
+    const address = one.getByLabel('Address')
+    assert.equal(await address.inputValue(), '')
+    assert.ok(await one.getByRole('button', { name: 'Save' }).isDisabled())
+    await address.fill('https://soundings.test/mcp?key=new')
+    await press(one, 'Save')
+    assert.deepEqual(await sent(page, 'change_mcp'), { op: 'change_mcp', server: 's6', url: 'https://soundings.test/mcp?key=new' })
   }))
 
 test('a server’s form goes back with every answer in its place, and waits for what it must have', () =>

@@ -15,6 +15,7 @@ import {
   mcpServer,
   mcpServers,
   mcpTrouble,
+  needsTheUser,
   removeMcp,
   shortAddress,
   signOutOfMcp,
@@ -85,7 +86,7 @@ function NewServer(props: { close: () => void }) {
   }
   const connect = () =>
     look.run(async () => {
-      const f = await lookAtMcp(url().trim())
+      const f = await lookAtMcp({ url: url().trim() })
       setName(f.name)
       setFound(f)
       if (f.needs === 'nothing' && !f.can_sign_in) await act.run(() => add({ kind: 'none' }))
@@ -157,11 +158,17 @@ const namesOf = (s: McpServerInfo) => {
 
 function ServerRow(props: { s: McpServerInfo }) {
   const act = useAction()
+  const [asked, setAsked] = createSignal(0)
+  const askForm = () => {
+    unfold(props.s.id, true)
+    setAsked(asked() + 1)
+  }
   const shown = () => !!open()[props.s.id]
   const names = () => namesOf(props.s)
   const used = () => (names().length > 2 ? `${names()[0]} and ${names().length - 1} more` : listed(names()) || 'Not used')
   const signing = () => !!signInPage(props.s)
-  const waits = () => props.s.state.kind !== 'fine' && props.s.state.kind !== 'away'
+  const waits = () => needsTheUser(props.s.state)
+  const offersMore = () => !!props.s.wants_more && !signing() && !waits() && !shown()
   return (
     <div data-server={props.s.id} class="[&>*:first-child]:rounded-[inherit]">
       <Fold
@@ -179,14 +186,27 @@ function ServerRow(props: { s: McpServerInfo }) {
           </Show>
         }
         value={
-          <span class="block max-w-44 truncate max-sm:max-w-36" classList={{ 'max-sm:hidden': waits() }}>
+          <span class="block max-w-44 truncate max-sm:max-w-36" classList={{ 'max-sm:hidden': waits() || offersMore() }}>
             {used()}
           </span>
         }
         action={
-          <Show when={waits()}>
-            <FixServer s={props.s} act={act} onForm={() => unfold(props.s.id, true)} />
-          </Show>
+          <>
+            <Show when={waits()}>
+              <FixServer s={props.s} act={act} onForm={askForm} />
+            </Show>
+            <Show when={offersMore()}>
+              <Btn
+                small
+                class="max-md:h-10"
+                disabled={!hubConnected() || act.busy()}
+                onClick={() => void act.run(() => openSignIn(props.s.id))}
+              >
+                Sign in for more
+                <ArrowUpRight size={13} />
+              </Btn>
+            </Show>
+          </>
         }
         problem={act.error()}
         open={shown()}
@@ -196,7 +216,7 @@ function ServerRow(props: { s: McpServerInfo }) {
           <NameField label="Server name" name={props.s.name} save={async (name) => (await changeMcp(props.s.id, { name })).name} />
         </Line>
         <Address s={props.s} />
-        <SignIn s={props.s} act={act} />
+        <SignIn s={props.s} act={act} asked={asked()} />
         <Show when={props.s.state.kind === 'away' && props.s.state}>
           {(away) => (
             <Fact
@@ -269,7 +289,7 @@ function Address(props: { s: McpServerInfo }) {
       name="Address"
       action={
         <Show when={typed() === undefined}>
-          <Btn small class="max-md:h-10" onClick={() => setTyped(props.s.url)}>
+          <Btn small class="max-md:h-10" onClick={() => setTyped(props.s.url_hidden ? '' : props.s.url)}>
             Change
           </Btn>
         </Show>
@@ -288,8 +308,10 @@ function Address(props: { s: McpServerInfo }) {
               ref={takesFocus}
               class={mono}
               aria-label="Address"
+              placeholder={props.s.url_hidden ? 'Paste the whole address again' : undefined}
               inputmode="url"
               autocapitalize="off"
+              autocomplete="off"
               spellcheck={false}
               value={typed()}
               onInput={(e) => setTyped(e.currentTarget.value)}
@@ -319,8 +341,10 @@ function Address(props: { s: McpServerInfo }) {
   )
 }
 
-function SignIn(props: { s: McpServerInfo; act: Action }) {
-  const [form, setForm] = createSignal<McpFound>()
+const TOKEN: McpFound = { needs: 'token', can_sign_in: false, name: '', back: '' }
+
+function SignIn(props: { s: McpServerInfo; act: Action; asked: number }) {
+  const [form, setForm] = createSignal<{ found: McpFound; start?: McpNeeds }>()
   const look = useAction()
   const key = useAction()
   const state = () => props.s.state
@@ -337,20 +361,28 @@ function SignIn(props: { s: McpServerInfo; act: Action }) {
     if (props.s.sign_in === 'token') return 'With a token'
     return at ? `Signed in ${agoText(at)}` : 'Signed in'
   }
-  const typeToken = () => setForm({ needs: 'token', can_sign_in: false, name: '', back: '' })
-  const lookAgain = (needs?: McpNeeds) =>
+  const typeToken = () => setForm({ found: TOKEN })
+  const change = (orToken: boolean) =>
     look.run(async () => {
-      const f = await lookAtMcp(props.s.url)
-      setForm({ ...f, needs: needs ?? (f.needs === 'nothing' && !f.can_sign_in ? 'token' : f.needs) })
+      try {
+        const found = await lookAtMcp({ server: props.s.id })
+        const own = props.s.client_id || needsClient()
+        const start = own ? 'client' : found.needs === 'nothing' && !found.can_sign_in ? 'token' : undefined
+        setForm({ found, start })
+      } catch (e) {
+        if (orToken) setForm({ found: TOKEN })
+        throw e
+      }
     })
   const close = () => {
     setForm(undefined)
     key.clear()
   }
   createEffect(() => {
+    void props.asked
     if (untrack(form)) return
     if (needsToken()) typeToken()
-    if (needsClient()) void lookAgain('client')
+    if (needsClient()) void change(false)
   })
   const save = async (k: McpKey, signIn = false) => {
     await changeMcp(props.s.id, { key: k })
@@ -372,13 +404,24 @@ function SignIn(props: { s: McpServerInfo; act: Action }) {
               detail="Nobody can use it until you sign in again."
               onConfirm={() => props.act.run(() => signOutOfMcp(props.s.id))}
             />
+          </Show>
+          <Btn
+            small
+            kind={signedIn() || props.s.sign_in === 'token' ? 'ghost' : 'plain'}
+            class="max-md:h-10"
+            disabled={look.busy() || !hubConnected()}
+            onClick={() => void change(true)}
+          >
+            {look.busy() ? 'Looking…' : 'Change'}
+          </Btn>
+          <Show when={signedIn()}>
             <Btn
               small
               class="max-md:h-10"
               disabled={!hubConnected() || props.act.busy()}
               onClick={() => void props.act.run(() => openSignIn(props.s.id))}
             >
-              Sign in again
+              {props.s.wants_more ? 'Sign in for more' : 'Sign in again'}
               <ArrowUpRight size={13} />
             </Btn>
           </Show>
@@ -387,23 +430,19 @@ function SignIn(props: { s: McpServerInfo; act: Action }) {
               Replace token
             </Btn>
           </Show>
-          <Show when={(props.s.sign_in === 'none' && state().kind !== 'sign_in') || (props.s.client_id && !signedIn()) || needsClient()}>
-            <Btn
-              small
-              class="max-md:h-10"
-              disabled={look.busy() || !hubConnected()}
-              onClick={() => void lookAgain(props.s.client_id || needsClient() ? 'client' : undefined)}
-            >
-              {look.busy() ? 'Looking…' : needsClient() ? 'Try again' : props.s.client_id ? 'Change app' : 'Change'}
-            </Btn>
-          </Show>
         </Show>
       }
       below={
         <>
+          <Show when={signedIn() && props.s.wants_more}>
+            <p class="mt-0.5 text-[12.5px] text-mute">Some of its tools need you to allow more.</p>
+          </Show>
+          <Show when={!signInPage(props.s) && props.s.sign_in_failed}>
+            {(why) => <p class="mt-1 text-[12.5px] text-warn wrap-anywhere">The last sign-in didn’t work: {why()}</p>}
+          </Show>
           <Alert text={look.error()} />
           <Show when={form()} keyed>
-            {(f) => <KeyForm url={props.s.url} found={f} act={key} go={save} close={close} />}
+            {(f) => <KeyForm url={props.s.url} {...f} act={key} go={save} close={close} />}
           </Show>
         </>
       }
@@ -413,7 +452,7 @@ function SignIn(props: { s: McpServerInfo; act: Action }) {
           <span class="flex flex-wrap items-center gap-2">
             <span class="size-2 shrink-0 rounded-full bg-accent pulse" />
             <span role="status">Finish at {hostOf(url())}</span>
-            <Show when={signedIn()}>
+            <Show when={!needsTheUser(state())}>
               <PageLink url={url()} class="max-md:h-10" />
             </Show>
             <Btn small kind="ghost" class="max-md:h-10" onClick={() => leaveSignIn(props.s.id)}>

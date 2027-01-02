@@ -4,4 +4,4 @@ import type { PageRules } from "./PageRules";
 import type { ToolStatus } from "./ToolStatus";
 import type { JsonValue } from "./serde_json/JsonValue";
 
-export type AppPage = { server: string, tool: string, title?: string, uri: string, html: ImageRef, rules?: PageRules, input: JsonValue, result?: ImageRef, status: ToolStatus, };
+export type AppPage = { server: string, instance?: string, tool: string, title?: string, uri: string, html: ImageRef, rules?: PageRules, input: JsonValue, result?: ImageRef, status: ToolStatus, };

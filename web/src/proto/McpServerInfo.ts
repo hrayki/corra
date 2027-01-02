@@ -2,5 +2,6 @@
 import type { McpSignInKind } from "./McpSignInKind";
 import type { McpState } from "./McpState";
 import type { McpToolInfo } from "./McpToolInfo";
+import type { McpWantsMore } from "./McpWantsMore";
 
-export type McpServerInfo = { id: string, name: string, title?: string, url: string, sign_in: McpSignInKind, client_id?: string, signed_in_at?: number, answered_at?: number, state: McpState, projects: Array<string>, threads: Array<string>, tools: Array<McpToolInfo>, };
+export type McpServerInfo = { id: string, name: string, title?: string, url: string, url_hidden: boolean, sign_in: McpSignInKind, client_id?: string, signed_in_at?: number, answered_at?: number, state: McpState, signing_in: boolean, sign_in_failed?: string, wants_more?: McpWantsMore, projects: Array<string>, threads: Array<string>, tools: Array<McpToolInfo>, };

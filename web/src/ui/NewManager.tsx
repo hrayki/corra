@@ -6,7 +6,7 @@ import { paired } from '../lib/catalog'
 import { changeThread } from '../lib/changeThread'
 import { projectMachine } from '../lib/machines'
 import { createManager, isManager, makeManager, type NewManager as Making } from '../lib/managers'
-import { giveMcp, mcpOfThread, mcpServers } from '../lib/mcp'
+import { giveMcp, mcpOfThread, mcpServers, stillThere } from '../lib/mcp'
 import { replaceRoute } from '../lib/nav'
 import { href } from '../lib/route'
 import { hubConnected, loaded, state, synced } from '../lib/state'
@@ -21,7 +21,8 @@ import { createChoice, createStarter } from './starting'
 const starter = createStarter('new-manager')
 const choice = createChoice()
 const [name, setName] = createSignal('')
-const [servers, setServers] = createSignal<string[]>([])
+const [picked, setServers] = createSignal<string[]>([])
+const servers = () => stillThere(picked())
 
 const withServer = (has: string[], server: string, given: boolean) => (given ? [...has, server] : has.filter((id) => id !== server))
 
@@ -59,7 +60,7 @@ function Turn(props: { from: string }) {
     return t && !isManager(t) ? mcpOfThread(t) : []
   }
   const [picked, setPicked] = createSignal<string[]>()
-  const chosen = () => picked() ?? held().map((h) => h.server.id)
+  const chosen = () => stillThere(picked() ?? held().map((h) => h.server.id))
   const handOver = async (t: string, chosen: string[], own: string[]) => {
     for (const server of chosen.filter((id) => !own.includes(id))) await giveMcp(server, { thread: t }, true)
     for (const server of own.filter((id) => !chosen.includes(id))) await giveMcp(server, { thread: t }, false)

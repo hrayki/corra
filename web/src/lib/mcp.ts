@@ -33,6 +33,8 @@ export const receiveMcp = (servers: McpServerInfo[]) => saved.set(servers)
 
 export const mcpServer = (id: string) => mcpServers()?.find((s) => s.id === id)
 
+export const stillThere = (ids: string[]) => (mcpServers() ? ids.filter(mcpServer) : ids)
+
 export const mcpNamed = (name: string) => mcpServers()?.find((s) => s.name === name)
 
 export const shortAddress = (url: string) => url.replace(/^https:\/\//, '').replace(/\/$/, '')
@@ -79,7 +81,9 @@ export function mcpTrouble(s: McpServerInfo): string | undefined {
 
 export const mcpWaitingForYou = () => (mcpServers() ?? []).filter((s) => needsTheUser(s.state))
 
-export const lookAtMcp = (url: string) => call({ op: 'look_mcp', url })
+export const lookAtMcp = (at: Omit<CallOf<'look_mcp'>, 'op'>) => call({ op: 'look_mcp', ...at })
+
+export const askMcp = () => saved.ask()
 
 export async function addMcp(server: Omit<CallOf<'add_mcp'>, 'op'>) {
   const added = await call({ op: 'add_mcp', ...server })

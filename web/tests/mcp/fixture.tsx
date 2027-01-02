@@ -6,6 +6,7 @@ import { route } from '../../src/lib/nav'
 import { setState } from '../../src/lib/state'
 import type { TurnView } from '../../src/lib/timeline'
 import type { AskedForm } from '../../src/proto/AskedForm'
+import type { McpServerInfo } from '../../src/proto/McpServerInfo'
 import type { Project } from '../../src/proto/Project'
 import type { Thread } from '../../src/proto/Thread'
 import { ManagerPage } from '../../src/ui/ManagerPage'
@@ -16,10 +17,12 @@ import { servers } from './servers'
 
 declare global {
   interface Window {
+    nowIs: (id: string, change: Partial<McpServerInfo>) => void
     signedIn: () => void
   }
 }
 
+window.nowIs = (id, change) => receiveMcp(servers().map((s) => (s.id === id ? { ...s, ...change } : s)))
 window.signedIn = () => receiveMcp(servers().map((s) => ({ ...s, state: { kind: 'fine' } })))
 
 const project = (id: string, name: string, trusted = false): Project => ({

@@ -86,6 +86,17 @@ test('a new manager starts where it was told to, under its name, and the message
     await page.waitForFunction(() => location.hash === '#/t/c5')
   }))
 
+test('a server removed after it was picked leaves the new manager without it', () =>
+  at('#/new-manager', async (page) => {
+    await pick(page, 'MCP servers', 'tideboard')
+    await page.getByRole('button', { name: 'MCP servers' }).getByText('tideboard').waitFor()
+    await page.evaluate(() => window.noServers())
+    await page.getByRole('button', { name: 'MCP servers' }).getByText('No MCP servers').waitFor()
+    await page.locator('[data-composer]').fill('Look after my mail')
+    await press(page, 'Start')
+    assert.deepEqual((await sent(page, 'create_manager')).mcp, [])
+  }))
+
 test('a home never shows as a project, and a manager only among the managers', () =>
   at('#/new', async (page) => {
     await press(page, 'Project')

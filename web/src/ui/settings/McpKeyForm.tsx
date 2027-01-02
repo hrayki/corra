@@ -1,4 +1,4 @@
-import { Match, Show, Switch, createSignal, onCleanup, untrack, type JSX } from 'solid-js'
+import { For, Match, Show, Switch, createSignal, onCleanup, untrack, type JSX } from 'solid-js'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import Check from 'lucide-solid/icons/check'
 import Copy from '~glyph/copy-simple'
@@ -28,13 +28,14 @@ export function Alert(props: { text: string }) {
 export function KeyForm(props: {
   url: string
   found: McpFound
+  start?: McpNeeds
   add?: boolean
   act: Action
   go: (key: McpKey, signIn?: boolean) => Promise<unknown>
   close: () => void
   children?: JSX.Element
 }) {
-  const [needs, setNeeds] = createSignal<McpNeeds>(untrack(() => props.found.needs))
+  const [needs, setNeeds] = createSignal<McpNeeds>(untrack(() => props.start ?? props.found.needs))
   const [token, setToken] = createSignal('')
   const [header, setHeader] = createSignal<string>()
   const [app, setApp] = createSignal({ id: '', secret: '' })
@@ -55,6 +56,17 @@ export function KeyForm(props: {
       case 'client':
         return { kind: 'browser', client: { id: app().id.trim(), secret: app().secret.trim() || undefined } }
     }
+  }
+  const ways = (): { to: McpNeeds; label: string }[] => {
+    const { needs: named, can_sign_in } = props.found
+    const own = named === 'client' || props.start === 'client'
+    return [
+      ...(named === 'nothing' ? [{ to: named, label: 'Use no sign-in' }] : []),
+      ...(can_sign_in || named === 'sign_in' || own
+        ? [{ to: own ? ('client' as const) : ('sign_in' as const), label: 'Sign in instead' }]
+        : []),
+      { to: 'token' as const, label: 'Use a token' },
+    ].filter((way) => way.to !== needs())
   }
   const browser = () => needs() === 'sign_in' || needs() === 'client'
   const send = () => {
@@ -154,23 +166,18 @@ export function KeyForm(props: {
             <ArrowUpRight size={13} />
           </Show>
         </Btn>
-        <Show when={needs() === 'nothing' && props.found.can_sign_in}>
-          <Btn small class="max-md:h-10" onClick={() => setNeeds('sign_in')}>
-            Sign in anyway
-          </Btn>
-        </Show>
         <Btn small kind="ghost" class="max-md:h-10" onClick={props.close}>
           Cancel
         </Btn>
-        <span class="ml-auto flex">
-          <Show
-            when={needs() === 'token'}
-            fallback={
-              <Btn small kind="ghost" class="max-md:h-10" onClick={() => setNeeds('token')}>
-                Use a token
+        <span class="ml-auto flex flex-wrap justify-end">
+          <For each={ways()}>
+            {(way) => (
+              <Btn small kind="ghost" class="max-md:h-10" onClick={() => setNeeds(way.to)}>
+                {way.label}
               </Btn>
-            }
-          >
+            )}
+          </For>
+          <Show when={needs() === 'token'}>
             <Btn small kind="ghost" class="max-md:h-10" onClick={() => setHeader(header() === undefined ? '' : undefined)}>
               {header() === undefined ? 'Use another header' : 'Use the usual header'}
             </Btn>

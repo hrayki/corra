@@ -8,6 +8,8 @@ const server = (id: string, name: string, more: Partial<McpServerInfo> = {}): Mc
   signed_in_at: 1,
   answered_at: 2,
   state: { kind: 'fine' },
+  signing_in: false,
+  url_hidden: false,
   projects: [],
   threads: [],
   tools: [],
@@ -25,4 +27,10 @@ export const servers = () => [
   server('s2', 'ledger', { state: { kind: 'sign_in', since: 5 }, projects: ['p1'] }),
   server('s3', 'quarry', { sign_in: 'token', state: { kind: 'token', since: 5 } }),
   server('s4', 'lanternfish', { sign_in: 'none', state: { kind: 'away', since: 5, why: 'the server answered HTTP 502' } }),
+  server('s5', 'parcel', { sign_in: 'none', signed_in_at: undefined, state: { kind: 'sign_in', since: 5 } }),
+  server('s6', 'soundings', {
+    url: 'https://soundings.test/mcp?key=[hidden]',
+    url_hidden: true,
+    wants_more: { since: 5, scopes: ['write'] },
+  }),
 ]

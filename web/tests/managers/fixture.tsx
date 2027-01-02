@@ -3,6 +3,7 @@ import { Match, Switch } from 'solid-js'
 import { render } from 'solid-js/web'
 import { blankHarness } from '../../src/lib/harness'
 import { openMove } from '../../src/lib/dialogs'
+import { receiveMcp } from '../../src/lib/mcp'
 import { route } from '../../src/lib/nav'
 import { setState, state } from '../../src/lib/state'
 import type { Machine } from '../../src/proto/Machine'
@@ -20,6 +21,7 @@ import type { TurnView } from '../../src/lib/timeline'
 declare global {
   interface Window {
     openMove: (thread: string) => void
+    noServers: () => void
   }
 }
 
@@ -124,6 +126,7 @@ const fromLead: TurnView = {
   ended: 2000,
 }
 
+window.noServers = () => receiveMcp([])
 window.openMove = (id) => openMove(state.threads[id])
 
 const id = () => (route() as { id: string }).id

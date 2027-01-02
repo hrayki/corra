@@ -130,6 +130,28 @@ export const SERVERS = [
     sign_in: "browser",
     trouble: { kind: "sign_in" },
     since: 2 * MIN,
+    failed: "you said no there",
+  },
+  {
+    n: 10,
+    name: "soundings",
+    url: "https://soundings.example/mcp?key=[hidden]",
+    sign_in: "browser",
+    signed: 5 * DAY,
+    wants: ["charts.write"],
+    tools: [
+      reads("find_chart", "Finds the chart of a place"),
+      writes("correct_chart", "Corrects a depth on a chart"),
+    ],
+    projects: [1],
+  },
+  {
+    n: 11,
+    name: "moorings",
+    url: "https://moorings.example/mcp",
+    sign_in: "none",
+    trouble: { kind: "sign_in" },
+    since: 6 * MIN,
   },
 ];
 
@@ -450,7 +472,7 @@ export const SERVER_THREADS: SeedThread[] = [
 
 export function putServers(db, stateDir: string, now: number) {
   const put = db.prepare(
-    "INSERT INTO mcp_servers (id, name, url, sign_in, key, client_id, signed_in_at, lists, answered_at, trouble) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO mcp_servers (id, name, url, sign_in, key, client_id, signed_in_at, lists, answered_at, trouble, sign_in_failed, wants_more) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
   for (const s of SERVERS) {
     const sid = id("e", s.n);
@@ -467,6 +489,8 @@ export function putServers(db, stateDir: string, now: number) {
       lists ? JSON.stringify(lists) : null,
       lists ? now - (s.answered ?? 6 * MIN) : null,
       s.trouble ? JSON.stringify({ ...s.trouble, since: now - s.since! }) : null,
+      s.failed ?? null,
+      s.wants ? JSON.stringify({ since: now - 30 * MIN, scopes: s.wants }) : null,
     );
     for (const name of s.off ?? [])
       db.prepare("INSERT INTO mcp_tools_off (server, tool) VALUES (?, ?)").run(sid, name);

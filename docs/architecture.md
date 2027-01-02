@@ -1015,8 +1015,15 @@ thread gets its project's servers, and its details show the ones it has of its o
 
 A sign-in opens its tab in the click itself (`lib/mcpsignin.ts`) and sends it to the address once the hub has one, since
 a browser blocks a tab that opens later. It ends in that other tab, so the app waits for the hub's next `mcp_servers`.
+The app offers that address again only while `signing_in` says it still works, and **Cancel** goes back to a fresh start.
 When a server needs you, its button is on its row in Settings, on the pages that have it, and under the last turn of each
-thread that has it and has worked since (`SignInLines.tsx`).
+thread that has it and has worked since (`SignInLines.tsx`). A server with `wants_more` works, so it gets a quiet "Sign
+in for more" in Settings and nothing elsewhere.
+
+**Change** beside Sign-in works in every state: it looks at the server again by its id and offers each way in it found,
+and a token always, also when the look failed. An address with `url_hidden` is never sent back: its field starts empty.
+What the app keeps by a server's id, like the choice in New manager, goes through `stillThere`, which drops the ones that
+were removed.
 
 A question with a `form` gets its own card (`ServerQuestion.tsx`): a field for each kind, or an address you open. Corra
 can't see when you're done on that page, so you say so.
