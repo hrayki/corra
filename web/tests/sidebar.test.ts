@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser, Page } from 'playwright'
+import type { Browser, Locator, Page } from 'playwright'
 
 const web = path.resolve(import.meta.dirname, '..')
 let server: ViteDevServer
@@ -53,6 +53,55 @@ test('opening a thread low in a scrolled sidebar keeps the sidebar where it was 
     await context.close()
   }
 })
+
+const inSidebar = async (width: number, run: (page: Page, rows: Locator) => Promise<void>) => {
+  const page = await browser.newPage({ viewport: { width, height: 560 } })
+  try {
+    await page.goto(`${base}tests/sidebar/index.html`)
+    const rows = page.locator('nav a[href^="#/t/"]')
+    await rows.first().waitFor()
+    await run(page, rows)
+  } finally {
+    await page.close()
+  }
+}
+
+test('a right-click menu has a corner at the pointer and stays in the window', () =>
+  inSidebar(300, async (page, rows) => {
+    const clickable = () =>
+      rows.evaluateAll((all) =>
+        all.flatMap((el) => {
+          const r = el.getBoundingClientRect()
+          const [x, y] = [Math.round(r.right - 10), Math.round(r.bottom - 4)]
+          return el.contains(document.elementFromPoint(x, y)) ? [{ x, y }] : []
+        }),
+      )
+    const opensAt = async ({ x, y }: { x: number; y: number }, goes: 'down' | 'up') => {
+      await page.mouse.click(x, y, { button: 'right' })
+      const menu = page.getByRole('menu')
+      const [, top, right, bottom] = await menu.evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        return [r.left, r.top, r.right, r.bottom].map(Math.round)
+      })
+      assert.deepEqual([right, goes === 'down' ? top : bottom], [x, y])
+      await page.keyboard.press('Escape')
+      await menu.waitFor({ state: 'detached' })
+    }
+    await opensAt((await clickable()).at(0)!, 'down')
+    await page.locator('nav').evaluate((el) => (el.scrollTop = el.scrollHeight))
+    await opensAt((await clickable()).at(-1)!, 'up')
+  }))
+
+test('Rename opens where the thread was clicked', () =>
+  inSidebar(1000, async (page, rows) => {
+    const row = (await rows.first().boundingBox())!
+    const [x, y] = [row.x + 40, row.y + 10].map(Math.round)
+    await page.mouse.click(x, y, { button: 'right' })
+    await page.getByRole('menuitem', { name: 'Rename' }).click()
+    const dialog = (await page.getByRole('dialog', { name: 'Rename thread' }).boundingBox())!
+    assert.equal(Math.round(dialog.x), x)
+    assert.ok(dialog.y > y && dialog.y < y + 20, `it opened ${dialog.y - y}px below the pointer`)
+  }))
 
 const holdCtrl = (page: Page) =>
   page.evaluate(() =>

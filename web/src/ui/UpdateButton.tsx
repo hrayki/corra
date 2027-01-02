@@ -1,10 +1,11 @@
-import { Show, createEffect, createSignal, onCleanup, type JSX } from 'solid-js'
+import { Show, createEffect, createSignal, onCleanup } from 'solid-js'
 import CircleArrowUp from '~glyph/arrow-circle-up'
 import ArrowUpRight from 'lucide-solid/icons/arrow-up-right'
 import RefreshCw from '~glyph/arrows-clockwise'
 import Check from 'lucide-solid/icons/check'
 import { state } from '../lib/state'
-import { pushToast } from '../lib/toast'
+import { spotOf } from '../lib/spot'
+import { toastHere } from '../lib/toast'
 import { named, versionName } from '../lib/hubversion'
 import { desktop } from '../lib/bridge'
 import { desktopUpdate, desktopUpdateReady } from '../lib/desktop'
@@ -20,7 +21,6 @@ import { Popup } from './Popup'
 export function UpdateButton() {
   const [open, setOpen] = createSignal(false)
   const [error, setError] = createSignal('')
-  const [pos, setPos] = createSignal({ x: 0, y: 0, h: 0 })
   const [desktopBusy, setDesktopBusy] = createSignal(false)
   const [hubConfirm, setHubConfirm] = createSignal(false)
   let btn!: HTMLButtonElement
@@ -60,6 +60,7 @@ export function UpdateButton() {
   const checkNow = async () => {
     if (checking()) return
     const listed = open()
+    const tell = toastHere()
     setChecking(true)
     setChecked(false)
     setCurrent(false)
@@ -67,13 +68,13 @@ export function UpdateButton() {
       const got = await checkForUpdates(state.hubUpdate !== null)
       setChecked(!got.error)
       if (got.error && (listed || !got.found)) {
-        failed(`Couldn't check for updates: ${got.error}`)
+        failed(`Couldn't check for updates: ${got.error}`, tell)
       } else if (got.found) {
         setFound(!listed)
       } else {
         close()
         setCurrent(true)
-        pushToast('Corra is up to date.', 'info')
+        tell('Corra is up to date.', 'info')
         clearTimeout(quiet)
         quiet = window.setTimeout(() => setCurrent(false), 3000)
       }
@@ -95,26 +96,27 @@ export function UpdateButton() {
     return going() ? `Updating to ${named(going()!.to)}` : when ? `Hub update available · released ${when}` : 'Update available'
   }
 
-  const failed = (message: string) => {
+  const failed = (message: string, tell = toastHere()) => {
     setError(message)
-    if (!open()) pushToast(message)
+    if (!open()) tell(message)
   }
 
-  const installApp = async () => {
+  const installApp = async (tell = toastHere()) => {
     const next = await desk()!.updates.install()
-    if (next.status === 'failed' && !open()) pushToast(`Couldn't update the desktop app. ${next.error ?? ''}`.trim())
+    if (next.status === 'failed' && !open()) tell(`Couldn't update the desktop app. ${next.error ?? ''}`.trim())
     if (next.status === 'error' && next.error) throw new Error(next.error)
   }
 
-  const start = async (steps: (() => Promise<void>)[]) => {
+  const start = async (steps: ((tell?: ReturnType<typeof toastHere>) => Promise<void>)[]) => {
     if (desktopBusy()) return
     setError('')
     setDesktopBusy(true)
+    const tell = toastHere()
     try {
-      for (const step of steps) await step()
+      for (const step of steps) await step(tell)
     } catch (e) {
       setError(errorText(e))
-      pushToast(errorText(e))
+      tell(errorText(e))
     } finally {
       setDesktopBusy(false)
     }
@@ -127,8 +129,6 @@ export function UpdateButton() {
     setError('')
     setChecked(false)
     setHubConfirm(false)
-    const r = btn.getBoundingClientRect()
-    setPos({ x: r.left, y: r.top, h: r.height })
     setOpen(true)
   }
   const toggle = () => {
@@ -142,19 +142,6 @@ export function UpdateButton() {
       if (!open()) show()
     }
   })
-  const style = (): JSX.CSSProperties => {
-    const p = pos()
-    const vw = window.innerWidth
-    const vh = window.innerHeight
-    const width = Math.min(356, vw - 16)
-    const below = p.y + p.h / 2 < vh / 2
-    return {
-      position: 'fixed',
-      ...(below ? { top: `${p.y + p.h + 6}px` } : { bottom: `${vh - p.y + 6}px` }),
-      left: `${Math.max(8, Math.min(p.x, vw - width - 8))}px`,
-      width: `${width}px`,
-    }
-  }
 
   const deskProgressLabel = () => {
     const s = deskState()?.status
@@ -210,7 +197,7 @@ export function UpdateButton() {
         </Show>
       </button>
       <Show when={open()}>
-        <Popup label="Updates" style={style()} class="max-h-[min(34rem,calc(100dvh-5rem))] p-4" close={close}>
+        <Popup label="Updates" at={spotOf(btn)} width={356} class="p-4" close={close}>
           <div class="flex items-center gap-1.5 text-[11.5px] text-faint">
             <span class="flex-1 font-medium">{updateCount() > 1 ? `${updateCount()} updates available` : 'Update available'}</span>
             <span role="status">{checking() ? 'Checking…' : checked() ? 'Checked just now' : ''}</span>

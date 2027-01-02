@@ -3,7 +3,7 @@ import KeyRound from '~glyph/key'
 import { allowedNow, nameOf } from '../lib/access'
 import { clock } from '../lib/format'
 import { closes } from '../lib/nav'
-import { endOf } from '../lib/popover'
+import { spotOf } from '../lib/spot'
 import { state } from '../lib/state'
 import { Popup } from './Popup'
 import type { AccessAsk } from '../proto/AccessAsk'
@@ -37,18 +37,12 @@ export function AccessMark(props: { thread: string; class: string }) {
       .flatMap((c) => c.ask.things.map(nameOf))
       .join(', ')}`
   const [open, setOpen] = createSignal(false)
-  const [at, setAt] = createSignal(new DOMRect())
   let button!: HTMLButtonElement
   const close = () => setOpen(false)
   closes(open, close)
   createEffect(() => {
     if (!allowed().length) close()
   })
-  const toggle = () => {
-    if (open()) return close()
-    setAt(button.getBoundingClientRect())
-    setOpen(true)
-  }
   return (
     <Show when={allowed().length}>
       <button
@@ -61,13 +55,13 @@ export function AccessMark(props: { thread: string; class: string }) {
         aria-expanded={open()}
         aria-label={label()}
         title={label()}
-        onClick={toggle}
+        onClick={() => setOpen(!open())}
       >
         <KeyRound size={13} class="shrink-0" />
         <Show when={count() > 1}>{count()}</Show>
       </button>
       <Show when={open()}>
-        <Popup label="What this thread may use for now" style={endOf(at(), 340)} safe close={close}>
+        <Popup label="What this thread may use for now" at={spotOf(button)} width={340} align="end" safe close={close}>
           <ul>
             <For each={ids()}>
               {(id) => <Show when={allowed().find((c) => c.request === id)}>{(card) => <Row thread={props.thread} card={card()} />}</Show>}

@@ -1,7 +1,7 @@
 import { createStore } from 'solid-js/store'
 import { desktop, type Downloading } from './bridge'
 import { call } from './transport'
-import { pushToast } from './toast'
+import { pushToast, toastHere } from './toast'
 import { errorText } from './action'
 import { bytes, duration } from './format'
 import { threadMachine } from './machines'
@@ -96,6 +96,7 @@ export async function download(thread: string, path: string, name = path.split('
   const k = key(thread, path)
   if (starting[k] || saved[k]?.status === 'running') return
   setStarting(k, { thread, path, name })
+  const tell = toastHere()
   const mine = starting[k]
   try {
     const { url } = await call({ op: 'prepare_download', thread, path })
@@ -112,7 +113,7 @@ export async function download(thread: string, path: string, name = path.split('
     a.click()
     a.remove()
   } catch (e) {
-    if (starting[k] === mine) pushToast(errorText(e))
+    if (starting[k] === mine) tell(errorText(e))
   } finally {
     if (starting[k] === mine) setStarting(k, undefined)
   }
@@ -121,14 +122,16 @@ export async function download(thread: string, path: string, name = path.split('
 export function cancelDownload(thread: string, path: string) {
   const k = key(thread, path)
   setStarting(k, undefined)
-  void app?.cancel(k).catch((e) => pushToast(errorText(e)))
+  const tell = toastHere()
+  void app?.cancel(k).catch((e) => tell(errorText(e)))
 }
 
 async function reveal(how: 'open' | 'show', thread: string, path: string) {
   if (!app) return
+  const tell = toastHere()
   const file = onThisComputer(thread) ? { path } : { id: key(thread, path) }
   const problem = await app[how](file).catch(errorText)
-  if (problem) pushToast(problem)
+  if (problem) tell(problem)
 }
 
 export const openFile = (thread: string, path: string) => reveal('open', thread, path)

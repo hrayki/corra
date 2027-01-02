@@ -14,6 +14,7 @@ import { MAIN, seatIn, seatsOf, type Seat } from '../lib/accounts'
 import { SeatIcon } from './icons'
 import { Menu, type MenuItem } from './menus'
 
+const SIZE = { w: 480, h: 352 }
 const BYPASS = new Set(['bypassPermissions', 'bypassEverything'])
 
 const quiet =
@@ -54,6 +55,11 @@ export function SettingsPickers(props: {
   const seat = createMemo(() => seatIn(seatsOf(state.harnesses, state.accounts), agent(), props.settings))
   const [looking, setLooking] = createSignal<Seat>()
   const shown = () => looking() ?? seat()
+  const [steady, setSteady] = createSignal(true)
+  const opens = () => {
+    setLooking(undefined)
+    setSteady(seats().length > 1 || !state.choices.some((c) => c.agent === agent()))
+  }
   const same = () => shown().agent === agent() && shown().account === seat().account
   const there = createMemo(() => offered(state.choices, shown().agent, props.machine))
   const wanted = createMemo((): AgentSettings => {
@@ -175,7 +181,8 @@ export function SettingsPickers(props: {
         side="top"
         align="end"
         class={`${quiet} min-w-0`}
-        onOpen={() => setLooking(undefined)}
+        onOpen={opens}
+        size={steady() ? SIZE : undefined}
         rail={
           seats().length > 1
             ? seats().map((x) => ({

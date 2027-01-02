@@ -1,4 +1,4 @@
-import { Show, Suspense, createMemo, createSignal, lazy, onMount, type JSX } from 'solid-js'
+import { Show, Suspense, createMemo, createSignal, lazy, onMount } from 'solid-js'
 import Gauge from '~glyph/gauge'
 import { hubConnected, loaded, state } from '../lib/state'
 import type { AgentKind } from '../proto/AgentKind'
@@ -8,6 +8,7 @@ import { MAIN, seatsOf } from '../lib/accounts'
 import { useAction } from '../lib/action'
 import { closes } from '../lib/nav'
 import { now } from '../lib/now'
+import { spotOf } from '../lib/spot'
 import { lazyPart } from '../lib/version'
 import { Popup } from './Popup'
 import type { Limits } from './UsageLimits'
@@ -23,7 +24,6 @@ export function UsageMeter() {
   })
   const [open, setOpen] = createSignal(false)
   const refreshing = useAction()
-  const [pos, setPos] = createSignal({ x: 0, y: 0, w: 0, h: 0 })
   let btn!: HTMLButtonElement
 
   const rows = createMemo((): Limits[] => {
@@ -48,23 +48,8 @@ export function UsageMeter() {
 
   const toggle = () => {
     if (open()) return close()
-    const r = btn.getBoundingClientRect()
-    setPos({ x: r.left, y: r.top, w: r.width, h: r.height })
     setOpen(true)
     void refreshing.run(refreshUsage)
-  }
-
-  const style = (): JSX.CSSProperties => {
-    const p = pos()
-    const vw = window.innerWidth
-    const width = Math.min(348, vw - 16)
-    const left = Math.max(8, Math.min(p.x, vw - width - 8))
-    return {
-      position: 'fixed',
-      top: `${p.y + p.h + 6}px`,
-      left: `${left}px`,
-      width: `${width}px`,
-    }
   }
 
   return (
@@ -90,7 +75,7 @@ export function UsageMeter() {
         </button>
 
         <Show when={open()}>
-          <Popup label="Usage limits" style={style()} class="max-h-[80vh] px-4 py-1.5" close={close}>
+          <Popup label="Usage limits" at={spotOf(btn)} width={348} class="px-4 py-1.5" close={close}>
             <Suspense>
               <UsageLimits rows={rows()} now={now()} />
             </Suspense>

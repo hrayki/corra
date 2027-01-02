@@ -1,4 +1,5 @@
 import { watchKeys } from './keymap'
+import { toasts } from './toast'
 
 const tip = document.createElement('div')
 tip.setAttribute('role', 'tooltip')
@@ -41,7 +42,7 @@ function show(el: HTMLElement, delay: number) {
   clearTimeout(timer)
   target = el
   timer = window.setTimeout(() => {
-    if (target !== el || !el.isConnected) return
+    if (target !== el || !el.isConnected || toasts().some((t) => t.at?.el === el)) return
     tip.textContent = text
     tip.style.opacity = '0'
     tip.style.top = '-1000px'

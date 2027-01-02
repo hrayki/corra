@@ -4,7 +4,8 @@ import path from 'node:path'
 import { createServer } from 'vite'
 import { chromium } from 'playwright'
 import type { ViteDevServer } from 'vite'
-import type { Browser, Page, Route } from 'playwright'
+import type { Browser, Locator, Page, Route } from 'playwright'
+import type { StateMessage } from '../src/lib/model.ts'
 import type { Dictated } from '../src/proto/Dictated.ts'
 import type { JsonValue } from '../src/proto/serde_json/JsonValue.ts'
 import { refusing, says, sent, unsent } from './hub.ts'
@@ -658,6 +659,58 @@ test('a thread takes another model or another agent, and the hub remembers the p
     assert.deepEqual(await sent(page, 'switch_agent'), { op: 'switch_agent', thread: 'a', agent: 'codex', settings })
     assert.deepEqual(await sent(page, 'set_pick'), { op: 'set_pick', agent: 'codex', settings })
     await page.getByRole('alert').waitFor({ state: 'detached' })
+  }))
+
+const edges = (el: Locator) =>
+  el.evaluate((e) => {
+    const r = e.getBoundingClientRect()
+    return [r.left, r.top, r.right, r.bottom]
+  })
+
+test('the model menu keeps its size and place whichever agent is looked at, also when models arrive late', () =>
+  onThread('a', async (page) => {
+    const list = (agent: string, count: number) => ({
+      agent,
+      version: '1',
+      modes: [],
+      models: Array.from({ length: count }, (_, i) => ({
+        id: `${agent}${i}`,
+        name: `${agent} ${i}`,
+        hint: 'For long work across many files',
+      })),
+    })
+    const arrives = (...choices: ReturnType<typeof list>[]) => says(page, { t: 'choices', choices } as StateMessage)
+    await arrives()
+    await page.getByRole('button', { name: 'Model and effort' }).click()
+    const menu = page.getByRole('menu')
+    const agent = (name: string) => menu.getByRole('button', { name })
+    const look = async () => [await edges(menu), await edges(agent('Claude Code')), await edges(agent('Codex'))]
+    const before = await look()
+    await arrives(list('claude', 2), list('codex', 40))
+    await menu.getByRole('menuitem', { name: 'claude 1' }).waitFor()
+    assert.deepEqual(await look(), before)
+    await agent('Codex').click()
+    await menu.getByRole('menuitem', { name: 'codex 39' }).waitFor()
+    assert.deepEqual(await look(), before)
+  }))
+
+test('what a click led to is said beside it, and stays in sight when the button goes', () =>
+  onThread('a', async (page) => {
+    const reminders = (items: JsonValue[]) => says(page, { t: 'status', thread: 'a', status: { reminders: items } } as StateMessage)
+    await reminders([{ id: 'r1', at: Date.now() + 3_600_000, message: 'Look at the build' }])
+    const cancel = page.getByRole('button', { name: 'Cancel reminder' })
+    await refusing(page, 'cancel_reminder', async (why) => {
+      await cancel.click()
+      const said = page.getByText(why)
+      await said.waitFor()
+      const [left, top, right, bottom] = await edges(cancel)
+      const [x0, y0, x1, y1] = await edges(said)
+      const apart = Math.max(x0 - right, left - x1, y0 - bottom, top - y1)
+      assert.ok(apart > 0 && apart < 40, `the answer is ${apart}px from its button`)
+      await reminders([])
+      await cancel.waitFor({ state: 'detached' })
+      assert.deepEqual(await edges(said), [x0, y0, x1, y1])
+    })
   }))
 
 test('a discarded dictation stops at the hub, and Undo brings its words back', () =>

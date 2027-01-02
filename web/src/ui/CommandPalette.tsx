@@ -10,6 +10,7 @@ import PanelLeft from '~glyph/sidebar-simple'
 import Trash from '~glyph/trash'
 import X from 'lucide-solid/icons/x'
 import { kin, listedStatus, listedWord, starterOf } from '../lib/lists'
+import { from } from '../lib/spot'
 import { state, threadHarness } from '../lib/state'
 import { paletteOpen, setPaletteOpen } from '../lib/dialogs'
 import { projectLabel } from '../lib/machines'
@@ -272,7 +273,7 @@ export function CommandPalette(props: { initial: () => string }) {
     const target = entries().get(id)
     if (!target || target.disabled) return
     setPaletteOpen(false)
-    target.run()
+    from(undefined, target.run)
   }
 
   const enter = () => {

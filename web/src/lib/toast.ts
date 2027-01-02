@@ -1,4 +1,5 @@
 import { createSignal } from 'solid-js'
+import { spot, type Spot } from './spot'
 
 export type ToastItem = {
   id: number
@@ -6,6 +7,7 @@ export type ToastItem = {
   message: string
   undo?: () => void
   of?: string
+  at?: Spot
 }
 
 const SHOWN_MS = { error: 6000, info: 3500, undo: 8000 }
@@ -17,9 +19,10 @@ const over = new Set<number>()
 
 export { toasts }
 
-export function pushToast(message: string, tone: 'error' | 'info' = 'error', undo?: () => void, of?: string) {
+export function pushToast(message: string, tone: 'error' | 'info' = 'error', undo?: () => void, of?: string, at = spot()) {
   const id = nextToast++
-  setToasts((list) => [...list.slice(-3), { id, tone, message, undo, of }])
+  const settled = (t: ToastItem) => (at && t.at && t.at.el !== at.el ? { ...t, at: undefined } : t)
+  setToasts((list) => [...list.slice(-3).map(settled), { id, tone, message, undo, of, at }])
   window.setTimeout(
     () => {
       if (held.has(id)) over.add(id)
@@ -27,6 +30,11 @@ export function pushToast(message: string, tone: 'error' | 'info' = 'error', und
     },
     SHOWN_MS[undo ? 'undo' : tone],
   )
+}
+
+export function toastHere() {
+  const at = spot()
+  return (message: string, tone?: 'error' | 'info') => pushToast(message, tone, undefined, undefined, at)
 }
 
 export function holdToast(id: number, hold: boolean) {

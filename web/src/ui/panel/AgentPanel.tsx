@@ -7,7 +7,7 @@ import { TurnBlock } from '../Timeline'
 import { Face, stateLine, stats, useLiveClock, who } from '../Agents'
 import { Btn } from '../controls'
 import { errorText } from '../../lib/action'
-import { pushToast } from '../../lib/toast'
+import { toastHere } from '../../lib/toast'
 
 export function AgentPanel(props: { thread: string; tool: string; cwd?: string }) {
   const found = createMemo(() => findCall(state.views[props.thread], props.tool))
@@ -60,9 +60,10 @@ export function AgentPanel(props: { thread: string; tool: string; cwd?: string }
   const [stopping, setStopping] = createSignal(false)
   const stop = () => {
     setStopping(true)
+    const tell = toastHere()
     void call({ op: 'stop_agent', thread: props.thread, tool: props.tool }).catch((e) => {
       setStopping(false)
-      pushToast(errorText(e))
+      tell(errorText(e))
     })
   }
   return (

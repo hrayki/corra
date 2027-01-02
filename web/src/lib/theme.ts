@@ -1,7 +1,7 @@
 import { createSignal } from 'solid-js'
 import { prefs, type ThemeChoice } from './prefs'
 import { desktop } from './bridge'
-import { pushToast } from './toast'
+import { toastHere } from './toast'
 import { omarchyName, omarchyTokens, type OmarchyTheme } from './omarchy'
 import { boxed } from './boxed'
 import { isShelfTheme, themeFile, type ShelfTheme, type SwatchColours, type Theme, type ThemeMode } from '../themes'
@@ -137,9 +137,10 @@ export async function pickTheme(id: string): Promise<void> {
 }
 
 export function putOn(t: Theme) {
+  const tell = toastHere()
   pickTheme(t.id).catch((e) => {
     console.warn(`couldn't put on the ${t.id} theme`, e)
-    pushToast(`Couldn't download the ${t.name} theme.`)
+    tell(`Couldn't download the ${t.name} theme.`)
   })
 }
 

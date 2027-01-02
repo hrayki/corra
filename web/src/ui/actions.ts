@@ -5,10 +5,11 @@ import { nowhereToRun } from '../lib/machines'
 import { startedBy } from '../lib/nested'
 import { holdsTurn } from '../lib/status'
 import type { MenuItem } from './menus'
-import { openRename, setMoving, setSettling } from '../lib/dialogs'
+import { openMove, openRename, openSettle } from '../lib/dialogs'
+import { from, spot } from '../lib/spot'
 import { go, goUp, route } from '../lib/nav'
 import { errorText } from '../lib/action'
-import { pushToast } from '../lib/toast'
+import { pushToast, toastHere } from '../lib/toast'
 import { changeThread, forkThread } from '../lib/changeThread'
 
 type Act = Exclude<MenuItem, string | { heading: string }>
@@ -22,7 +23,10 @@ export const canMove = (t: Thread) =>
   (!t.nested || !state.projects[t.project]) && Object.keys(state.projects).some((id) => id !== t.project)
 
 export function threadActs(t: Thread, onError: (message: string) => void): ThreadActs {
-  const run = (p: Promise<unknown>) => void p.catch((e) => onError(errorText(e)))
+  const run = (p: Promise<unknown>) => {
+    const at = spot()
+    p.catch((e) => from(at, () => onError(errorText(e))))
+  }
   const rename: Act = { label: 'Rename', onSelect: () => openRename(t) }
   if (t.hidden_at) {
     const restore = () => run(changeThread(t.id, { hidden: false }))
@@ -36,7 +40,7 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
       disabled: !!t.settled_at && !!nowhereToRun(t),
       onSelect: () => {
         const working = t.settled_at ? 0 : childrenAtWork(t)
-        if (working) setSettling({ thread: t, working })
+        if (working) openSettle(t, working)
         else run(changeThread(t.id, { settled: !t.settled_at }))
       },
     },
@@ -60,7 +64,7 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
           label: 'Move to project…',
           hint: holdsTurn(t.status) ? "once it's done" : '',
           disabled: holdsTurn(t.status),
-          onSelect: () => setMoving(t),
+          onSelect: () => openMove(t),
         }
       : undefined,
     trash: {
@@ -70,7 +74,8 @@ export function threadActs(t: Thread, onError: (message: string) => void): Threa
         const { id } = t
         const r = route()
         const open = r.kind === 'thread' && r.id === id
-        const failed = (e: unknown) => pushToast(errorText(e))
+        const tell = toastHere()
+        const failed = (e: unknown) => tell(errorText(e))
         changeThread(id, { hidden: true }).catch(failed)
         if (open) goUp({ kind: 'home' })
         pushToast(

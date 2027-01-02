@@ -16,7 +16,7 @@ import { Btn } from './controls'
 import { AgentMark, Doing } from './agentmark'
 import { href } from '../lib/route'
 import { errorText } from '../lib/action'
-import { pushToast } from '../lib/toast'
+import { toastHere } from '../lib/toast'
 
 export function useLiveClock(active: () => boolean) {
   const [now, setNow] = createSignal(Date.now())
@@ -158,7 +158,10 @@ export function RunningTasks(props: { thread: string; cwd?: string }) {
                 <Btn
                   small
                   kind="ghost"
-                  onClick={() => call({ op: 'stop_agent', thread: props.thread, tool: r.work.id }).catch((e) => pushToast(errorText(e)))}
+                  onClick={() => {
+                    const tell = toastHere()
+                    return call({ op: 'stop_agent', thread: props.thread, tool: r.work.id }).catch((e) => tell(errorText(e)))
+                  }}
                 >
                   Stop
                 </Btn>

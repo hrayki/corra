@@ -1,6 +1,8 @@
-import { For, Index, Show, createEffect, createSignal, on, onCleanup, untrack, type JSX } from 'solid-js'
+import { For, Index, Match, Show, Switch, createEffect, createSignal, on, onCleanup, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import { closes } from '../lib/nav'
+import { atPointer } from '../lib/popover'
+import { boxOf, from, spotAt, spotOf, type Box, type Spot } from '../lib/spot'
 
 export type MenuItem =
   | {
@@ -22,21 +24,72 @@ export type MenuItem =
 
 export type RailItem = { label: string; icon: JSX.Element; shown: boolean; current: boolean; onSelect: () => void }
 
-type Box = { x: number; y: number; w: number; h: number }
-
-const boxOf = (el: Element): Box => {
-  const r = el.getBoundingClientRect()
-  return { x: r.left, y: r.top, w: r.width, h: r.height }
-}
-
 const moved = (el: Element, at: Box) => {
   const r = el.getBoundingClientRect()
   return r.left !== at.x || r.top !== at.y || r.width !== at.w || r.height !== at.h
 }
 
+function Row(props: { item: Exclude<MenuItem, 'col'>; close: () => void; opener: () => Spot }) {
+  const option = () => (typeof props.item === 'object' && 'label' in props.item ? props.item : undefined)
+  const heading = () => (typeof props.item === 'object' && 'heading' in props.item ? props.item : undefined)
+  return (
+    <Switch fallback={<div class="my-1 h-px bg-line" />}>
+      <Match when={heading()}>
+        {(h) => (
+          <>
+            <div class="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-faint">{h().heading}</div>
+            <Show when={h().note}>
+              <div class="max-w-64 px-2.5 pb-1.5 text-[12px] leading-snug text-mute">{h().note}</div>
+            </Show>
+          </>
+        )}
+      </Match>
+      <Match when={option()}>
+        {(it) => (
+          <button
+            data-ui="button"
+            role="menuitem"
+            data-on={it().checked ? '' : undefined}
+            disabled={it().disabled}
+            class="flex w-full items-center gap-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-ink/5 disabled:opacity-40 max-md:py-2.5"
+            classList={{ 'text-bad': it().danger, 'bg-ink/[0.06]': it().current }}
+            aria-current={it().current ? 'page' : undefined}
+            onClick={() => {
+              const { onSelect } = it()
+              const at = props.opener()
+              props.close()
+              from(at, onSelect)
+            }}
+          >
+            <Show when={it().icon}>
+              <span class="-mr-1 flex w-5 shrink-0 justify-center text-mute">{it().icon}</span>
+            </Show>
+            <span class={it().hint ? 'shrink-0' : 'min-w-0 flex-1 break-words'}>
+              {it().label}
+              <Show when={it().detail}>
+                <span class="mt-0.5 mb-px block max-w-64 text-[11.5px] leading-snug whitespace-normal text-faint">{it().detail}</span>
+              </Show>
+            </span>
+            <Show when={it().hint}>
+              <span class="min-w-0 flex-1 truncate text-right text-[11.5px] text-faint">{it().hint}</span>
+            </Show>
+            <Show when={it().tail}>
+              <span class="num shrink-0 text-[12px]">{it().tail}</span>
+            </Show>
+            <Show when={it().checked}>
+              <span class={it().soft ? 'text-faint' : 'text-accent'}>✓</span>
+            </Show>
+          </button>
+        )}
+      </Match>
+    </Switch>
+  )
+}
+
 export function Menu(props: {
   items: MenuItem[]
   rail?: RailItem[]
+  size?: { w: number; h: number }
   onOpen?: () => void
   align?: 'start' | 'end'
   side?: 'top' | 'bottom' | 'right'
@@ -48,7 +101,6 @@ export function Menu(props: {
 }) {
   const [open, setOpen] = createSignal(false)
   const [pos, setPos] = createSignal<Box>({ x: 0, y: 0, w: 0, h: 0 })
-  const [first, setFirst] = createSignal<{ w: number; h: number }>()
   let btn!: HTMLButtonElement
   let menuEl: HTMLDivElement | undefined
   let focusLast = false
@@ -58,18 +110,27 @@ export function Menu(props: {
     if (inside && btn.isConnected) btn.focus({ preventScroll: true })
   }
   closes(open, close)
+  const show = () => {
+    props.onOpen?.()
+    setPos(boxOf(btn))
+    setOpen(true)
+  }
+  const shown = () => props.rail?.findIndex((r) => r.shown)
   createEffect(
-    on(open, (now) => {
-      if (!now) return setFirst(undefined)
-      untrack(() => props.onOpen?.())
-      if (props.rail) queueMicrotask(() => menuEl && setFirst({ w: menuEl.offsetWidth, h: menuEl.offsetHeight }))
+    on([open, shown], ([now]) => {
+      if (!now || !menuEl || !props.size) return
+      for (const col of menuEl.querySelectorAll<HTMLElement>('[data-col]')) {
+        const picked = col.querySelector<HTMLElement>('[data-on]')
+        col.scrollTop = picked ? picked.offsetTop - (col.clientHeight - picked.offsetHeight) / 2 : 0
+      }
     }),
   )
   createEffect(() => {
     if (!open()) return
     queueMicrotask(() => {
       const list = menuEl ? [...menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')] : []
-      ;(focusLast ? list[list.length - 1] : list[0])?.focus()
+      const picked = props.size && list.find((b) => 'on' in b.dataset)
+      ;(focusLast ? list[list.length - 1] : (picked ?? list[0]))?.focus({ preventScroll: !!picked })
     })
   })
   const onMenuKey = (e: KeyboardEvent) => {
@@ -92,8 +153,7 @@ export function Menu(props: {
       e.preventDefault()
       e.stopPropagation()
       focusLast = e.key === 'ArrowUp'
-      setPos(boxOf(btn))
-      setOpen(true)
+      show()
       return
     }
     e.preventDefault()
@@ -117,8 +177,8 @@ export function Menu(props: {
   createEffect(() => {
     if (!open()) return
     const at = pos()
-    const onScroll = () => {
-      if (moved(btn, at)) close()
+    const onScroll = (e: Event) => {
+      if (!menuEl?.contains(e.target as Node) && moved(btn, at)) close()
     }
     const onResize = () => setPos(boxOf(btn))
     window.addEventListener('resize', onResize)
@@ -139,8 +199,7 @@ export function Menu(props: {
   const toggle = () => {
     if (open()) return close()
     focusLast = false
-    setPos(boxOf(btn))
-    setOpen(true)
+    show()
   }
   const style = (): JSX.CSSProperties => {
     const p = pos()
@@ -164,13 +223,22 @@ export function Menu(props: {
     const side = room < 320 && other > room ? (want === 'top' ? 'bottom' : 'top') : want
     if (side === 'bottom') s.top = `${p.y + p.h + 4}px`
     else s.bottom = `${window.innerHeight - p.y + 4}px`
-    s['max-height'] = `${Math.max(120, Math.min(window.innerHeight * 0.7, side === 'top' ? above : below))}px`
+    const most = Math.max(120, Math.min(window.innerHeight * 0.7, side === 'top' ? above : below))
+    s['max-height'] = `${most}px`
+    if (props.size) {
+      const width = Math.min(props.size.w, window.innerWidth - 16)
+      const left = props.align === 'end' ? p.x + p.w - width : p.x
+      s.width = `${width}px`
+      s.height = `${Math.min(props.size.h, most)}px`
+      s.left = `${Math.max(8, Math.min(left, window.innerWidth - width - 8))}px`
+      return s
+    }
     if ((props.align ?? 'start') === 'start') {
       const left = Math.min(p.x, window.innerWidth - 240)
       s.left = `${left}px`
       s['max-width'] = `${window.innerWidth - left - 8}px`
     } else {
-      const right = props.rail && window.innerWidth < 640 ? 8 : Math.max(8, window.innerWidth - p.x - p.w)
+      const right = Math.max(8, window.innerWidth - p.x - p.w)
       s.right = `${right}px`
       s['max-width'] = `${window.innerWidth - right - 8}px`
     }
@@ -200,11 +268,7 @@ export function Menu(props: {
             ref={menuEl}
             role="menu"
             data-ui="menu"
-            style={{
-              ...style(),
-              'min-width': first() && `min(${first()!.w}px, calc(100vw - 1rem))`,
-              'min-height': first() && `${first()!.h}px`,
-            }}
+            style={style()}
             onKeyDown={onMenuKey}
             class="z-50 flex min-w-44 flex-col rounded-xl border border-line p-1 text-[13px]"
             classList={{ 'shadow-[var(--shadow)]': true }}
@@ -234,61 +298,22 @@ export function Menu(props: {
                   </Index>
                 </div>
               </Show>
-              {columns().map((items, i) => (
-                <div
-                  data-col
-                  class="min-w-28 overflow-y-auto overscroll-contain sm:min-w-36"
-                  classList={{ 'flex-auto': i === 0, 'shrink-0 border-l border-line pl-1': i > 0 }}
-                >
-                  {items.map((it) =>
-                    it === 'sep' ? (
-                      <div class="my-1 h-px bg-line" />
-                    ) : 'heading' in it ? (
-                      <>
-                        <div class="px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-faint">{it.heading}</div>
-                        <Show when={it.note}>
-                          <div class="max-w-64 px-2.5 pb-1.5 text-[12px] leading-snug text-mute">{it.note}</div>
-                        </Show>
-                      </>
-                    ) : (
-                      <button
-                        data-ui="button"
-                        role="menuitem"
-                        data-on={it.checked ? '' : undefined}
-                        disabled={it.disabled}
-                        class="flex w-full items-center gap-3 rounded-lg px-2.5 py-1.5 text-left hover:bg-ink/5 disabled:opacity-40 max-md:py-2.5"
-                        classList={{ 'text-bad': it.danger, 'bg-ink/[0.06]': it.current }}
-                        aria-current={it.current ? 'page' : undefined}
-                        onClick={() => {
-                          close()
-                          it.onSelect()
-                        }}
-                      >
-                        <Show when={it.icon}>
-                          <span class="-mr-1 flex w-5 shrink-0 justify-center text-mute">{it.icon}</span>
-                        </Show>
-                        <span class={it.hint ? 'shrink-0' : 'min-w-0 flex-1 break-words'}>
-                          {it.label}
-                          <Show when={it.detail}>
-                            <span class="mt-0.5 mb-px block max-w-64 text-[11.5px] leading-snug whitespace-normal text-faint">
-                              {it.detail}
-                            </span>
-                          </Show>
-                        </span>
-                        <Show when={it.hint}>
-                          <span class="min-w-0 flex-1 truncate text-right text-[11.5px] text-faint">{it.hint}</span>
-                        </Show>
-                        <Show when={it.tail}>
-                          <span class="num shrink-0 text-[12px]">{it.tail}</span>
-                        </Show>
-                        <Show when={it.checked}>
-                          <span class={it.soft ? 'text-faint' : 'text-accent'}>✓</span>
-                        </Show>
-                      </button>
-                    ),
-                  )}
-                </div>
-              ))}
+              <Index each={columns()}>
+                {(items, i) => (
+                  <div
+                    data-col
+                    class="relative overflow-y-auto overscroll-contain"
+                    classList={{
+                      'min-w-28 sm:min-w-36': !props.size || i === 0,
+                      'flex-auto': i === 0,
+                      'shrink-0 border-l border-line pl-1': i > 0,
+                      'w-30 sm:w-36': !!props.size && i > 0,
+                    }}
+                  >
+                    <Index each={items()}>{(it) => <Row item={it()} close={close} opener={() => spotOf(btn)} />}</Index>
+                  </div>
+                )}
+              </Index>
             </div>
           </div>
         </Portal>
@@ -297,7 +322,7 @@ export function Menu(props: {
   )
 }
 
-const [ctx, setCtx] = createSignal<{ x: number; y: number; items: MenuItem[]; anchor: Element | null; box: Box | null } | null>(null)
+const [ctx, setCtx] = createSignal<{ items: MenuItem[]; at: Spot; box: Box | null } | null>(null)
 
 const NO_LONG_PRESS =
   typeof navigator !== 'undefined' &&
@@ -307,7 +332,7 @@ const LONG_PRESS_MS = 500
 export function openMenuAt(at: { target: EventTarget | null; clientX: number; clientY: number }, items: MenuItem[]) {
   const raw = at.target instanceof Element ? at.target : null
   const anchor = raw?.closest('a,button,[tabindex]') ?? raw
-  setCtx({ x: at.clientX, y: at.clientY, items, anchor, box: anchor ? boxOf(anchor) : null })
+  setCtx({ items, at: spotAt(at.clientX, at.clientY, anchor), box: anchor && boxOf(anchor) })
 }
 
 export function contextMenu(items: () => MenuItem[]) {
@@ -344,13 +369,21 @@ export function ContextMenuHost() {
   let menuEl: HTMLDivElement | undefined
   const close = () => {
     const inside = menuEl?.contains(document.activeElement)
-    const anchor = ctx()?.anchor
+    const anchor = ctx()?.at.el
     setCtx(null)
     if (inside && anchor instanceof HTMLElement && anchor.isConnected) anchor.focus({ preventScroll: true })
   }
+  const place = ({ box }: Spot) => {
+    if (!menuEl) return
+    const { left, top } = atPointer(box.x, box.y, { w: menuEl.offsetWidth, h: menuEl.offsetHeight })
+    menuEl.style.left = `${left}px`
+    menuEl.style.top = `${top}px`
+  }
   closes(ctx, close)
   createEffect(() => {
-    if (!ctx()) return
+    const c = ctx()
+    if (!c) return
+    place(c.at)
     queueMicrotask(() => menuEl?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus())
   })
   const onMenuKey = (e: KeyboardEvent) => {
@@ -380,7 +413,8 @@ export function ContextMenuHost() {
     const c = ctx()
     if (!c) return
     const onScroll = () => {
-      if (!c.anchor || !c.anchor.isConnected || !c.box || moved(c.anchor, c.box)) close()
+      const { el } = c.at
+      if (!el?.isConnected || !c.box || moved(el, c.box)) close()
     }
     window.addEventListener('resize', onScroll)
     window.addEventListener('scroll', onScroll, true)
@@ -399,11 +433,7 @@ export function ContextMenuHost() {
               role="menu"
               data-ui="menu"
               onKeyDown={onMenuKey}
-              class="absolute min-w-48 rounded-xl border border-line p-1 shadow-[var(--shadow)]"
-              style={{
-                left: `${Math.min(c().x, window.innerWidth - 216)}px`,
-                top: `${Math.min(c().y, window.innerHeight - 16 - c().items.length * 34)}px`,
-              }}
+              class="absolute max-h-[calc(100dvh-1rem)] max-w-[calc(100vw-1rem)] min-w-48 overflow-y-auto rounded-xl border border-line p-1 shadow-[var(--shadow)]"
               onPointerDown={(e) => e.stopPropagation()}
             >
               <For each={c().items}>
@@ -420,8 +450,9 @@ export function ContextMenuHost() {
                       class="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[13px] hover:bg-ink/5 disabled:opacity-40 max-md:py-2.5"
                       classList={{ 'text-bad': !!it.danger }}
                       onClick={() => {
+                        const { at } = c()
                         close()
-                        it.onSelect()
+                        from(at, it.onSelect)
                       }}
                     >
                       {it.label}

@@ -1,6 +1,8 @@
 import '../../src/index.css'
 import { render } from 'solid-js/web'
 import { Sidebar } from '../../src/ui/Sidebar'
+import { RenameDialog } from '../../src/ui/RenameDialog'
+import { ContextMenuHost } from '../../src/ui/menus'
 import { setState } from '../../src/lib/state'
 import type { Project } from '../../src/proto/Project'
 import type { Thread } from '../../src/proto/Thread'
@@ -43,7 +45,16 @@ setState({
   threads: Object.fromEntries(threads.map((t) => [t.id, t])),
 })
 
-render(() => <Sidebar />, document.getElementById('root')!)
+render(
+  () => (
+    <>
+      <Sidebar />
+      <ContextMenuHost />
+      <RenameDialog />
+    </>
+  ),
+  document.getElementById('root')!,
+)
 
 window.addEventListener('add-project', () => {
   const p = project(7)

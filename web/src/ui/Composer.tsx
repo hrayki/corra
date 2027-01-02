@@ -54,7 +54,7 @@ import {
 } from '../lib/drafts'
 import { paired } from '../lib/catalog'
 import { bytes, clock } from '../lib/format'
-import { pushToast } from '../lib/toast'
+import { toastHere } from '../lib/toast'
 import { holdsTurn } from '../lib/status'
 import { backCloses } from '../lib/nav'
 import { escapeCloses, keyLabel, pressed, useKeys } from '../lib/keymap'
@@ -1095,10 +1095,11 @@ function RemindersTray(props: { thread: string }) {
   const cancel = async (id: string) => {
     if (cancelling()) return
     setCancelling(id)
+    const tell = toastHere()
     try {
       await call({ op: 'cancel_reminder', thread: props.thread, reminder: id })
     } catch (e) {
-      pushToast(errorText(e))
+      tell(errorText(e))
     } finally {
       setCancelling(null)
     }
@@ -1144,10 +1145,11 @@ function ResumeChip(props: { thread: string }) {
   const [saving, setSaving] = createSignal(false)
   const toggle = async () => {
     setSaving(true)
+    const tell = toastHere()
     try {
       await call({ op: 'set_resume', thread: props.thread, on: off() })
     } catch (e) {
-      pushToast(errorText(e))
+      tell(errorText(e))
     } finally {
       setSaving(false)
     }

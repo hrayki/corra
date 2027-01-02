@@ -18,7 +18,7 @@ import { call, waitsForHub, withdraw } from '../lib/transport'
 import { loadFold, loadItemDetail, restoreDraft } from '../lib/feed'
 import { onceBack, ranByThisAgent, state, threadCaps, threadHarness } from '../lib/state'
 import { canFork } from '../lib/harness'
-import { pushToast } from '../lib/toast'
+import { toastHere } from '../lib/toast'
 import { copyText } from '../lib/clipboard'
 import { copies, offers, pathItems } from './rightclick'
 import { forkThread } from '../lib/changeThread'
@@ -610,12 +610,13 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
   const note = () => hubNote(props.turn.input)
   const doRewind = async () => {
     setRewinding(true)
+    const tell = toastHere()
     try {
       await call({ op: 'rewind_thread', thread: props.thread, turn: props.turn.id })
       restoreDraft(props.thread, [props.turn.input])
       setConfirmRewind(false)
     } catch (e) {
-      pushToast(errorText(e))
+      tell(errorText(e))
     } finally {
       setRewinding(false)
     }
@@ -688,7 +689,10 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
                   class={actionBtn}
                   disabled={!props.turn.outcome}
                   title="Start a new thread from this point"
-                  onClick={() => void forkThread(props.thread, props.turn.id).catch((e) => pushToast(errorText(e)))}
+                  onClick={() => {
+                    const tell = toastHere()
+                    void forkThread(props.thread, props.turn.id).catch((e) => tell(errorText(e)))
+                  }}
                 >
                   <GitFork size={13} />
                   Fork

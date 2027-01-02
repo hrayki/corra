@@ -1,11 +1,12 @@
-import { pushToast } from './toast'
+import { toastHere } from './toast'
 
 export async function copyText(text: string): Promise<boolean> {
+  const tell = toastHere()
   try {
     await navigator.clipboard.writeText(text)
     return true
   } catch {
-    pushToast("Couldn't copy it. Select the text and copy it by hand.")
+    tell("Couldn't copy it. Select the text and copy it by hand.")
     return false
   }
 }
@@ -26,12 +27,13 @@ async function asPng(src: string): Promise<Blob> {
 }
 
 export async function copyPicture(src: string): Promise<boolean> {
+  const tell = toastHere()
   try {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': asPng(src) })])
     return true
   } catch (e) {
     console.warn("couldn't copy an image", e)
-    pushToast("Couldn't copy the image.")
+    tell("Couldn't copy the image.")
     return false
   }
 }

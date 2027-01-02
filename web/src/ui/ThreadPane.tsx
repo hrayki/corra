@@ -7,7 +7,7 @@ import { lazyPart } from '../lib/version'
 import { panel, panelCovers, panelForAnotherThread, setPanel } from '../lib/panel'
 import { backCloses } from '../lib/nav'
 import { threadCwd, threadFacts } from '../lib/threadFacts'
-import { setMoving } from '../lib/dialogs'
+import { openMove } from '../lib/dialogs'
 import { isAwake, nowhereToRun } from '../lib/machines'
 import { dayKey, dayLabel } from '../lib/format'
 import { Composer } from './Composer'
@@ -701,7 +701,7 @@ export function ThreadPane(props: { id: string }) {
                   <div class="mx-auto flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-2 px-4 pt-2 pb-5 text-[13px] text-mute sm:px-6">
                     <p class="min-w-0 flex-1 basis-64">{why()}</p>
                     <Show when={canMove(thread()!)}>
-                      <Btn class="max-md:h-10" onClick={() => setMoving(thread()!)}>
+                      <Btn class="max-md:h-10" onClick={() => openMove(thread()!)}>
                         Move to project
                       </Btn>
                     </Show>

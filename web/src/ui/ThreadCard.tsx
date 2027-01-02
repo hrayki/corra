@@ -16,6 +16,7 @@ import { setPanel } from '../lib/panel'
 import { href } from '../lib/route'
 import { listedStatus, listedWord } from '../lib/lists'
 import { harnessOf, liveStatus } from '../lib/state'
+import { from, spotOf } from '../lib/spot'
 import { statusTone } from '../lib/status'
 import { checkDot, type ThreadFacts } from '../lib/threadFacts'
 import { threadActs } from './actions'
@@ -176,8 +177,8 @@ export function ThreadCard(props: {
               title={'hint' in b.act && b.act.hint ? `${b.act.label}, ${b.act.hint}` : b.act.label}
               disabled={'disabled' in b.act && b.act.disabled}
               class="flex min-w-0 flex-1 flex-col items-center gap-1 rounded-lg py-1.5 text-[10.5px] text-mute hover:bg-ink/5 hover:text-ink disabled:pointer-events-none disabled:opacity-40"
-              onClick={() => {
-                b.act.onSelect()
+              onClick={(e) => {
+                from(spotOf(e.currentTarget), b.act.onSelect)
                 props.onAct?.()
               }}
             >

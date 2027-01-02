@@ -1,7 +1,7 @@
 import type { Machine } from '../proto/Machine'
 import { paired } from './catalog'
 import { isAwake } from './machines'
-import { pushToast } from './toast'
+import { toastHere } from './toast'
 import { errorText } from './action'
 import { call } from './transport'
 import { state } from './state'
@@ -29,15 +29,19 @@ export const needsBringing = (m: Machine) =>
 
 export const toOffer = () => computers().find((m) => m.outside?.bringing || (m.outside?.asks && isAwake(m)))
 
-const tell = (e: unknown) => pushToast(errorText(e))
+const failed =
+  (tell = toastHere()) =>
+  (e: unknown) =>
+    tell(errorText(e))
 
-export const bringThreads = (m: Machine) => call({ op: 'bring_threads', machine: m.id }).catch(tell)
+export const bringThreads = (m: Machine) => call({ op: 'bring_threads', machine: m.id }).catch(failed())
 
 export const leaveThreads = (m: Machine) => {
   const n = m.outside?.count ?? 0
+  const tell = toastHere()
   return call({ op: 'leave_threads', machine: m.id })
-    .then(() => pushToast(`${pick(n, 'It stays', 'They stay')} on ${m.name}. ${bringWords(n)} any time from Settings › Threads.`, 'info'))
-    .catch(tell)
+    .then(() => tell(`${pick(n, 'It stays', 'They stay')} on ${m.name}. ${bringWords(n)} any time from Settings › Threads.`, 'info'))
+    .catch(failed(tell))
 }
 
-export const lookForThreads = (m: Machine) => void call({ op: 'look_for_threads', machine: m.id }).catch(tell)
+export const lookForThreads = (m: Machine) => void call({ op: 'look_for_threads', machine: m.id }).catch(failed())

@@ -1,6 +1,6 @@
 import { Show, createSignal, lazy } from 'solid-js'
 import { closes } from '../lib/nav'
-import { endOf } from '../lib/popover'
+import { spotOf } from '../lib/spot'
 import { threadFacts } from '../lib/threadFacts'
 import { lazyPart } from '../lib/version'
 import { Popup } from './Popup'
@@ -17,7 +17,6 @@ const Bar = (props: { full: number; class: string }) => (
 export function ContextPill(props: { thread: string; class: string }) {
   const f = threadFacts(props.thread)
   const [open, setOpen] = createSignal(false)
-  const [at, setAt] = createSignal(new DOMRect())
   let btn!: HTMLButtonElement
   closes(open, () => setOpen(false))
   return (
@@ -35,16 +34,13 @@ export function ContextPill(props: { thread: string; class: string }) {
             class={props.class}
             classList={{ 'text-warn': (c().full ?? 0) >= 0.8, 'bg-ink/5 text-ink': open() }}
             onPointerEnter={() => void ThreadCost.preload()}
-            onClick={() => {
-              setAt(btn.getBoundingClientRect())
-              setOpen(!open())
-            }}
+            onClick={() => setOpen(!open())}
           >
             {c().used}
             <Show when={c().full}>{(full) => <Bar full={full()} class="h-[5px] w-8 @max-md:hidden" />}</Show>
           </button>
           <Show when={open()}>
-            <Popup label="Context and cost" style={endOf(at(), 340)} class="p-4" close={() => setOpen(false)}>
+            <Popup label="Context and cost" at={spotOf(btn)} width={340} align="end" class="p-4" close={() => setOpen(false)}>
               <div class="num flex items-baseline justify-between">
                 <span class="text-[15px] font-semibold">
                   {c().used}{' '}

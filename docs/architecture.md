@@ -228,8 +228,17 @@ A dialog takes `ref={modal}` (`modal.ts`), which keeps Tab inside it and gives f
 form opens with takes `ref={takesFocus}`, since the browser ignores `autofocus` once something has focus. A control that
 looks smaller than 44 px gets the `tap` class, which makes it that big for a finger only.
 
-Notes that pass (`toast.ts`) stay above what stands at the bottom of the window: the message box and the sidebar's last
-rows say where they are with `ref={atBottom}` (`bottom.ts`). One with an Undo stays 8 seconds and also answers to Ctrl+Z.
+What a click opens or says stands beside what was clicked. `spot.ts` knows where that was: `spot()` during the click
+itself, the menu's button for an item of a menu, and the pointer for an item of a right-click menu. `popover.ts` turns a
+spot into a place that stays in the window. `Popup` and `Dialog` take the spot; a dialog stands in the middle on a phone,
+and when it has no spot, as from the command palette. Give it none when it asks about something that can't be undone.
+
+Notes that pass (`toast.ts`) follow the same rule. `pushToast` during a click shows beside it, and work that answers later
+takes `toastHere()` before it starts. The note moves along with the button while the page scrolls. When the button scrolls
+out of view or is gone, the note stays where the button was last seen. One that nobody clicked for, or that a later
+click's note took the place of, is in the corner, above what stands at the bottom of the window: the message box and the
+sidebar's last rows say where they are with `ref={atBottom}` (`bottom.ts`). One with an Undo stays 8 seconds and also
+answers to Ctrl+Z.
 
 A thread in the trash can be read, forked, renamed and restored, and its agent stopped, but takes no messages or answers.
 The hub ends its access at once, and lets go of its reminders, terminal and temporary machine 15 seconds later

@@ -8,7 +8,7 @@ import { AgentCost, ModelCosts, UsageFigures } from './usage/parts'
 import type { UsageReport } from '../proto/UsageReport'
 import type { AgentKind } from '../proto/AgentKind'
 import { closes } from '../lib/nav'
-import { endOf } from '../lib/popover'
+import { spotOf } from '../lib/spot'
 import { Popup } from './Popup'
 
 function threadCost(thread: () => string) {
@@ -37,15 +37,9 @@ export function ThreadUsage(props: { thread: string; class: string; children: (c
     return ran.length === 1 ? harnessOf(ran[0].key as AgentKind).name : undefined
   }
   const [open, setOpen] = createSignal(false)
-  const [at, setAt] = createSignal(new DOMRect())
   let btn!: HTMLButtonElement
   const close = () => setOpen(false)
   closes(open, close)
-  const toggle = () => {
-    if (open()) return close()
-    setAt(btn.getBoundingClientRect())
-    setOpen(true)
-  }
   return (
     <Show when={label()}>
       <button
@@ -58,13 +52,13 @@ export function ThreadUsage(props: { thread: string; class: string; children: (c
         aria-expanded={open()}
         aria-label={`Usage of this thread: ${label()}`}
         title="Usage of this thread"
-        onClick={toggle}
+        onClick={() => setOpen(!open())}
       >
         {props.children(label)}
       </button>
       <Show when={open() && report()}>
         {(r) => (
-          <Popup label="Usage of this thread" style={endOf(at(), 340)} class="p-4" close={close}>
+          <Popup label="Usage of this thread" at={spotOf(btn)} width={340} align="end" class="p-4" close={close}>
             <Figures report={r()} by={by()} />
           </Popup>
         )}
