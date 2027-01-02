@@ -298,6 +298,7 @@ fn child_tool(ctx: &SessionCtx, c: &mut Child, u: &Value, name: String, input: V
             text: t.output.clone(),
             is_error: status == "failed",
             images: pictures::in_result(&u["content"]),
+            parts: vec![],
             deferred: None,
         }),
         status: match status {
@@ -383,6 +384,7 @@ pub(super) fn child_state(ctx: &SessionCtx, st: &mut State, child: &str, state: 
                                 text,
                                 is_error: failed,
                                 images: vec![],
+                                parts: vec![],
                                 deferred: None,
                             }),
                             status: if failed {

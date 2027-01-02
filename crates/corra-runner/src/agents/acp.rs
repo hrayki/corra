@@ -831,39 +831,17 @@ async fn drive(ctx: &mut SessionCtx, agent: &'static dyn AcpAgent) -> Result<()>
     let bin = agent.install(ctx).await?;
     agent.reopen(ctx, &bin).await;
     let turn = mcp::CurrentTurn::default();
-    let server = if ctx.spec.tools.is_empty() {
-        None
-    } else {
-        Some(mcp::serve(
-            mcp::Tools::new(
-                ctx.spec.thread,
-                ctx.spec.tools.clone(),
-                ctx.hub.clone(),
-                mcp::Looks {
-                    out: ctx.out.clone(),
-                    agent: ctx.spec.agent,
-                    shelf: crate::images::Shelf::here(),
-                    parks_results: true,
-                },
-            ),
-            turn.clone(),
-            &mcp::socket_dir(),
-        )?)
-    };
+    let sockets = mcp::serve_all(ctx, &turn)?;
     let mut servers = vec![];
-    if let Some(s) = &server {
-        servers.push(json!({
-            "name": mcp::SERVER,
-            "command": std::env::current_exe()?.to_string_lossy(),
-            "args": ["mcp-bridge", s.path.to_string_lossy()],
-            "env": [],
-        }));
+    for s in &sockets {
+        let (command, args) = s.command()?;
+        servers.push(json!({ "name": s.name, "command": command, "args": args, "env": [] }));
     }
     let start_bypass = ctx.spec.settings.permission_mode.as_deref() == Some(BYPASS);
     let mut acp = Acp::open(agent, &bin, ctx, start_bypass).await?;
     let result = talk(ctx, &mut acp, agent, &bin, servers, turn).await;
     acp.kill().await;
-    drop(server);
+    drop(sockets);
     match result {
         Ok(()) => Ok(()),
         Err(e) if e.is::<EndedTurn>() || e.is::<GaveUp>() => Err(e),

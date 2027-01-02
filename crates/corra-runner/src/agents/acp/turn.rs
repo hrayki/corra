@@ -221,6 +221,7 @@ pub(super) fn finish_turn(
                         text: t.output,
                         is_error: false,
                         images: vec![],
+                        parts: vec![],
                         deferred: None,
                     }),
                     status: if outcome == TurnOutcome::Completed {

@@ -268,22 +268,20 @@ pub(super) fn on_user(ctx: &SessionCtx, st: &mut State, msg: &Value) {
                 parent.clone(),
             );
         }
+        let output = ToolOutput {
+            text,
+            is_error,
+            images,
+            parts: vec![],
+            deferred: None,
+        };
+        let output = ctx.out.settle(&id, &name, &input, output);
         ctx.out.event(Event::ItemCompleted {
             turn: turn.clone(),
             item: Item {
                 id,
                 parent,
-                body: tool_body(
-                    &name,
-                    input,
-                    Some(ToolOutput {
-                        text,
-                        is_error,
-                        images,
-                        deferred: None,
-                    }),
-                    status,
-                ),
+                body: tool_body(&name, input, Some(output), status),
             },
         });
     }

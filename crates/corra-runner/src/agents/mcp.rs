@@ -1,17 +1,28 @@
+pub mod answer;
+mod ask;
+mod given;
+
+use std::collections::HashMap;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use corra_proto::images::ImageRef;
+use corra_proto::mcp::{McpReach, Progress, in_order};
 use corra_proto::{AgentKind, HarnessInfo, ThreadId, ToolDef, mcp_tool_name};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
+use tokio::task::{AbortHandle, JoinSet};
 
-use super::HubCall;
+pub use ask::{McpAnswer, McpAsk, McpCall};
+pub use given::Given;
+
+use super::{HubCall, SessionCtx};
 
 pub const SERVER: &str = "corra";
 pub const LONGEST_CALL: Duration = Duration::from_secs(24 * 3600);
@@ -73,6 +84,138 @@ impl Looks {
         if self.parks_results {
             self.out
                 .park_tool_result(called.tool, called.input, text.into(), image);
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Notify {
+    to: Option<(mpsc::UnboundedSender<Value>, Value)>,
+    last: Arc<Mutex<f64>>,
+}
+
+impl Notify {
+    fn of(msg: &Value, tx: &mpsc::UnboundedSender<Value>) -> Notify {
+        let token = msg["params"]["_meta"]["progressToken"].clone();
+        Notify {
+            to: (!token.is_null()).then(|| (tx.clone(), token)),
+            last: Arc::default(),
+        }
+    }
+
+    fn progress(&self, now: &Progress) {
+        let Some((tx, token)) = &self.to else {
+            return;
+        };
+        let mut last = self.last.lock().unwrap();
+        *last = if now.progress > *last {
+            now.progress
+        } else {
+            *last + 0.001
+        };
+        let mut params = json!({ "progressToken": token, "progress": *last });
+        if let Some(total) = now.total {
+            params["total"] = json!(total);
+        }
+        if let Some(message) = &now.message {
+            params["message"] = json!(message);
+        }
+        let note =
+            json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": params });
+        if tx.send(note).is_err() {
+            tracing::debug!("an MCP client left before it heard of progress");
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Server {
+    Corra(Tools),
+    Given(Given),
+}
+
+impl Server {
+    pub fn name(&self) -> &str {
+        match self {
+            Server::Corra(_) => SERVER,
+            Server::Given(given) => given.name(),
+        }
+    }
+
+    pub fn asks_first(&self) -> bool {
+        matches!(self, Server::Given(_))
+    }
+
+    pub fn answer(&self, msg: &Value, turn: impl FnOnce() -> String, notify: Notify) -> Answer {
+        match self {
+            Server::Corra(tools) => tools.answer(msg, turn),
+            Server::Given(given) => given.answer(msg, turn, notify),
+        }
+    }
+}
+
+pub fn servers(ctx: &SessionCtx, parks_results: bool) -> Vec<Server> {
+    let looks = Looks {
+        out: ctx.out.clone(),
+        agent: ctx.spec.agent,
+        shelf: crate::images::Shelf::here(),
+        parks_results,
+    };
+    let mut all = vec![];
+    if !ctx.spec.tools.is_empty() {
+        let (defs, hub) = (ctx.spec.tools.clone(), ctx.hub.clone());
+        let tools = Tools::new(ctx.spec.thread, defs, hub, looks.clone());
+        all.push(Server::Corra(tools));
+    }
+    let given = in_order(ctx.spec.mcp.clone()).into_iter();
+    all.extend(
+        given
+            .filter(|s| s.name != SERVER)
+            .map(|s| Server::Given(Given::of(ctx, s, looks.clone()))),
+    );
+    all
+}
+
+pub fn prompt_lines(ctx: &SessionCtx) -> String {
+    let reach: McpReach = HarnessInfo::of(ctx.spec.agent).mcp;
+    let servers = in_order(ctx.spec.mcp.clone());
+    given::prompt_lines(&servers, &reach, |name| called(ctx, name))
+}
+
+fn called(ctx: &SessionCtx, name: &str) -> String {
+    super::harness(ctx.spec.agent).server_name(&ctx.cwd, name)
+}
+
+#[derive(Default)]
+pub struct Running {
+    tasks: JoinSet<()>,
+    open: HashMap<String, AbortHandle>,
+}
+
+impl Running {
+    pub fn start(
+        &mut self,
+        server: &Server,
+        msg: &Value,
+        task: impl Future<Output = ()> + Send + 'static,
+    ) {
+        if !server.asks_first() {
+            tokio::spawn(task);
+            return;
+        }
+        while self.tasks.try_join_next().is_some() {}
+        self.open.retain(|_, task| !task.is_finished());
+        let key = format!("{} {}", server.name(), msg["id"]);
+        self.open.insert(key, self.tasks.spawn(task));
+    }
+
+    pub fn heard(&mut self, server: &Server, msg: &Value) {
+        if msg["method"] != "notifications/cancelled" {
+            return;
+        }
+        let key = format!("{} {}", server.name(), msg["params"]["requestId"]);
+        if let Some(task) = self.open.remove(&key) {
+            task.abort();
         }
     }
 }
@@ -169,12 +312,14 @@ impl Tools {
     }
 }
 
-pub struct McpServer {
+pub struct Socket {
+    pub name: String,
+    pub asks_first: bool,
     pub path: PathBuf,
     task: tokio::task::JoinHandle<()>,
 }
 
-impl Drop for McpServer {
+impl Drop for Socket {
     fn drop(&mut self) {
         self.task.abort();
         if let Err(e) = std::fs::remove_file(&self.path)
@@ -189,29 +334,59 @@ pub fn socket_dir() -> PathBuf {
     crate::paths::home().join(".corra/mcp")
 }
 
-pub fn serve(tools: Tools, turn: CurrentTurn, dir: &std::path::Path) -> Result<McpServer> {
+impl Socket {
+    pub fn command(&self) -> Result<(String, [String; 2])> {
+        let exe = std::env::current_exe()?.to_string_lossy().into_owned();
+        let args = [
+            "mcp-bridge".into(),
+            self.path.to_string_lossy().into_owned(),
+        ];
+        Ok((exe, args))
+    }
+}
+
+pub fn serve_all(ctx: &SessionCtx, turn: &CurrentTurn) -> Result<Vec<Socket>> {
+    let thread = ctx.spec.thread;
+    let all = servers(ctx, true).into_iter().enumerate();
+    all.map(|(n, server)| {
+        let file = match server {
+            Server::Corra(_) => format!("{thread}.sock"),
+            Server::Given(_) => format!("{thread}.{n}.sock"),
+        };
+        serve(server, turn.clone(), &socket_dir(), &file)
+    })
+    .collect()
+}
+
+fn serve(server: Server, turn: CurrentTurn, dir: &std::path::Path, file: &str) -> Result<Socket> {
     std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    let path = dir.join(format!("{}.sock", tools.thread));
+    let path = dir.join(file);
     if let Err(e) = std::fs::remove_file(&path)
         && e.kind() != std::io::ErrorKind::NotFound
     {
         tracing::warn!("couldn't remove the old {}: {e}", path.display());
     }
     let listener = UnixListener::bind(&path)?;
+    let (name, asks_first) = (server.name().to_string(), server.asks_first());
     let task = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(connection(stream, tools.clone(), turn.clone()));
+            tokio::spawn(connection(stream, server.clone(), turn.clone()));
         }
     });
-    Ok(McpServer { path, task })
+    Ok(Socket {
+        name,
+        asks_first,
+        path,
+        task,
+    })
 }
 
-async fn connection(stream: UnixStream, tools: Tools, turn: CurrentTurn) {
+async fn connection(stream: UnixStream, server: Server, turn: CurrentTurn) {
     let (read, write) = stream.into_split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
     let writer = tokio::spawn(async move {
@@ -229,52 +404,39 @@ async fn connection(stream: UnixStream, tools: Tools, turn: CurrentTurn) {
             tracing::debug!("an MCP client left before its answer");
         }
     };
+    let mut running = Running::default();
     let mut lines = BufReader::new(read).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        match tools.answer(&msg, || turn.lock().unwrap().clone().unwrap_or_default()) {
+        let notify = Notify::of(&msg, &tx);
+        let now = || turn.lock().unwrap().clone().unwrap_or_default();
+        match server.answer(&msg, now, notify.clone()) {
             Answer::Now(v) => send(&tx, v),
             Answer::Later(f) => {
                 let tx = tx.clone();
-                let token = msg["params"]["_meta"]["progressToken"].clone();
-                tokio::spawn(async move { send(&tx, answered(f, token, &tx).await) });
+                running.start(&server, &msg, async move {
+                    send(&tx, answered(f, &notify).await);
+                });
             }
-            Answer::Nothing => {}
+            Answer::Nothing => running.heard(&server, &msg),
         }
     }
+    drop(running);
     drop(tx);
     if let Err(e) = writer.await {
         tracing::debug!("an MCP connection's writer stopped: {e}");
     }
 }
 
-async fn answered(
-    mut answer: BoxFuture<'static, Value>,
-    token: Value,
-    tx: &mpsc::UnboundedSender<Value>,
-) -> Value {
-    if token.is_null() {
-        return answer.await;
-    }
+async fn answered(mut answer: BoxFuture<'static, Value>, notify: &Notify) -> Value {
     let mut waited = tokio::time::interval(STILL_WAITING_EVERY);
     waited.tick().await;
-    let mut progress = 0;
     loop {
         tokio::select! {
             v = &mut answer => return v,
-            _ = waited.tick() => {
-                progress += 1;
-                let still = json!({
-                    "jsonrpc": "2.0",
-                    "method": "notifications/progress",
-                    "params": { "progressToken": token, "progress": progress },
-                });
-                if tx.send(still).is_err() {
-                    return answer.await;
-                }
-            }
+            _ = waited.tick() => notify.progress(&Progress::default()),
         }
     }
 }
@@ -373,7 +535,7 @@ mod tests {
         );
         let turn = CurrentTurn::default();
         *turn.lock().unwrap() = Some("t1".into());
-        let server = serve(tools, turn, dir.path()).unwrap();
+        let server = serve(Server::Corra(tools), turn, dir.path(), "corra.sock").unwrap();
         let (r, mut w) = UnixStream::connect(&server.path)
             .await
             .unwrap()
@@ -465,8 +627,11 @@ mod tests {
         assert!(bytes.len() as u64 <= limits.image_bytes);
         assert_eq!(looks.out.held().all.count, 1);
         assert_eq!(
-            looks.out.take_tool_image("corra.files_fetch", &args).len(),
-            1
+            looks
+                .out
+                .take_tool_result("corra.files_fetch", &args)
+                .map(|r| r.images.len()),
+            Some(1)
         );
         assert_eq!(looks.out.held().all.count, 0);
     }

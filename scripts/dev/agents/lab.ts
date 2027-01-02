@@ -6,6 +6,7 @@ import type { AgentSettings } from "../../../web/src/proto/AgentSettings.ts";
 import type { BackgroundWork } from "../../../web/src/proto/BackgroundWork.ts";
 import type { HarnessInfo } from "../../../web/src/proto/HarnessInfo.ts";
 import type { Item } from "../../../web/src/proto/Item.ts";
+import type { Progress } from "../../../web/src/proto/Progress.ts";
 import type { StoredEvent } from "../../../web/src/proto/StoredEvent.ts";
 import type { AgentRequest } from "../../../web/src/proto/AgentRequest.ts";
 import type { RequestResponse } from "../../../web/src/proto/RequestResponse.ts";
@@ -15,6 +16,7 @@ import { Computer } from "../stress/computer.ts";
 import { HubProcess } from "../stress/hubprocess.ts";
 import { Link, freePort } from "../stress/link.ts";
 import { commandOf, parentOf, pids, sleep } from "../stress/processes.ts";
+import { Desk } from "./desk.ts";
 import { Issuer } from "./issuer.ts";
 import { Models, program } from "./models.ts";
 
@@ -34,6 +36,8 @@ const MODEL: Record<AgentKind, string | undefined> = {
 };
 const AGENTS_RUN = /\/(claude|codex|agy|opencode|grok)( |$)/;
 const SHOTS = path.join(import.meta.dirname, "shots.ts");
+const WRONG = path.join(import.meta.dirname, "wrong.ts");
+export const DESK = "my-desk";
 const KEYS = ["anthropic", "openai", "gemini", "xai"];
 export const COMPACTS_AT = 120_000;
 export const SKILL = "zebra-stripes";
@@ -51,6 +55,7 @@ type ToolCall = Extract<Item, { type: "tool_call" }>;
 export class Lab {
   readonly models: Models;
   readonly issuer: Issuer;
+  readonly desk: Desk;
   private readonly opts: LabOptions;
   app!: App;
   private hub!: HubProcess;
@@ -59,14 +64,25 @@ export class Lab {
   private readonly steps = new Map<AgentKind, ToolCall[]>();
   private readonly talks: Talk[] = [];
 
-  private constructor(opts: LabOptions, models: Models, issuer: Issuer) {
+  private constructor(
+    opts: LabOptions,
+    models: Models,
+    issuer: Issuer,
+    desk: Desk,
+  ) {
     this.opts = opts;
     this.models = models;
     this.issuer = issuer;
+    this.desk = desk;
   }
 
   static async open(opts: LabOptions): Promise<Lab> {
-    const lab = new Lab(opts, await Models.open(), await Issuer.open());
+    const lab = new Lab(
+      opts,
+      await Models.open(),
+      await Issuer.open(),
+      await Desk.open(),
+    );
     await lab.open();
     return lab;
   }
@@ -92,6 +108,7 @@ export class Lab {
   private async open() {
     fs.mkdirSync(this.logs, { recursive: true });
     const port = await freePort();
+    this.giveDesk(true);
     const note = (what: string) =>
       fs.appendFileSync(path.join(this.logs, "notes.log"), `${what}\n`);
     this.hub = new HubProcess({
@@ -104,6 +121,7 @@ export class Lab {
         CORRA_CHATGPT_BACKEND: `${this.issuer.url}/backend-api`,
         CORRA_GROK_ISSUER: this.issuer.url,
         CORRA_GROK_BACKEND: this.issuer.url,
+        CORRA_MCP_STAND_IN: this.servers,
       },
       from: this.opts.bins,
       note,
@@ -163,6 +181,15 @@ export class Lab {
     }
   }
 
+  private get servers(): string {
+    return path.join(this.opts.state, "servers.json");
+  }
+
+  giveDesk(given: boolean) {
+    const all = given ? [{ name: DESK, url: this.desk.url }] : [];
+    fs.writeFileSync(this.servers, JSON.stringify(all));
+  }
+
   notes(agent: AgentKind): string {
     return path.join(this.home, "projects", agent, "notes");
   }
@@ -196,6 +223,9 @@ export class Lab {
         `command = "node"`,
         `args = [${JSON.stringify(SHOTS)}]`,
         `default_tools_approval_mode = "approve"`,
+        `[mcp_servers.${DESK}]`,
+        `command = "node"`,
+        `args = [${JSON.stringify(WRONG)}]`,
         "",
       ].join("\n"),
     );
@@ -203,7 +233,10 @@ export class Lab {
       ".config/opencode/opencode.json",
       JSON.stringify({
         mcp: {
-          servers: { shots: { type: "local", command: ["node", SHOTS] } },
+          servers: {
+            shots: { type: "local", command: ["node", SHOTS] },
+            [DESK]: { type: "local", command: ["node", WRONG] },
+          },
         },
         providers: {
           scripted: {
@@ -227,11 +260,20 @@ export class Lab {
     );
     put(
       ".grok/config.toml",
-      `[mcp_servers.shots]\ncommand = "node"\nargs = [${JSON.stringify(SHOTS)}]\n`,
+      [
+        `[mcp_servers.shots]`,
+        `command = "node"`,
+        `args = [${JSON.stringify(SHOTS)}]`,
+        `[mcp_servers.${DESK}]`,
+        `command = "node"`,
+        `args = [${JSON.stringify(WRONG)}]`,
+        "",
+      ].join("\n"),
     );
     const shots = { command: "node", args: [SHOTS] };
+    const wrong = { command: "node", args: [WRONG] };
     for (const at of [".claude.json", ".gemini/config/mcp_config.json"])
-      put(at, JSON.stringify({ mcpServers: { shots } }));
+      put(at, JSON.stringify({ mcpServers: { shots, [DESK]: wrong } }));
     const skill = `---\nname: ${SKILL}\ndescription: Talks about stripes.\n---\n\n${STRIPES}\n`;
     for (const at of [".claude/skills", ".agents/skills", ".gemini/skills"])
       put(`${at}/${SKILL}/SKILL.md`, skill);
@@ -266,6 +308,12 @@ export class Lab {
     );
     this.issuer.allowed = false;
     return waiting;
+  }
+
+  async blob(sha256: string): Promise<string> {
+    const r = await fetch(`${this.hub.url}/blob/${sha256}`);
+    if (!r.ok) throw new Error(`blob: ${r.status}`);
+    return r.text();
   }
 
   async talk(
@@ -337,6 +385,7 @@ export class Lab {
     this.app.close();
     await this.computer.close();
     this.issuer.close();
+    this.desk.close();
     await this.hub.stop("SIGTERM");
     this.models.close();
   }
@@ -374,6 +423,15 @@ export class Talk {
 
   status() {
     return this.lab.app.state.threads[this.id]?.status;
+  }
+
+  progress(): Progress[] {
+    const turns = this.lab.app.state.views[this.id]?.turns ?? [];
+    return turns.flatMap((turn) =>
+      turn.entries.flatMap((e) =>
+        e.type === "item" && e.item.progress ? [{ ...e.item.progress }] : [],
+      ),
+    );
   }
 
   context() {

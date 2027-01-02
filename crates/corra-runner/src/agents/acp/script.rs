@@ -35,6 +35,7 @@ pub(super) fn show_script_calls(
                         text: r.text,
                         is_error: call.failed,
                         images: r.images,
+                        parts: r.parts,
                         deferred: None,
                     }),
                     status: if call.failed {

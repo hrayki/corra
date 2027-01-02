@@ -1,13 +1,15 @@
 import http from "node:http";
 
+type Json = any;
+
 export type Call =
   | { do: "run"; command: string; left: boolean; asks: boolean }
   | { do: "write"; path: string; text: string }
   | { do: "look"; path: string }
   | { do: "edit"; path: string; from: string; to: string }
-  | { do: "shots"; tool: string }
-  | { do: "find"; tool: string }
-  | { do: "corra"; tool: string }
+  | { do: "mcp"; server: string; tool: string; args: Json }
+  | { do: "find"; server: string; tool: string }
+  | { do: "resource"; server: string; uri: string }
   | { do: "wait"; seconds: number }
   | { do: "agent"; name: string; prompt: string }
   | { do: "wonder"; question: string; options: string[] };
@@ -21,7 +23,6 @@ export type Reply = ({ calls: Call[] } | { text: string }) & {
 
 export type Seen = { users: string[]; calls: number; whole: string };
 
-type Json = any;
 type Wire = {
   fits: (url: string) => boolean;
   read: (body: Json) => Seen;
@@ -54,10 +55,17 @@ function call(step: string): Call | null {
       return { do: "look", path: after };
     case "edit":
       return { do: "edit", path: rest[0], from: rest[1], to: rest[2] };
-    case "shots":
+    case "mcp":
+      return {
+        do: "mcp",
+        server: rest[0],
+        tool: rest[1],
+        args: JSON.parse(rest.slice(2).join(" ") || "{}"),
+      };
     case "find":
-    case "corra":
-      return { do: verb, tool: after };
+      return { do: "find", server: rest[0], tool: rest[1] };
+    case "resource":
+      return { do: "resource", server: rest[0], uri: rest[1] };
     case "wait":
       return { do: "wait", seconds: Number(after) };
     case "wonder": {
@@ -199,11 +207,16 @@ const anthropic: Wire = {
                 old_string: c.from,
                 new_string: c.to,
               });
-            if (c.do === "shots") return tool(`mcp__shots__${c.tool}`, {});
-            if (c.do === "corra") return tool(`mcp__corra__${c.tool}`, {});
+            if (c.do === "mcp")
+              return tool(`mcp__${c.server}__${c.tool}`, c.args);
+            if (c.do === "resource")
+              return tool("ReadMcpResourceTool", {
+                server: c.server,
+                uri: c.uri,
+              });
             if (c.do === "find")
               return tool("ToolSearch", {
-                query: `select:mcp__corra__${c.tool}`,
+                query: `select:mcp__${c.server}__${c.tool}`,
               });
             if (c.do === "wait")
               return tool("ScheduleWakeup", {
@@ -367,14 +380,16 @@ const responses: Wire = {
         return script(
           `text(await tools.apply_patch(${given(change(c.path, c.from, c.to))}))`,
         );
-      if (c.do === "shots")
+      if (c.do === "mcp") {
+        const tool = `mcp__${c.server}__${c.tool}`.replaceAll("-", "_");
         return script(
-          `const r = await tools.mcp__shots__${c.tool}({}); text(r.content[0].text)`,
+          `const r = await tools.${tool}(${given(c.args)}); text(r)`,
         );
-      if (c.do === "corra")
-        return script(
-          `const r = await tools.mcp__corra__${c.tool}({}); text(r.content[0].text)`,
-        );
+      }
+      if (c.do === "resource") {
+        const args = { server: c.server, uri: c.uri };
+        return script(`text(await tools.read_mcp_resource(${given(args)}))`);
+      }
       if (c.do === "find")
         return script(
           `text(ALL_TOOLS.filter((t) => t.name.includes(${given(c.tool)})))`,
@@ -456,6 +471,10 @@ const responses: Wire = {
   },
 };
 
+const listedAs = (body: Json, server: string): string =>
+  new RegExp(`- (${server}[\\w-]*)[ .:]`).exec(JSON.stringify(body))?.[1] ??
+  server;
+
 const gemini: Wire = {
   fits: (url) => url.includes(":streamGenerateContent"),
   tools: (b) =>
@@ -503,13 +522,20 @@ const gemini: Wire = {
         });
       if (c.do === "find") {
         const at = /App Data Directory: (.+?)\\n/.exec(JSON.stringify(b))?.[1];
-        return tool("read_file", { Path: `${at}/mcp/corra/${c.tool}.json` });
+        return tool("read_file", {
+          Path: `${at}/mcp/${listedAs(b, c.server)}/${c.tool}.json`,
+        });
       }
-      if (c.do === "shots" || c.do === "corra")
+      if (c.do === "mcp")
         return tool("call_mcp_tool", {
-          ServerName: c.do,
+          ServerName: listedAs(b, c.server),
           ToolName: c.tool,
-          Arguments: {},
+          Arguments: c.args,
+        });
+      if (c.do === "resource")
+        return tool("read_resource", {
+          ServerName: listedAs(b, c.server),
+          Uri: c.uri,
         });
       if (c.do === "wait")
         return tool("schedule", {
@@ -573,8 +599,20 @@ const opencode = (c: Call): [string, Json] => {
   if (c.do === "look") return ["read", { path: c.path }];
   if (c.do === "edit")
     return ["edit", { path: c.path, oldString: c.from, newString: c.to }];
-  if (c.do === "shots" || c.do === "corra")
-    return ["execute", { code: `return await tools.${c.do}.${c.tool}({})` }];
+  if (c.do === "mcp")
+    return [
+      "execute",
+      {
+        code: `return await tools[${JSON.stringify(c.server)}].${c.tool}(${JSON.stringify(c.args)})`,
+      },
+    ];
+  if (c.do === "resource")
+    return [
+      "execute",
+      {
+        code: `return await tools.opencode.read_mcp_resource(${JSON.stringify({ server: c.server, uri: c.uri })})`,
+      },
+    ];
   if (c.do === "find")
     return [
       "execute",
@@ -617,10 +655,15 @@ const grok = (c: Call): [string, Json] => {
       "StrReplace",
       { path: c.path, old_string: c.from, new_string: c.to },
     ];
-  if (c.do === "shots" || c.do === "corra")
-    return ["CallMcpTool", { server: c.do, toolName: c.tool }];
+  if (c.do === "mcp")
+    return [
+      "CallMcpTool",
+      { server: c.server, toolName: c.tool, arguments: c.args },
+    ];
+  if (c.do === "resource")
+    return ["FetchMcpResource", { server: c.server, uri: c.uri }];
   if (c.do === "find")
-    return ["GetMcpTools", { server: "corra", toolName: c.tool }];
+    return ["GetMcpTools", { server: c.server, toolName: c.tool }];
   if (c.do === "wait") return ["Await", { block_until_ms: c.seconds * 1000 }];
   if (c.do === "wonder")
     return [

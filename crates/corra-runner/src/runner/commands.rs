@@ -25,6 +25,9 @@ impl Runner {
         if self.has_message(thread, &id, out) {
             return true;
         }
+        if let Some(spec) = &spec {
+            self.log.keep_servers(spec);
+        }
         let parked = self.parked.remove(&thread);
         let Some(s) = self.sessions.get_mut(&thread) else {
             let spec = match spec {
@@ -265,6 +268,7 @@ impl Runner {
             settings,
             next_seq: 1,
             tools: vec![],
+            mcp: self.log.servers_away(project),
             repos: vec![],
             agent_env: vec![],
             fork_of: None,

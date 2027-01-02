@@ -8,6 +8,7 @@ mod env;
 mod exchanges;
 pub mod machine_log;
 mod managers;
+pub mod mcp;
 mod moving;
 mod news;
 pub(crate) mod notes;
@@ -183,6 +184,7 @@ pub struct Hub {
     server_links: servers::ServerLinks,
     account_sign_ins: Mutex<HashMap<String, Arc<crate::plan::PlanAuth>>>,
     exa: crate::exa::Exa,
+    mcp: mcp::Mcp,
     usage: crate::usage::UsageTracker,
     pr_cache: crate::github::PrCache,
     github_answers: crate::github::Answers,
@@ -313,6 +315,7 @@ impl Hub {
             server_links: servers::ServerLinks::default(),
             account_sign_ins: Mutex::default(),
             exa: crate::exa::Exa::default(),
+            mcp: mcp::Mcp::default(),
             usage: crate::usage::UsageTracker::default(),
             pr_cache: crate::github::PrCache::default(),
             github_answers: crate::github::Answers::default(),

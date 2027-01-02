@@ -36,6 +36,7 @@ import {
   type Part,
   type RequestView,
   type TurnView,
+  progressText,
 } from '../lib/timeline'
 import { BLOCK, WHOLE, blocksOf } from '../lib/fill'
 import type { InputPart } from '../proto/InputPart'
@@ -285,7 +286,11 @@ const liftedIn = (es: Entry[], live: boolean) =>
   es.filter(
     (e) =>
       e.type === 'item' &&
-      (e.item.body.type === 'download' || e.item.body.type === 'shown' || !!startedThreads(e.item).length || (live && runningHere(e.item))),
+      (e.item.body.type === 'download' ||
+        e.item.body.type === 'shown' ||
+        e.item.body.type === 'app' ||
+        !!startedThreads(e.item).length ||
+        (live && runningHere(e.item))),
   )
 
 function FoldCore(props: { thread: string; label: JSX.Element; entries: () => Entry[]; live: boolean; render: (e: Entry) => JSX.Element }) {
@@ -1056,6 +1061,9 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
           </span>
         </Show>
         <StepWhat name={body().name} detail={summary().detail} plain={summary().plain} live={running() && !!summary().told} />
+        <Show when={running() && progressText(props.item.progress)}>
+          {(said) => <span class="min-w-0 truncate text-[11.5px] text-faint tabular-nums">{said()}</span>}
+        </Show>
         <Show when={status() === 'failed'}>
           <span class="shrink-0 text-[11.5px] text-bad">failed</span>
         </Show>

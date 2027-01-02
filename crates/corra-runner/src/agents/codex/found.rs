@@ -170,12 +170,14 @@ fn first_prompt(history: &[(i64, corra_proto::Event)]) -> Option<String> {
 fn replay(turns: &[Value], env: &[(String, String)], at: i64) -> Vec<(i64, corra_proto::Event)> {
     let (out_tx, mut seen) = mpsc::unbounded_channel::<AgentOut>();
     let (hub_tx, _) = mpsc::unbounded_channel();
+    let (mcp_tx, _) = mpsc::unbounded_channel();
     let (_, cmds) = mpsc::unbounded_channel();
     let ctx = SessionCtx {
         baseline: Default::default(),
         tokens: None,
         managed: false,
         hub: hub_tx,
+        mcp: mcp_tx,
         sync: None,
         spec: corra_proto::StartSpec {
             thread: corra_proto::new_id(),
@@ -187,6 +189,7 @@ fn replay(turns: &[Value], env: &[(String, String)], at: i64) -> Vec<(i64, corra
             settings: corra_proto::AgentSettings::default(),
             next_seq: 1,
             tools: vec![],
+            mcp: vec![],
             repos: vec![],
             agent_env: env.to_vec(),
             account: None,

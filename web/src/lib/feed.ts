@@ -512,6 +512,7 @@ function carryLive(prev: ThreadView | undefined, next: ThreadView): ThreadView {
       if (target) {
         if (e.item.live !== undefined) target.live = e.item.live
         if (e.item.liveInput !== undefined) target.liveInput = e.item.liveInput
+        if (e.item.progress && !target.done) target.progress = e.item.progress
       } else if (e.item.live !== undefined || e.item.liveInput !== undefined) {
         t.entries.push({ type: 'item', item: { ...e.item } })
       }

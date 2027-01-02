@@ -226,19 +226,25 @@ fn session_args(cmd: &mut Command, ctx: &SessionCtx, session: &SessionRef) {
     }
 }
 
-fn mcp_args(cmd: &mut Command, ctx: &SessionCtx) {
-    let mut servers = serde_json::Map::new();
-    let mut allowed = vec![];
-    if !ctx.spec.tools.is_empty() {
-        servers.insert(
-            mcp::SERVER.into(),
-            json!({ "type": "sdk", "name": mcp::SERVER }),
-        );
-        allowed.push(format!("mcp__{}__*", mcp::SERVER));
+fn mcp_args(cmd: &mut Command, servers: &[mcp::Server]) {
+    if servers.is_empty() {
+        return;
     }
-    if !servers.is_empty() {
-        cmd.arg("--mcp-config")
-            .arg(json!({ "mcpServers": servers }).to_string());
+    let config: serde_json::Map<String, Value> = servers
+        .iter()
+        .map(|s| {
+            let name = s.name();
+            (name.into(), json!({ "type": "sdk", "name": name }))
+        })
+        .collect();
+    cmd.arg("--mcp-config")
+        .arg(json!({ "mcpServers": config }).to_string());
+    let allowed: Vec<String> = servers
+        .iter()
+        .filter(|s| !s.asks_first())
+        .map(|s| format!("mcp__{}__*", s.name()))
+        .collect();
+    if !allowed.is_empty() {
         cmd.arg("--allowedTools").arg(allowed.join(","));
     }
 }
@@ -278,6 +284,7 @@ fn spawn_claude(
     ctx: &SessionCtx,
     settings: &AgentSettings,
     session: &SessionRef,
+    servers: &[mcp::Server],
     proxy_url: Option<&str>,
 ) -> Result<Proc> {
     let mut cmd = claude_command();
@@ -311,7 +318,7 @@ fn spawn_claude(
         .arg(super::runtime_context(ctx))
         .arg("--system-prompt-snapshot")
         .arg("off");
-    mcp_args(&mut cmd, ctx);
+    mcp_args(&mut cmd, servers);
     shared_args(&mut cmd, ctx);
     cmd.current_dir(&ctx.cwd)
         .env_remove("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
@@ -371,7 +378,7 @@ struct PendingPermission {
     input: Value,
     for_session: Vec<Value>,
     why: control::Why,
-    form: Option<super::forms::Form>,
+    form: Option<corra_proto::forms::Form>,
 }
 
 struct ToolInfo {
@@ -441,7 +448,8 @@ struct State {
     deferred: Option<tokio::sync::mpsc::UnboundedSender<Value>>,
     anchor: Option<String>,
     permissions: Asks<PendingPermission>,
-    mcp: mcp::Tools,
+    servers: Vec<mcp::Server>,
+    calls: mcp::Running,
     tools: HashMap<String, ToolInfo>,
     streams: HashMap<Option<String>, StreamState>,
     message_blocks: HashMap<String, usize>,
@@ -489,17 +497,8 @@ fn new_state(ctx: &SessionCtx) -> (State, SessionRef) {
         deferred: None,
         anchor: None,
         permissions: Asks::default(),
-        mcp: mcp::Tools::new(
-            ctx.spec.thread,
-            ctx.spec.tools.clone(),
-            ctx.hub.clone(),
-            mcp::Looks {
-                out: ctx.out.clone(),
-                agent: ctx.spec.agent,
-                shelf: crate::images::Shelf::here(),
-                parks_results: false,
-            },
-        ),
+        servers: mcp::servers(ctx, false),
+        calls: mcp::Running::default(),
         tools: HashMap::new(),
         streams: HashMap::new(),
         message_blocks: HashMap::new(),
@@ -604,7 +603,13 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
             }
         }
     };
-    let mut proc = spawn_claude(ctx, &st.settings, &session, proxy.as_ref().map(|p| p.url()))?;
+    let mut proc = spawn_claude(
+        ctx,
+        &st.settings,
+        &session,
+        &st.servers,
+        proxy.as_ref().map(|p| p.url()),
+    )?;
     let res = talk(ctx, &mut st, &mut proc, held).await;
     drop(proxy);
     res
@@ -647,8 +652,9 @@ async fn converse(
     held: Vec<Message>,
 ) -> Result<()> {
     let mut init = json!({ "subtype": "initialize", "perTaskStopAffordance": true });
-    if !ctx.spec.tools.is_empty() {
-        init["sdkMcpServers"] = json!([mcp::SERVER]);
+    if !st.servers.is_empty() {
+        let names = st.servers.iter().map(mcp::Server::name);
+        init["sdkMcpServers"] = names.collect();
     }
     st.init_request = Some(proc.control(init).await?);
     ctx.out.event(Event::Status {

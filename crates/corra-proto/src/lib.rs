@@ -1,9 +1,11 @@
 pub mod app;
 pub mod event;
 pub mod files;
+pub mod forms;
 pub mod images;
 pub mod inline;
 pub mod launcher;
+pub mod mcp;
 pub mod newer;
 pub mod reply;
 pub mod runner;
@@ -24,7 +26,7 @@ pub type MachineId = uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub const RUNNER_API: u32 = 17;
+pub const RUNNER_API: u32 = 18;
 
 pub const WORK_API: u32 = 10;
 
@@ -285,6 +287,8 @@ pub struct HarnessInfo {
     pub compaction: Compaction,
     #[serde(default)]
     pub images: images::AgentImages,
+    #[serde(default)]
+    pub mcp: mcp::McpReach,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -408,6 +412,7 @@ fn base(kind: AgentKind) -> HarnessInfo {
         shared: SharedReach::default(),
         compaction: Compaction::default(),
         images: images::AgentImages::default(),
+        mcp: mcp::McpReach::default(),
     }
 }
 
@@ -441,6 +446,11 @@ impl HarnessInfo {
                 installs_itself: true,
                 title_model: Some("claude-haiku-5-5".into()),
                 images: images::claude(),
+                mcp: mcp::McpReach {
+                    prompts: false,
+                    structured: false,
+                    keeps_long_answers: true,
+                },
                 default_model: Some("default".into()),
                 compaction: Compaction::of("/compact", Some(60), Some(5), true, true),
                 modes: vec![
@@ -472,6 +482,11 @@ impl HarnessInfo {
                 titles_itself: true,
                 title_model: Some("gemini-4-hydrogen".into()),
                 images: images::antigravity(),
+                mcp: mcp::McpReach {
+                    prompts: false,
+                    structured: false,
+                    keeps_long_answers: true,
+                },
                 supports_fork: true,
                 supports_fork_at_turn: true,
                 supports_rewind: true,
@@ -507,6 +522,11 @@ impl HarnessInfo {
                 versions_bring_models: true,
                 title_model: Some("gpt-6-luna".into()),
                 images: images::codex(),
+                mcp: mcp::McpReach {
+                    prompts: false,
+                    structured: true,
+                    keeps_long_answers: false,
+                },
                 supports_effort: true,
                 supports_usage: true,
                 supports_stop_task: true,
@@ -549,6 +569,11 @@ impl HarnessInfo {
                 supports_stop_task: true,
                 sessions_change_account: true,
                 images: images::opencode(),
+                mcp: mcp::McpReach {
+                    prompts: true,
+                    structured: false,
+                    keeps_long_answers: true,
+                },
                 titles_itself: true,
                 compaction: Compaction::of("/compact", None, None, true, true),
                 supports_effort: true,
@@ -579,6 +604,11 @@ impl HarnessInfo {
                 titles_itself: true,
                 sessions_change_account: true,
                 images: images::grok(),
+                mcp: mcp::McpReach {
+                    prompts: false,
+                    structured: false,
+                    keeps_long_answers: true,
+                },
                 supports_fork: true,
                 supports_fork_at_turn: true,
                 supports_rewind: true,
@@ -1365,6 +1395,8 @@ pub struct StartSpec {
     pub settings: AgentSettings,
     pub next_seq: i64,
     pub tools: Vec<ToolDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<mcp::McpServer>,
     pub repos: Vec<Repo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agent_env: Vec<(String, String)>,

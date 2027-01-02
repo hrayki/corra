@@ -167,6 +167,7 @@ fn mark_deferred(output: &mut Option<ToolOutput>) {
                 text: String::new(),
                 is_error: false,
                 images: vec![],
+                parts: vec![],
                 deferred: Some(true),
             });
         }
@@ -178,15 +179,16 @@ fn slim_tool_call(name: &str, input: &mut serde_json::Value, output: &mut Option
         return;
     }
     let trimmed_input = slim_tool_input(input, SLIM_INPUT_BYTES);
-    let heavy_output = output
-        .as_ref()
-        .is_some_and(|o| o.text.len() > SLIM_OUTPUT_BYTES || !o.images.is_empty());
+    let heavy_output = output.as_ref().is_some_and(|o| {
+        o.text.len() > SLIM_OUTPUT_BYTES || !o.images.is_empty() || !o.parts.is_empty()
+    });
     if !trimmed_input && !heavy_output {
         return;
     }
     if heavy_output && let Some(out) = output {
         out.text.clear();
         out.images.clear();
+        out.parts.clear();
     }
     mark_deferred(output);
 }
@@ -215,6 +217,7 @@ fn stub_item_body(body: &mut ItemBody) {
             *summary = None;
             text.clear();
         }
+        ItemBody::App { page } => page.input = serde_json::Value::Null,
         ItemBody::UserMessage { .. }
         | ItemBody::AgentInfo { .. }
         | ItemBody::Compaction { .. }
@@ -755,7 +758,7 @@ fn under_hidden(
 fn run_is_lifted(entries: &[PlanEntry], work: &[usize]) -> bool {
     work.iter().any(|&ei| match &entries[ei].kind {
         PlanKind::Item { ty, name, .. } => {
-            ty == "download"
+            matches!(ty.as_str(), "download" | "app")
                 || (ty == "tool_call" && name.as_deref() == Some("corra.threads_start"))
         }
         PlanKind::Request { .. } | PlanKind::Notice { .. } | PlanKind::Compacted => false,
@@ -866,7 +869,7 @@ fn running_fold(
         };
         if !*done
             || has_children.contains(id)
-            || ty == "download"
+            || matches!(ty.as_str(), "download" | "app")
             || (ty == "tool_call"
                 && name.as_deref().is_some_and(|n| {
                     matches!(

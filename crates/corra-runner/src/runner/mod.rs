@@ -19,10 +19,12 @@ use std::time::Duration;
 
 use anyhow::Result;
 use corra_proto::app::HubToApp;
+use corra_proto::mcp::McpError;
 use corra_proto::runner::RunnerMsg;
 use corra_proto::*;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::agents::mcp::McpAsk;
 use crate::agents::{AgentOut, HubCall, SessionCmd};
 use crate::local::socket::LocalCommand;
 use crate::{agent_token, calls, local, phone, sync, term, tunnel};
@@ -125,6 +127,7 @@ fn tell(cmds: &mpsc::UnboundedSender<SessionCmd>, cmd: SessionCmd) {
 struct Channels {
     agent: mpsc::UnboundedReceiver<(ThreadId, AgentOut)>,
     hub: mpsc::UnboundedReceiver<HubCall>,
+    mcp: mpsc::UnboundedReceiver<McpAsk>,
     tokens: mpsc::UnboundedReceiver<agent_token::Ask>,
     bg: mpsc::UnboundedReceiver<term::OutItem>,
     phone: mpsc::UnboundedReceiver<RunnerMsg>,
@@ -137,6 +140,7 @@ enum Input {
     Agent(ThreadId, AgentOut),
     Local(LocalCommand),
     Call(HubCall),
+    Mcp(McpAsk),
     Token(agent_token::Ask),
     Term(term::OutItem),
     Phone(RunnerMsg),
@@ -150,6 +154,7 @@ impl Channels {
             Some((thread, out)) = self.agent.recv() => Input::Agent(thread, out),
             Some(cmd) = self.local.recv() => Input::Local(cmd),
             Some(call) = self.hub.recv() => Input::Call(call),
+            Some(ask) = self.mcp.recv() => Input::Mcp(ask),
             Some(ask) = self.tokens.recv() => Input::Token(ask),
             Some(item) = self.bg.recv() => Input::Term(item),
             Some(msg) = self.phone.recv() => Input::Phone(msg),
@@ -173,6 +178,7 @@ struct Runner {
     stop_waiters: HashMap<ThreadId, Vec<oneshot::Sender<()>>>,
     agent_tx: mpsc::UnboundedSender<(ThreadId, AgentOut)>,
     hub_tx: mpsc::UnboundedSender<HubCall>,
+    mcp_tx: mpsc::UnboundedSender<McpAsk>,
     calls: calls::Calls,
     tokens: agent_token::Pending,
     token_client: agent_token::Client,
@@ -243,6 +249,7 @@ pub async fn run(cli: Options) -> Result<()> {
     let has_hub = !cli.hub.trim().is_empty();
     let (agent_tx, agent_rx) = mpsc::unbounded_channel();
     let (hub_tx, hub_rx) = mpsc::unbounded_channel::<HubCall>();
+    let (mcp_tx, mcp_rx) = mpsc::unbounded_channel::<McpAsk>();
     let (bg_tx, bg_rx) = mpsc::unbounded_channel::<term::OutItem>();
     let (local_cmd_tx, local_rx) = mpsc::unbounded_channel::<LocalCommand>();
     let (token_tx, token_rx) = mpsc::unbounded_channel::<agent_token::Ask>();
@@ -273,6 +280,7 @@ pub async fn run(cli: Options) -> Result<()> {
         stop_waiters: HashMap::new(),
         agent_tx,
         hub_tx,
+        mcp_tx,
         calls: calls::Calls::default(),
         tokens: agent_token::Pending::default(),
         token_client,
@@ -304,6 +312,7 @@ pub async fn run(cli: Options) -> Result<()> {
         channels: Channels {
             agent: agent_rx,
             hub: hub_rx,
+            mcp: mcp_rx,
             tokens: token_rx,
             bg: bg_rx,
             phone: phone_rx,
@@ -410,6 +419,7 @@ impl Runner {
                 }
             }
             Input::Call(call) => return Some(call),
+            Input::Mcp(ask) => self.ask_server(ask, live),
             Input::Sent((thread, sent)) => self.on_sent(thread, sent, live),
             Input::Link(event) => self.on_link_event(event, live),
             Input::Token(ask) => match live {
@@ -430,6 +440,39 @@ impl Runner {
             },
         }
         None
+    }
+
+    fn ask_server(&mut self, ask: McpAsk, live: Option<&OutTx>) {
+        let call = match ask {
+            McpAsk::Call(call) => call,
+            McpAsk::Cancel(key) => {
+                let id = self.calls.cancel_mcp(key);
+                if let (Some(id), Some(out)) = (id, live) {
+                    out.send(RunnerMsg::McpCancel { id });
+                }
+                return;
+            }
+        };
+        let Some(out) = live else {
+            let away = McpError::new(
+                McpError::REFUSED,
+                "Corra's hub, which reaches it, can't be reached right now",
+            );
+            if call.reply.send(Err(away)).is_err() {
+                tracing::debug!("a call's session ended before its answer");
+            }
+            return;
+        };
+        let (thread, turn, server) = (call.thread, call.turn.clone(), call.server.clone());
+        let (method, params) = (call.method.clone(), call.params.clone());
+        out.send(RunnerMsg::McpCall {
+            id: self.calls.add_mcp(call),
+            thread,
+            turn,
+            server,
+            method,
+            params,
+        });
     }
 
     fn push(&self, msg: HubToApp) {

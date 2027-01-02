@@ -5,10 +5,12 @@ import type { AgentKind } from "../../../web/src/proto/AgentKind.ts";
 import type { Access } from "../../../web/src/proto/Access.ts";
 import type { BackgroundWork } from "../../../web/src/proto/BackgroundWork.ts";
 import { toolSummary } from "../../../web/src/lib/steps.ts";
+import { PAGE, PURPOSE } from "./desk.ts";
 import { DEVICE_CODE } from "./issuer.ts";
 import {
   type Lab,
   COMPACTS_AT,
+  DESK,
   SKILL,
   STRIPES,
   type Talk,
@@ -105,6 +107,56 @@ const compactions = (t: Talk) => {
     e.kind === "item_completed" && e.item.type === "compaction" ? [e.item] : [],
   );
   return [...new Map(shown.map((c) => [c.id, c])).values()];
+};
+
+const heard = (lab: Lab, from: number, last: string) =>
+  lab.models.asked
+    .slice(from)
+    .map((a) => a.seen.whole)
+    .filter((w) => w.includes(`do: say ${last}`) && w.includes("do: mcp"))
+    .filter((w) => !w.includes("<agent_reply>"))
+    .findLast((w) => !w.includes("rite a short title"))!;
+
+const uses = async (
+  lab: Lab,
+  agent: AgentKind,
+  tool: string,
+  args: object = {},
+  settings = free(lab, agent),
+) => {
+  const from = lab.models.asked.length;
+  const last = `Used ${tool} ${++seconds}.`;
+  const step = `mcp ${DESK} ${tool} ${JSON.stringify(args)}`;
+  const t = await lab.talk(agent, settings, step, `say ${last}`);
+  return { t, from, last };
+};
+
+const answerOf = async (lab: Lab, agent: AgentKind, tool: string) => {
+  const { t, from, last } = await uses(lab, agent, tool);
+  await t.over();
+  return { t, model: heard(lab, from, last) };
+};
+
+const deskStep = async (lab: Lab, t: Talk, tool: string) => {
+  const ended = await until(`its ${tool} step ends`, () =>
+    t.events.findLast(
+      (e) =>
+        e.kind === "item_completed" &&
+        e.item.type === "tool_call" &&
+        e.item.name === `${DESK}.${tool}`,
+    ),
+  );
+  const seq = ended.seq;
+  const opened = await lab.app.call({ op: "event_detail", thread: t.id, seq });
+  assert.ok(opened.kind === "item_completed");
+  assert.ok(opened.item.type === "tool_call" && opened.item.output);
+  return { ...opened.item, output: opened.item.output };
+};
+
+const saved = (model: string, name: RegExp) => {
+  const at = name.exec(model)?.[1];
+  assert.ok(at, `the model hears where ${name} is`);
+  return fs.readFileSync(at, "utf8");
 };
 
 export const ABILITIES: Ability[] = [
@@ -347,7 +399,7 @@ export const ABILITIES: Ability[] = [
     name: "shows the picture another tool gives back",
     run: async (lab, agent) => {
       const t = await ready(lab, agent);
-      await t.say("shots take_screenshot", "say Seen.");
+      await t.say("mcp shots take_screenshot", "say Seen.");
       const shot = t.events.findLast(
         (e) =>
           e.kind === "item_completed" &&
@@ -461,7 +513,7 @@ export const ABILITIES: Ability[] = [
     name: "asks you what a tool of yours wants to know",
     without: { antigravity: "answers it with no by itself, without a word" },
     run: async (lab, agent) => {
-      const t = await lab.talk(agent, {}, "shots ask_person", "say Asked.");
+      const t = await lab.talk(agent, {}, "mcp shots ask_person", "say Asked.");
       const ask = await until("it asks", () => t.asks()[0]);
       assert.ok(ask.request.type === "question");
       const [q] = ask.request.questions;
@@ -526,8 +578,8 @@ export const ABILITIES: Ability[] = [
       const t = await lab.talk(
         agent,
         free(lab, agent),
-        "find usage_limits",
-        "corra usage_limits",
+        "find corra usage_limits",
+        "mcp corra usage_limits",
         `say ${agent} used it.`,
       );
       await t.over();
@@ -541,6 +593,314 @@ export const ABILITIES: Ability[] = [
       assert.doesNotMatch(started, definition);
       assert.match(found, definition);
       assert.match(used, /Corra has no reading of its limits/);
+    },
+  },
+  {
+    name: "desk: knows each server's purpose and tools by name, and looks one up",
+    run: async (lab, agent) => {
+      const from = lab.models.asked.length;
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        `find ${DESK} draw`,
+        `mcp ${DESK} draw`,
+        `say ${agent} drew.`,
+      );
+      await t.over();
+      const [first, found] = lab.models.asked
+        .slice(from)
+        .map((a) => a.seen.whole)
+        .filter((w) => w.includes(`do: say ${agent} drew.`))
+        .filter((w) => w.includes("MCP servers this thread has"));
+      assert.match(
+        first,
+        new RegExp(
+          `- ${DESK}(-from-corra)? \\(The Desk\\)\\. It says of itself`,
+        ),
+      );
+      assert.ok(first.includes(PURPOSE));
+      assert.match(first, /ask_city, ask_open, board, break, count, draw/);
+      assert.doesNotMatch(first, /DRAWS-A-PICTURE|turn_board/);
+      assert.match(found, /DRAWS-A-PICTURE/);
+    },
+  },
+  {
+    name: "desk: Corra's server wins over your own of the same name",
+    run: async (lab, agent) => {
+      const { model } = await answerOf(lab, agent, "count");
+      assert.match(model, /Counted\./);
+      assert.match(model, /424242/);
+      assert.doesNotMatch(model, /THE-WRONG-DESK/);
+    },
+  },
+  {
+    name: "desk: a picture is a picture",
+    run: async (lab, agent) => {
+      const { t } = await answerOf(lab, agent, "draw");
+      const step = await deskStep(lab, t, "draw");
+      assert.equal(step.output.text, "The drawing.");
+      assert.deepEqual(
+        step.output.images?.map((i) => i.type),
+        ["stored_image"],
+      );
+    },
+  },
+  {
+    name: "desk: sounds, files and links arrive whole",
+    run: async (lab, agent) => {
+      const { t, model } = await answerOf(lab, agent, "hand_over");
+      const sound = saved(
+        model,
+        /A sound \(audio\/wav, 10 bytes\), saved at (\S+?\.wav)/,
+      );
+      assert.equal(sound, "RIFF-sound");
+      const plan =
+        /plan\.pdf \(application\/pdf, 9 bytes\) is saved at (\S+?\.pdf)/;
+      assert.equal(saved(model, plan), "PDF-bytes");
+      assert.match(model, /FILE-TEXT/);
+      assert.match(model, /Link to Seventh note: desk:\/\/notes\/7/);
+      const { output } = await deskStep(lab, t, "hand_over");
+      assert.deepEqual(
+        output.parts?.map((p) => p.type),
+        ["sound", "file", "link"],
+      );
+    },
+  },
+  {
+    name: "desk: a long answer stays within reach",
+    run: async (lab, agent) => {
+      const { t, model } = await answerOf(lab, agent, "recite");
+      assert.ok(model.length < 400_000, `it got ${model.length} characters`);
+      const files = [...model.matchAll(/(\/[^\s"'\\]+\/[^\s"'\\\]]+)/g)]
+        .map((m) => m[1].replace(/\.$/, ""))
+        .filter((f) => fs.existsSync(f) && fs.statSync(f).isFile());
+      const whole = files.some((f) =>
+        fs.readFileSync(f, "utf8").includes("THE-END"),
+      );
+      assert.ok(whole, "the model hears where the whole of it is");
+      const { output } = await deskStep(lab, t, "recite");
+      assert.ok(output.text.length < 300_000);
+      assert.match(output.text, /more characters$/);
+    },
+  },
+  {
+    name: "desk: an error is an error",
+    run: async (lab, agent) => {
+      const { t, model } = await answerOf(lab, agent, "break");
+      assert.match(model, /IT-BROKE/);
+      assert.equal((await deskStep(lab, t, "break")).status, "failed");
+    },
+  },
+  {
+    name: "desk: shows how far a long call is, and stops it with the turn",
+    run: async (lab, agent) => {
+      const ms = 60_000 + ++seconds;
+      const { t } = await uses(lab, agent, "work", { ms });
+      await until("its progress shows", () =>
+        t.progress().some((p) => /^Step \d+$/.test(p.message ?? "")),
+      );
+      await lab.app.stop(t.id);
+      await t.over();
+      await until("the server hears of it", () =>
+        lab.desk.cancelled.includes(String(ms)),
+      );
+    },
+  },
+  {
+    name: "desk: a server's form is Corra's question",
+    run: async (lab, agent) => {
+      const { t, from, last } = await uses(lab, agent, "ask_city");
+      const ask = await until("it asks", () => t.asks()[0]);
+      assert.ok(ask.request.type === "question");
+      assert.equal(t.status(), "waiting");
+      const [city, nights] = ask.request.questions;
+      assert.equal(city.question, "The Desk: Which city?\nCity");
+      assert.deepEqual(
+        nights.options.map((o) => o.label),
+        ["2", "Skip"],
+      );
+      await t.answer(ask.id, {
+        type: "answers",
+        answers: [["Paris"], ["3"]],
+      });
+      await t.over();
+      const said = heard(lab, from, last).replaceAll("\\", "");
+      const form = { action: "accept", content: { city: "Paris", nights: 3 } };
+      assert.ok(said.includes(`They said kept ${JSON.stringify(form)}`), said);
+    },
+  },
+  {
+    name: "desk: a server's link is Corra's question",
+    run: async (lab, agent) => {
+      const { t, from, last } = await uses(lab, agent, "ask_open");
+      const ask = await until("it asks", () => t.asks()[0]);
+      assert.ok(ask.request.type === "question");
+      assert.match(
+        ask.request.questions[0].question,
+        /https:\/\/desk\.example\/sign-in/,
+      );
+      await t.answer(ask.id, { type: "answers", answers: [["Done"]] });
+      await t.over();
+      const said = heard(lab, from, last).replaceAll("\\", "");
+      assert.ok(said.includes('They said kept {"action":"accept"}'), said);
+    },
+  },
+  {
+    name: "desk: a question goes when its turn is stopped",
+    run: async (lab, agent) => {
+      const { t } = await uses(lab, agent, "ask_open");
+      await until("it asks", () => t.asks()[0]);
+      await lab.app.stop(t.id);
+      await t.over();
+      await until("the question is taken back", () => t.asks().length === 0);
+    },
+  },
+  {
+    name: "desk: its tools follow the permission mode",
+    run: async (lab, agent) => {
+      const asked = await uses(
+        lab,
+        agent,
+        "wipe",
+        {},
+        { permission_mode: mode(lab, agent, "read") },
+      );
+      const before = lab.desk.calls.filter((c) => c.tool === "wipe").length;
+      const ask = await until("it asks", () => asked.t.asks()[0]);
+      assert.ok(ask.request.type === "tool_approval", ask.request.type);
+      assert.match(JSON.stringify(ask.request), /wipe/);
+      await asked.t.answer(ask.id, { type: "allow", always: false });
+      await asked.t.over();
+      const wiped = lab.desk.calls.filter((c) => c.tool === "wipe").length;
+      assert.ok(wiped > before, "it ran once allowed");
+      const { t } = await answerOf(lab, agent, "wipe");
+      assert.equal(t.events.filter((e) => e.kind === "request").length, 0);
+    },
+  },
+  {
+    name: "desk: reads its resources and uses its prompts",
+    run: async (lab, agent) => {
+      const from = lab.models.asked.length;
+      const prompts = lab.harness(agent).mcp.prompts;
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        `resource ${DESK} desk://notes/today`,
+        ...(prompts
+          ? []
+          : [
+              `mcp ${DESK} get_prompt {"name":"tidy","arguments":{"drawer":"top"}}`,
+            ]),
+        `say ${agent} read it.`,
+      );
+      await t.over();
+      const all = () =>
+        lab.models.asked
+          .slice(from)
+          .map((a) => a.seen.whole)
+          .filter((w) => w.includes(`do: say ${agent} read it.`));
+      assert.ok(all().some((w) => w.includes("NOTE-TEXT")));
+      if (!prompts) return assert.ok(all().some((w) => /TIDY top/.test(w)));
+      const command = t.events
+        .flatMap((e) => (e.kind === "session" ? e.slash_commands : []))
+        .find((c) => c.includes(DESK) && c.endsWith("tidy"));
+      assert.ok(command, "the prompt is offered as a command");
+      await t.send(`/${command} top`);
+      await t.over();
+      assert.ok(all().some((w) => /TIDY top/.test(w)));
+    },
+  },
+  {
+    name: "desk: a tool's page comes with its rules, input and result",
+    run: async (lab, agent) => {
+      const { t, from, last } = await uses(lab, agent, "board", { day: "May" });
+      await t.over();
+      const shown = await until("the page is done", () =>
+        t.events.findLast(
+          (e) => e.kind === "item_completed" && e.item.type === "app",
+        ),
+      );
+      assert.ok(shown.kind === "item_completed" && shown.item.type === "app");
+      const { page } = shown.item;
+      assert.deepEqual(
+        [page.server, page.tool, page.uri, page.status],
+        [DESK, "board", "ui://desk/board", "completed"],
+      );
+      assert.deepEqual(page.input, { day: "May" });
+      assert.deepEqual(page.rules?.connect, ["https://api.desk.example"]);
+      assert.deepEqual(page.rules?.permissions, ["camera"]);
+      assert.equal(await lab.blob(page.html.sha256), PAGE);
+      assert.ok(page.result);
+      const result = JSON.parse(await lab.blob(page.result.sha256));
+      assert.deepEqual(result.structuredContent, { day: "May" });
+      assert.equal(result._meta.seen, "ONLY-THE-PAGE");
+      assert.ok(heard(lab, from, last).includes("The board."));
+      const ask = (method: string, params: { name: string }) =>
+        lab.app.call({
+          op: "page_ask",
+          thread: t.id,
+          seq: shown.seq,
+          method,
+          params,
+        });
+      const turned = await ask("tools/call", { name: "turn_board" });
+      assert.match(JSON.stringify(turned.result), /TURNED/);
+      const other = await ask("prompts/get", { name: "tidy" });
+      assert.ok(other.error, "a page can't ask for more than tools and files");
+    },
+  },
+  {
+    name: "desk: a changed list comes with the next message, a new order changes nothing",
+    alone: true,
+    run: async (lab, agent) => {
+      const { t } = await answerOf(lab, agent, "count");
+      const starts = () =>
+        fs
+          .readdirSync(path.join(lab.home, ".corra/recordings"))
+          .filter((f) => f.startsWith(t.id)).length;
+      const began = starts();
+      lab.desk.reversed = true;
+      try {
+        await t.say("say Same.");
+        assert.equal(starts(), began, "a new order restarts nothing");
+        lab.desk.more = true;
+        const from = lab.models.asked.length;
+        await t.say("say More.");
+        const now = lab.models.asked.slice(from).map((a) => a.seen.whole);
+        assert.ok(now.some((w) => /recite, sweep, wipe/.test(w)));
+      } finally {
+        lab.desk.more = lab.desk.reversed = false;
+      }
+    },
+  },
+  {
+    name: "desk: a server taken away is refused at once",
+    alone: true,
+    run: async (lab, agent) => {
+      const cmd = nap();
+      const from = lab.models.asked.length;
+      const t = await lab.talk(
+        agent,
+        free(lab, agent),
+        `run ${cmd.replace(/\d+/, "4")} # ${cmd}`,
+        `mcp ${DESK} count`,
+        "say Tried the desk.",
+      );
+      await until("its first step shows", () =>
+        rows(t, "Bash").some((r) => JSON.stringify(r.input).includes(cmd)),
+      );
+      lab.giveDesk(false);
+      try {
+        const before = lab.desk.calls.length;
+        await t.over();
+        assert.equal(lab.desk.calls.length, before);
+        assert.match(
+          heard(lab, from, "Tried the desk."),
+          /isn't available: this thread/,
+        );
+      } finally {
+        lab.giveDesk(true);
+      }
     },
   },
   {
@@ -683,7 +1043,7 @@ export const ABILITIES: Ability[] = [
       const raw = lab
         .stepsOf(agent)
         .map(({ name, input }) => toolSummary(name, input).verb)
-        .filter((verb) => !/^[A-Z][a-z]+( |$)|^shots: /.test(verb));
+        .filter((verb) => !/^[A-Z][a-z]+( |$)|^(shots|my-desk): /.test(verb));
       assert.deepEqual([...new Set(raw)], []);
     },
   },

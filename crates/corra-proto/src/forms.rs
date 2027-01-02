@@ -1,12 +1,51 @@
-use corra_proto::*;
 use serde_json::{Value, json};
+
+use crate::{Question, QuestionOption, RequestResponse};
 
 const TYPED: [&str; 2] = ["_other", "_custom"];
 const DONE: &str = "Done";
+const YES: &str = "Yes";
 const NO: &str = "No";
+const SKIP: &str = "Skip";
+const SUGGESTED: &str = "Suggested";
 
 pub struct Form {
     fields: Vec<Field>,
+    agrees: Option<Agrees>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Agrees {
+    Opened,
+    Empty,
+}
+
+impl Agrees {
+    fn label(self) -> &'static str {
+        match self {
+            Agrees::Opened => DONE,
+            Agrees::Empty => YES,
+        }
+    }
+
+    fn ask(self, question: String) -> (Form, Vec<Question>) {
+        let options = [self.label(), NO].map(|label| QuestionOption {
+            label: label.into(),
+            description: None,
+        });
+        let question = Question {
+            question,
+            header: None,
+            options: options.to_vec(),
+            multi_select: false,
+            options_only: true,
+        };
+        let form = Form {
+            fields: vec![],
+            agrees: Some(self),
+        };
+        (form, vec![question])
+    }
 }
 
 struct Field {
@@ -53,7 +92,11 @@ pub fn of_schema(schema: &Value, order: &Value) -> Option<(Form, Vec<Question>)>
         })
         .collect();
     let (fields, questions): (Vec<Field>, Vec<Question>) = out?.into_iter().unzip();
-    (!fields.is_empty()).then_some((Form { fields }, questions))
+    let form = Form {
+        fields,
+        agrees: None,
+    };
+    (!form.fields.is_empty()).then_some((form, questions))
 }
 
 pub fn of_tool(
@@ -64,22 +107,56 @@ pub fn of_tool(
 ) -> Option<(Form, Vec<Question>)> {
     let message = message.as_str().unwrap_or_default().trim();
     if let Some(url) = url.as_str() {
-        let options = [DONE, NO].map(|label| QuestionOption {
-            label: label.into(),
-            description: None,
-        });
-        let question = Question {
-            question: format!("{message}\n{url}").trim().to_string(),
-            header: None,
-            options: options.to_vec(),
-            multi_select: false,
-            options_only: true,
-        };
-        return Some((Form { fields: vec![] }, vec![question]));
+        let asked = format!("{message}\n{url}").trim().to_string();
+        return Some(Agrees::Opened.ask(asked));
+    }
+    if schema["properties"]
+        .as_object()
+        .is_some_and(|p| p.is_empty())
+    {
+        return Some(Agrees::Empty.ask(message.to_string()));
     }
     let (form, mut questions) = of_schema(schema, order)?;
+    for (f, q) in form.fields.iter().zip(&mut questions) {
+        suggest(f, q, &schema["properties"][&f.key]["default"]);
+        let required = schema["required"].as_array().into_iter().flatten();
+        if !required.into_iter().any(|r| r == f.key.as_str()) {
+            may_skip(q);
+        }
+    }
     introduce(&mut questions, message);
     Some((form, questions))
+}
+
+fn suggest(f: &Field, q: &mut Question, default: &Value) {
+    let many = default.as_array().cloned();
+    for v in many.unwrap_or_else(|| vec![default.clone()]) {
+        let said = match &v {
+            Value::String(s) => s.clone(),
+            Value::Bool(_) | Value::Number(_) => v.to_string(),
+            Value::Null | Value::Array(_) | Value::Object(_) => continue,
+        };
+        let known = f.options.iter().position(|(value, _)| *value == said);
+        match known.and_then(|n| q.options.get_mut(n)) {
+            Some(o) => {
+                o.description.get_or_insert_with(|| SUGGESTED.into());
+            }
+            None if f.options.is_empty() && !said.is_empty() => q.options.push(QuestionOption {
+                label: said,
+                description: Some(SUGGESTED.into()),
+            }),
+            None => {}
+        }
+    }
+}
+
+fn may_skip(q: &mut Question) {
+    if !q.options.iter().any(|o| o.label == SKIP) {
+        q.options.push(QuestionOption {
+            label: SKIP.into(),
+            description: None,
+        });
+    }
 }
 
 pub fn introduce(questions: &mut [Question], message: &str) {
@@ -126,7 +203,7 @@ fn field(key: &str, f: &Value, other: Option<String>) -> Option<(Field, Question
         }
     }
     if kind == Kind::Bool {
-        offer("true", Some("Yes".into()), None);
+        offer("true", Some(YES.into()), None);
         offer("false", Some(NO.into()), None);
     }
     let (title, asked) = (text(&f["title"]), text(&f["description"]));
@@ -154,11 +231,16 @@ impl Form {
         let RequestResponse::Answers { answers } = response else {
             return json!({ "action": "cancel" });
         };
-        if !self.fields.is_empty() {
+        let Some(agrees) = self.agrees else {
             return json!({ "action": "accept", "content": self.content(answers) });
+        };
+        if !answers.iter().flatten().any(|a| a == agrees.label()) {
+            return json!({ "action": "decline" });
         }
-        let done = answers.iter().flatten().any(|a| a == DONE);
-        json!({ "action": if done { "accept" } else { "decline" } })
+        match agrees {
+            Agrees::Opened => json!({ "action": "accept" }),
+            Agrees::Empty => json!({ "action": "accept", "content": {} }),
+        }
     }
 
     fn content(&self, answers: &[Vec<String>]) -> Value {
@@ -169,6 +251,7 @@ impl Form {
             for a in picked.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
                 match f.options.iter().find(|(_, title)| title == a) {
                     Some((value, _)) => values.push(value.clone()),
+                    None if a == SKIP => {}
                     None => typed.push(a.to_string()),
                 }
             }
@@ -217,19 +300,58 @@ mod tests {
             "guests": { "type": "integer", "title": "Guests" },
             "city": { "type": "string", "title": "City", "description": "Where to?" },
             "pets": { "type": "boolean", "title": "Pets?" },
-        } });
-        let order = json!(["city", "guests", "when", "pets"]);
+            "email": { "type": "string", "title": "Email", "default": "me@desk.example" },
+            "note": { "type": "string", "title": "Note" },
+        }, "required": ["when", "guests", "city", "pets"] });
+        let order = json!(["city", "guests", "when", "pets", "email", "note"]);
         let (form, questions) =
             of_tool(&json!("Book a table"), &Value::Null, &schema, &order).unwrap();
         assert_eq!(questions[0].question, "Book a table\nWhere to?");
         assert_eq!(questions[3].options.len(), 2);
+        let offered = |n: usize| {
+            let options = questions[n].options.iter();
+            options.map(|o| o.label.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(offered(0), [""; 0]);
+        assert_eq!(offered(4), ["me@desk.example", "Skip"]);
+        let picked = [
+            &["Oslo"][..],
+            &["4"],
+            &["Evening"],
+            &["No"],
+            &["me@desk.example"],
+            &["Skip"],
+        ];
         assert_eq!(
-            form.reply(&answers(&[&["Oslo"], &["4"], &["Evening"], &["No"]])),
-            json!({ "action": "accept", "content": { "city": "Oslo", "guests": 4, "when": "pm", "pets": false } })
+            form.reply(&answers(&picked)),
+            json!({ "action": "accept", "content": {
+                "city": "Oslo", "guests": 4, "when": "pm", "pets": false, "email": "me@desk.example",
+            } })
         );
         assert_eq!(
             form.reply(&RequestResponse::Cancelled),
             json!({ "action": "cancel" })
+        );
+    }
+
+    #[test]
+    fn a_form_without_fields_asks_for_a_yes() {
+        let empty = json!({ "type": "object", "properties": {} });
+        let (form, questions) = of_tool(
+            &json!("Delete 3 notes?"),
+            &Value::Null,
+            &empty,
+            &Value::Null,
+        )
+        .unwrap();
+        assert_eq!(questions[0].question, "Delete 3 notes?");
+        assert_eq!(
+            form.reply(&answers(&[&["Yes"]])),
+            json!({ "action": "accept", "content": {} })
+        );
+        assert_eq!(
+            form.reply(&answers(&[&["No"]])),
+            json!({ "action": "decline" })
         );
     }
 

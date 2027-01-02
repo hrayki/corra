@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 
 use super::turns::current_turn;
 use super::{PendingPermission, Proc, State};
-use crate::agents::mcp::{self, Answer};
-use crate::agents::{SessionCtx, forms};
+use crate::agents::SessionCtx;
+use crate::agents::mcp::{Answer, Notify};
+use corra_proto::forms;
 
 const SKIP_EVEN_MORE: &str = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS";
 
@@ -66,8 +67,8 @@ pub(super) async fn on_control_request(
             );
         }
         "elicitation" => on_elicitation(ctx, st, proc, id, req).await?,
-        "mcp_message" if req["server_name"] == mcp::SERVER => {
-            on_mcp(st, proc, id, req["message"].clone()).await?;
+        "mcp_message" if st.servers.iter().any(|s| req["server_name"] == s.name()) => {
+            on_mcp(st, proc, id, req).await?;
         }
         other => {
             proc.write(&json!({
@@ -298,29 +299,32 @@ pub(super) async fn on_mcp(
     st: &mut State,
     proc: &mut Proc,
     request_id: String,
-    msg: Value,
+    req: &Value,
 ) -> Result<()> {
+    let named = st.servers.iter().find(|s| req["server_name"] == s.name());
+    let (Some(server), msg) = (named.cloned(), &req["message"]) else {
+        return Ok(());
+    };
     let wrap = move |answer: Value| {
         json!({
             "type": "control_response",
             "response": { "subtype": "success", "request_id": request_id, "response": { "mcp_response": answer } }
         })
     };
-    match st
-        .mcp
-        .answer(&msg, || st.turns.open().cloned().unwrap_or_default())
-    {
+    let turn = || st.turns.open_or_last().unwrap_or_default();
+    match server.answer(msg, turn, Notify::default()) {
         Answer::Now(v) => proc.write(&wrap(v)).await?,
         Answer::Nothing => {
+            st.calls.heard(&server, msg);
             proc.write(&wrap(json!({ "jsonrpc": "2.0", "id": 0, "result": {} })))
                 .await?
         }
         Answer::Later(answer) => {
             let deferred = st.deferred.clone();
-            tokio::spawn(async move {
+            st.calls.start(&server, msg, async move {
                 let v = wrap(answer.await);
                 if deferred.is_none_or(|d| d.send(v).is_err()) {
-                    tracing::debug!("Claude Code went away before a Corra tool answered");
+                    tracing::debug!("Claude Code went away before a tool answered");
                 }
             });
         }

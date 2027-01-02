@@ -377,6 +377,7 @@ fn history(s: &ClaudeSession) -> Result<Vec<(i64, Event)>> {
                         text: text.clone(),
                         is_error: *is_error,
                         images: vec![],
+                        parts: vec![],
                         deferred: None,
                     });
                     let status = match &output {

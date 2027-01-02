@@ -14,10 +14,12 @@ use crate::{agents, files, git, secrets};
 
 const IGNORED_AFTER: Duration = Duration::from_secs(60);
 
-fn spec_mark(tools: &[ToolDef], env: &[(String, String)]) -> [u8; 32] {
+fn spec_mark(spec: &StartSpec) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    h.update(serde_json::to_vec(&(tools, env)).unwrap_or_default());
+    let servers = mcp::in_order(spec.mcp.clone());
+    let marked = (&spec.tools, &spec.agent_env, servers);
+    h.update(serde_json::to_vec(&marked).unwrap_or_default());
     h.finalize().into()
 }
 
@@ -34,7 +36,7 @@ impl Session {
             || cur.context != next.context
             || cur.shared != next.shared
             || cur.rules != next.rules
-            || spec_mark(&cur.tools, &cur.agent_env) != spec_mark(&next.tools, &next.agent_env)
+            || spec_mark(cur) != spec_mark(next)
             || self.wants_newer_agent(next, installed)
     }
 
@@ -177,6 +179,7 @@ impl Runner {
             baseline,
             managed: self.agents.managed(),
             hub: self.hub_tx.clone(),
+            mcp: self.mcp_tx.clone(),
             sync: self.sync.clone(),
             spec,
             cwd,

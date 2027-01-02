@@ -364,6 +364,7 @@ pub struct AppReplies {
     pub search: Searched,
     pub last_replies: Vec<LastReply>,
     pub event_detail: StoredEvent,
+    pub page_ask: crate::mcp::PageAnswer,
     pub fold_events: Vec<StoredEvent>,
     pub unsubscribe: (),
     pub create_project: Project,

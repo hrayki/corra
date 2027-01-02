@@ -132,6 +132,7 @@ pub(super) fn over(ctx: &SessionCtx, st: &mut State, id: &str, failed: bool) {
                         text: tool.output,
                         is_error: failed,
                         images: vec![],
+                        parts: vec![],
                         deferred: None,
                     }),
                     status: if failed {

@@ -86,6 +86,7 @@ fn step(item: &Item) -> Option<String> {
         | ItemBody::AgentInfo { .. }
         | ItemBody::Download { .. }
         | ItemBody::Shown { .. }
+        | ItemBody::App { .. }
         | ItemBody::Compaction { .. } => None,
     }
 }

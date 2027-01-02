@@ -4,11 +4,14 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use corra_core::notes::NOTE;
 use corra_proto::images::{HeldImages, ImageLimits, ImageRef};
+use corra_proto::mcp::{Progress, ToolPart};
 use corra_proto::*;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::AgentOut;
+use super::acp::SCRIPT;
+use super::mcp::answer::{Fitted, stored};
 
 #[derive(Clone)]
 pub struct Out {
@@ -17,13 +20,42 @@ pub struct Out {
     limits: Arc<ImageLimits>,
     parked: Arc<Mutex<Vec<Parked>>>,
     model: Arc<Mutex<Option<String>>>,
+    steps: Arc<Mutex<Vec<Running>>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Step {
+    pub call: Option<String>,
+    pub name: String,
+    pub input: Value,
+}
+
+struct Running {
+    item: String,
+    parent: Option<String>,
+    name: String,
+    input: Value,
 }
 
 struct Parked {
-    tool: String,
-    input: Value,
+    step: Step,
     text: String,
-    image: Option<ImageRef>,
+    images: Vec<ImageRef>,
+    parts: Vec<ToolPart>,
+    whole: bool,
+}
+
+impl Parked {
+    fn is_of(&self, tool: &str, input: Option<&Value>) -> bool {
+        plain(&self.step.name) == plain(tool) && input.is_none_or(|i| self.step.input == *i)
+    }
+}
+
+fn plain(tool: &str) -> String {
+    match tool.split_once('.') {
+        Some((server, tool)) => mcp_tool_name(server, tool),
+        None => tool.to_string(),
+    }
 }
 
 const MOST_PARKED: usize = 100;
@@ -31,6 +63,8 @@ const MOST_PARKED: usize = 100;
 pub struct ToolResult {
     pub text: String,
     pub images: Vec<InputPart>,
+    pub parts: Vec<ToolPart>,
+    pub whole: bool,
 }
 
 #[derive(Default)]
@@ -106,6 +140,7 @@ impl Out {
             limits: Arc::new(limits),
             parked: Arc::default(),
             model: Arc::default(),
+            steps: Arc::default(),
         }
     }
 
@@ -122,7 +157,7 @@ impl Out {
     pub fn held(&self) -> HeldImages {
         let mut held = *self.held.lock().unwrap();
         for p in self.parked.lock().unwrap().iter() {
-            if let Some(image) = &p.image {
+            for image in &p.images {
                 held.add(image, &self.limits);
             }
         }
@@ -136,41 +171,110 @@ impl Out {
         text: String,
         image: Option<ImageRef>,
     ) {
-        let mut parked = self.parked.lock().unwrap();
-        if parked.len() >= MOST_PARKED
-            && let Some(old) = parked.iter().position(|p| p.image.is_none())
-        {
-            parked.remove(old);
-        }
-        parked.push(Parked {
-            tool,
-            input,
+        self.park(Parked {
+            step: Step {
+                call: None,
+                name: tool,
+                input,
+            },
             text,
-            image,
+            images: image.into_iter().collect(),
+            parts: vec![],
+            whole: false,
         });
     }
 
-    pub fn take_tool_result(&self, tool: &str, input: &Value) -> Option<ToolResult> {
+    pub fn park_answer(&self, step: Step, answer: Fitted) {
+        self.park(Parked {
+            step,
+            text: answer.text,
+            images: answer.images,
+            parts: answer.parts,
+            whole: true,
+        });
+    }
+
+    fn park(&self, result: Parked) {
         let mut parked = self.parked.lock().unwrap();
-        let at = parked
-            .iter()
-            .position(|p| p.tool == tool && p.input == *input)
-            .or_else(|| parked.iter().position(|p| p.tool == tool));
+        if parked.len() >= MOST_PARKED
+            && let Some(old) = parked.iter().position(|p| p.images.is_empty())
+        {
+            parked.remove(old);
+        }
+        parked.push(result);
+    }
+
+    pub fn progress(&self, step: &Step, turn: &str, now: Progress) {
+        let found = {
+            let steps = self.steps.lock().unwrap();
+            let by = |fits: &dyn Fn(&Running) -> bool| steps.iter().rev().find(|s| fits(s));
+            by(&|s| step.call.as_ref() == Some(&s.item))
+                .or_else(|| by(&|s| plain(&s.name) == plain(&step.name) && s.input == step.input))
+                .or_else(|| by(&|s| plain(&s.name) == plain(&step.name)))
+                .or_else(|| by(&|s| s.name == SCRIPT))
+                .map(|s| (s.item.clone(), s.parent.clone()))
+        };
+        if let Some((item, parent)) = found {
+            self.delta(turn.to_string(), item, parent, Delta::Progress { now });
+        }
+    }
+
+    fn note_step(&self, e: &Event) {
+        let (Event::ItemStarted { item, .. } | Event::ItemCompleted { item, .. }) = e else {
+            return;
+        };
+        let ItemBody::ToolCall { name, input, .. } = &item.body else {
+            return;
+        };
+        let mut steps = self.steps.lock().unwrap();
+        steps.retain(|s| s.item != item.id);
+        if matches!(e, Event::ItemStarted { .. }) && (name.contains('.') || name == SCRIPT) {
+            steps.push(Running {
+                item: item.id.clone(),
+                parent: item.parent.clone(),
+                name: name.clone(),
+                input: input.clone(),
+            });
+        }
+    }
+
+    pub fn take_tool_result(&self, tool: &str, input: &Value) -> Option<ToolResult> {
+        self.take_result_of("", tool, input)
+    }
+
+    fn take_result_of(&self, item: &str, tool: &str, input: &Value) -> Option<ToolResult> {
+        let mut parked = self.parked.lock().unwrap();
+        let by = |fits: &dyn Fn(&Parked) -> bool| parked.iter().position(fits);
+        let at = by(&|p| p.step.call.as_deref() == Some(item))
+            .or_else(|| by(&|p| p.is_of(tool, Some(input))))
+            .or_else(|| by(&|p| p.is_of(tool, None)));
         let found = parked.remove(at?);
         Some(ToolResult {
             text: found.text,
-            images: found
-                .image
-                .into_iter()
-                .map(InputPart::StoredImage)
-                .collect(),
+            images: stored(found.images),
+            parts: found.parts,
+            whole: found.whole,
         })
     }
 
-    pub fn take_tool_image(&self, tool: &str, input: &Value) -> Vec<InputPart> {
-        self.take_tool_result(tool, input)
-            .map(|r| r.images)
-            .unwrap_or_default()
+    pub fn settle(
+        &self,
+        item: &str,
+        tool: &str,
+        input: &Value,
+        mut output: ToolOutput,
+    ) -> ToolOutput {
+        let Some(ours) = self.take_result_of(item, tool, input) else {
+            return output;
+        };
+        if !ours.images.is_empty() || ours.whole {
+            output.images = ours.images;
+        }
+        if ours.whole {
+            output.text = ours.text;
+            output.parts = ours.parts;
+        }
+        output
     }
 
     fn send(&self, o: AgentOut) {
@@ -183,6 +287,7 @@ impl Out {
         if let Event::Session { model, .. } = &e {
             self.uses_model(model.as_ref());
         }
+        self.note_step(&e);
         e.hold_images(&mut self.held.lock().unwrap(), &self.limits);
         self.send(AgentOut::Event(e));
     }

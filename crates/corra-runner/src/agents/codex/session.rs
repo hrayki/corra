@@ -2,12 +2,12 @@ use std::collections::{HashMap, VecDeque};
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::settings::BYPASS_EVERYTHING;
-use corra_proto::*;
+use corra_proto::{forms, *};
 use serde_json::{Value, json};
 
 use super::super::child::{EndedTurn, GaveUp, stopped, with_output};
 use super::super::session::{Lasts, ModelSwitch};
-use super::super::{Message, SessionCmd, SessionCtx, SessionLost, SignedOut, forms, mcp};
+use super::super::{Message, SessionCmd, SessionCtx, SessionLost, SignedOut, mcp};
 use super::children::{self, Kids, Next, Running};
 use super::client::{self, Rpc};
 use super::commands::Place;
@@ -164,37 +164,10 @@ pub async fn run(mut ctx: SessionCtx) {
 async fn drive(ctx: &mut SessionCtx) -> Result<()> {
     let bin = install::install(ctx.out.saying()).await?;
     let turn = mcp::CurrentTurn::default();
-    let server = if ctx.spec.tools.is_empty() {
-        None
-    } else {
-        Some(mcp::serve(
-            mcp::Tools::new(
-                ctx.spec.thread,
-                ctx.spec.tools.clone(),
-                ctx.hub.clone(),
-                mcp::Looks {
-                    out: ctx.out.clone(),
-                    agent: ctx.spec.agent,
-                    shelf: crate::images::Shelf::here(),
-                    parks_results: true,
-                },
-            ),
-            turn.clone(),
-            &mcp::socket_dir(),
-        )?)
-    };
-    let mcp_servers = server.as_ref().map(|s| {
-        json!({
-            mcp::SERVER: {
-                "command": std::env::current_exe()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_else(|_| "corra-runner".into()),
-                "args": ["mcp-bridge", s.path.to_string_lossy()],
-                "default_tools_approval_mode": "approve",
-                "tool_timeout_sec": mcp::LONGEST_CALL.as_secs(),
-            }
-        })
-    });
+    let servers = mcp::serve_all(ctx, &turn)?;
+    let mcp_servers = (!servers.is_empty())
+        .then(|| mcp_servers(&servers))
+        .transpose()?;
     let telemetry_off = super::telemetry_off(
         &ctx.spec.agent_env,
         ctx.spec.shared.as_ref().is_none_or(|s| s.telemetry),
@@ -209,7 +182,7 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
     let mut rpc = Rpc::spawn(cmd, auth, rec)?;
     let result = talk(ctx, &mut rpc, mcp_servers, turn).await;
     rpc.kill().await;
-    drop(server);
+    drop(servers);
     match result {
         Ok(()) => Ok(()),
         Err(e) if e.is::<EndedTurn>() || e.is::<GaveUp>() => Err(e),
@@ -218,6 +191,23 @@ async fn drive(ctx: &mut SessionCtx) -> Result<()> {
             Err(anyhow!(with_output(format!("{e:#}"), &tail)))
         }
     }
+}
+
+fn mcp_servers(servers: &[mcp::Socket]) -> Result<Value> {
+    let mut all = serde_json::Map::new();
+    for s in servers {
+        let (command, args) = s.command()?;
+        let mut config = json!({
+            "command": command,
+            "args": args,
+            "tool_timeout_sec": mcp::LONGEST_CALL.as_secs(),
+        });
+        if !s.asks_first {
+            config["default_tools_approval_mode"] = json!("approve");
+        }
+        all.insert(s.name.clone(), config);
+    }
+    Ok(Value::Object(all))
 }
 
 async fn talk(
@@ -962,6 +952,15 @@ async fn answer(
             return Ok(());
         }
         (AskKind::Form { form }, _) => form.reply(&response),
+        (AskKind::McpTool, RequestResponse::Allow { always }) => {
+            let mut reply = json!({ "action": "accept", "content": {} });
+            if *always {
+                reply["_meta"] = json!({ "persist": "session" });
+            }
+            reply
+        }
+        (AskKind::McpTool, RequestResponse::Cancelled { .. }) => json!({ "action": "cancel" }),
+        (AskKind::McpTool, _) => json!({ "action": "decline" }),
         (AskKind::Question { ids }, RequestResponse::Answers { answers }) => {
             let mut map = serde_json::Map::new();
             for (id, picked) in ids.iter().zip(answers) {
@@ -1263,6 +1262,11 @@ async fn on_request(
         }
         "item/permissions/requestApproval" => {
             on_permissions(ctx, rpc, st, &route, &id, params).await
+        }
+        "mcpServer/elicitation/request"
+            if params["_meta"]["codex_approval_kind"] == "mcp_tool_call" =>
+        {
+            on_mcp_approval(ctx, rpc, st, &route, &id, params).await
         }
         "mcpServer/elicitation/request" => {
             if on_elicitation(ctx, st, &route, id.clone(), params) {
@@ -2085,6 +2089,46 @@ async fn on_permissions(
             kind: AskKind::Permissions {
                 permissions: params["permissions"].clone(),
             },
+        },
+    );
+    Ok(())
+}
+
+async fn on_mcp_approval(
+    ctx: &SessionCtx,
+    rpc: &mut Rpc,
+    st: &mut State,
+    route: &Route,
+    id: &Value,
+    params: &Value,
+) -> Result<()> {
+    if bypassing(st) {
+        return rpc
+            .reply(id, json!({ "action": "accept", "content": {} }))
+            .await;
+    }
+    let about = &params["_meta"];
+    let server = params["serverName"].as_str().unwrap_or_default();
+    let tool = about["tool_name"].as_str().unwrap_or_default();
+    let input = Some(&about["tool_params"]).filter(|v| v.is_object());
+    let persists = &about["persist"];
+    st.asks.ask(
+        &ctx.out,
+        format!("codex-{}", uuid::Uuid::now_v7()),
+        route.turn.clone(),
+        AgentRequest::ToolApproval {
+            tool: mcp_tool_name(server, tool),
+            input: input.cloned().unwrap_or_else(|| json!({})),
+            reason: None,
+            tool_call: route.tool_call(params),
+            for_session: persists == "session"
+                || persists
+                    .as_array()
+                    .is_some_and(|p| p.iter().any(|p| p == "session")),
+        },
+        Ask {
+            rpc: id.clone(),
+            kind: AskKind::McpTool,
         },
     );
     Ok(())

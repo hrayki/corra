@@ -508,7 +508,7 @@ impl Hub {
             let Event::Request {
                 id,
                 turn: of,
-                request: AgentRequest::HubAction { .. },
+                request: _,
             } = e.event
             else {
                 continue;
@@ -1734,6 +1734,8 @@ impl Hub {
             RunnerMsg::AgentUsage { .. }
             | RunnerMsg::AgentToken { .. }
             | RunnerMsg::Call { .. }
+            | RunnerMsg::McpCall { .. }
+            | RunnerMsg::McpCancel { .. }
             | RunnerMsg::Titled { .. } => {}
         }
         Ok(())
@@ -1863,6 +1865,8 @@ impl Hub {
             | RunnerMsg::AgentUsage { .. }
             | RunnerMsg::AgentToken { .. }
             | RunnerMsg::Call { .. }
+            | RunnerMsg::McpCall { .. }
+            | RunnerMsg::McpCancel { .. }
             | RunnerMsg::Titled { .. } => {}
         }
         Ok(())

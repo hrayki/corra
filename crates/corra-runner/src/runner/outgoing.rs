@@ -34,9 +34,8 @@ impl Outgoing {
 
     fn lacking(&self, event: &Event) -> Vec<String> {
         let mut out: Vec<String> = event
-            .images()
-            .iter()
-            .flat_map(|i| i.blobs())
+            .sent_blobs()
+            .into_iter()
             .map(|(sha, _)| sha)
             .filter(|sha| !self.there.contains(sha))
             .collect();

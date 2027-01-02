@@ -72,13 +72,14 @@ describes. `scripts/dev-hub status` shows what runs, and `reset-machines` puts t
 Claude Code, Codex, OpenCode, Antigravity and Grok Build (kept in `~/.cache/corra-agents`), and has each one do
 everything in `scripts/dev/agents/abilities.ts`: stop one background command or subagent and leave the others, rewind,
 fork from an earlier message, compact by hand and at a chosen size, ask before a command, take edits without asking,
-follow a skill, ask a question, also one of an MCP server (`shots.ts`), show pictures, a subagent's thinking and what it
-spent, mark what failed, say how a crash ended it, sign in, run on a plan the hub signed in to. Only the models are
-scripted. `models.ts` speaks the APIs the agents call and does what the `do:` lines of a message say, like `do: leave
-sleep 60` or `do: agent Kid | run ls`, so it needs no account and costs nothing. `issuer.ts` stands in for OpenAI's and
-xAI's sign-in. An ability an agent can't have says why in `without`. What the agents and the runner said to each other
-is in the kept folder, under `bench/home/.corra/recordings`. A check deletes its threads when it ends, so their
-agents' processes don't fill the memory.
+follow a skill, ask a question, also one of an MCP server of the user's own (`shots.ts`), use an MCP server the thread
+was given (`desk.ts`, and `wrong.ts` in the agent's own settings under the same name), show pictures, a subagent's
+thinking and what it spent, mark what failed, say how a crash ended it, sign in, run on a plan the hub signed in to.
+Only the models are scripted. `models.ts` speaks the APIs the agents call and does what the `do:` lines of a message
+say, like `do: leave sleep 60` or `do: agent Kid | run ls`, so it needs no account and costs nothing. `issuer.ts` stands
+in for OpenAI's and xAI's sign-in. An ability an agent can't have says why in `without`. What the agents and the runner
+said to each other is in the kept folder, under `bench/home/.corra/recordings`. A check deletes its threads when it
+ends, so their agents' processes don't fill the memory.
 
 `.github/workflows/agents.yml` runs it when the runner changes on `next`, and every morning, because an agent's own
 update can break Corra too. It isn't part of the `ci` workflow, so a company's outage can't hold up a release.

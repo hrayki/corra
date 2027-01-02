@@ -11,6 +11,7 @@ import type { Choice } from '../proto/Choice'
 import type { HarnessInfo } from '../proto/HarnessInfo'
 import type { FoldBlock } from '../proto/FoldBlock'
 import type { FoldRange } from '../proto/FoldRange'
+import type { Progress } from '../proto/Progress'
 
 export type ItemView = {
   id: string
@@ -22,6 +23,7 @@ export type ItemView = {
   ended?: number
   live?: string
   liveInput?: string
+  progress?: Progress
   unread?: boolean
 }
 
@@ -315,6 +317,7 @@ export function apply(v: ThreadView, e: StoredEvent) {
           existing.ended ??= e.ts
           existing.live = undefined
           existing.liveInput = undefined
+          existing.progress = undefined
           if (body.type === 'agent_message' || body.type === 'reasoning') moveItemToEnd(t, id)
         }
       } else {
@@ -399,6 +402,10 @@ export function applyDelta(v: ThreadView, turn: string, item: string, parent: st
   const t = turnOf(v, turn, Date.now())
   if (!t) return
   let it = findItem(t, item)
+  if (d.type === 'progress') {
+    if (it && !it.done) it.progress = d.now
+    return
+  }
   if (!it) {
     if (d.type !== 'tool_input' && !d.text) return
     const body: ItemBody =
@@ -417,6 +424,12 @@ export function applyDelta(v: ThreadView, turn: string, item: string, parent: st
     it.live = (it.live ?? saidBefore(it.body)) + d.text
     moveItemToEnd(t, item)
   }
+}
+
+export function progressText(now: Progress | undefined): string {
+  if (!now) return ''
+  const part = now.total ? `${Math.min(100, Math.round((100 * now.progress) / now.total))}%` : ''
+  return [now.message?.trim(), part].filter(Boolean).join(', ')
 }
 
 export function patchItemDetail(v: ThreadView, itemId: string, body: ItemBody): boolean {

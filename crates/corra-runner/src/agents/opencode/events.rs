@@ -296,12 +296,11 @@ impl Scope {
         let output = ToolOutput {
             text,
             is_error: failed,
-            images: match at.out.take_tool_image(&t.name, &t.input) {
-                ours if !ours.is_empty() => ours,
-                _ => pictures::in_result(&data["content"]),
-            },
+            images: pictures::in_result(&data["content"]),
+            parts: vec![],
             deferred: None,
         };
+        let output = at.out.settle(id, &t.name, &t.input, output);
         let status = match data["error"]["type"].as_str() {
             _ if !failed => ToolStatus::Completed,
             Some("permission.rejected") => ToolStatus::Denied,
@@ -346,6 +345,7 @@ impl Scope {
                     text: r.text,
                     is_error: call.failed,
                     images: r.images,
+                    parts: r.parts,
                     deferred: None,
                 }),
                 status: if call.failed {
@@ -1100,6 +1100,7 @@ async fn output_of(st: &State, id: &str, exit: &Value) -> ToolOutput {
         text: text.trim_start_matches('\n').to_string(),
         is_error: code.is_some(),
         images: vec![],
+        parts: vec![],
         deferred: None,
     }
 }

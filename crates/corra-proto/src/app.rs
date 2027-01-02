@@ -56,6 +56,12 @@ pub enum AppCall {
         thread: ThreadId,
         seq: i64,
     },
+    PageAsk {
+        thread: ThreadId,
+        seq: i64,
+        method: String,
+        params: Value,
+    },
     FoldEvents {
         thread: ThreadId,
         ranges: Vec<FoldRange>,

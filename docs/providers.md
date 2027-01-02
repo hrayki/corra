@@ -132,11 +132,11 @@ Claude Code. Codex can't rewind a conversation it saved in its older format, so 
 rewinds at any message, and each turn is marked with the message it ended on and its place in the conversation, since a
 fork gives every message a new ID. Antigravity and Grok Build fork from any message and rewind by going on in such a
 fork. Subagents, background commands and waits reach the app in one shape whichever harness ran them. So do pictures
-(`agents/pictures.rs`), the questions an MCP server asks (`agents/forms.rs`), and how a step ended: a command that exits
-with anything but 0 is failed and shows its exit code, and one you declined is denied. Waits are Claude Code's
-`ScheduleWakeup`, Codex's `sleep`, `agy`'s `schedule` and Grok Build's `Await` with nothing to wait for; OpenCode has no
-such tool. A subagent's row shows its model, its steps and the tokens its last request held. Corra's MCP tools are named
-`corra.<tool>` in the timeline whatever name the harness gave them.
+(`agents/pictures.rs`), the questions an MCP server asks (`corra-proto/src/forms.rs`), and how a step ended: a command
+that exits with anything but 0 is failed and shows its exit code, and one you declined is denied. Waits are Claude
+Code's `ScheduleWakeup`, Codex's `sleep`, `agy`'s `schedule` and Grok Build's `Await` with nothing to wait for; OpenCode
+has no such tool. A subagent's row shows its model, its steps and the tokens its last request held. Corra's MCP tools
+are named `corra.<tool>` in the timeline whatever name the harness gave them.
 
 Claude Code and Codex say when they answer with another model than the thread's (`tells_model_switch`), and the thread
 shows a notice with both models and the reason the agent gave. Claude Code switches the whole session when a safety
@@ -149,6 +149,26 @@ turn off compacting when a conversation is full. Antigravity, Grok Build and Ope
 none says how long its models keep a conversation cached, and don't say when another model answers. OpenCode has no
 model that reviews actions, so no Reviewed mode. Only Codex runs in Workspace access: Claude Code, Antigravity and Grok
 Build have sandboxes that Corra doesn't use yet, and OpenCode has none.
+
+### MCP servers a thread is given
+
+How a thread's MCP servers work is in [architecture.md](architecture.md#mcp-servers). Every agent takes their tools,
+resources, pictures, progress and cancelling, and every question is Corra's card. What differs:
+
+| | A server of your own with the same name | Prompts | A long answer | Asks before a tool |
+|---|---|---|---|---|
+| Claude Code | Corra's replaces it | `get_prompt` tool | keeps it in a file | every tool |
+| Codex | Corra's replaces it | `get_prompt` tool | cuts it, so the runner saves it | tools not marked read-only |
+| OpenCode | Corra's replaces it | slash commands | keeps it in a file | every tool |
+| Antigravity | both stay, Corra's as `<name>-from-corra` | `get_prompt` tool | keeps it in a file | every tool |
+| Grok Build | Corra's replaces it | `get_prompt` tool | keeps it in a file | every tool |
+
+`agy` starts the servers of its own settings whatever Corra gives it, and renames a given one that has the same name. So
+the runner looks in `~/.gemini/config/mcp_config.json` and the folder's `.agents/mcp_config.json` first, gives the
+server the name above, and the prompt tells the agent to use it rather than the other. The step shows the plain name.
+Codex asks about a tool as if the server had a question, also in Full access; the runner answers that by the thread's
+mode, or shows it as an approval. Claude Code asks a server on its control protocol for tools and resources but not for
+prompts.
 
 ## Permission modes
 

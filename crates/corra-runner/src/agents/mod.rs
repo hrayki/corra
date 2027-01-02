@@ -4,7 +4,6 @@ pub mod came_with;
 mod child;
 pub mod claude;
 pub mod codex;
-mod forms;
 pub mod grok;
 pub mod mcp;
 pub mod opencode;
@@ -252,6 +251,10 @@ pub trait Harness: Sync {
     fn kind(&self) -> AgentKind;
 
     fn program(&self) -> &'static str;
+
+    fn server_name(&self, _cwd: &std::path::Path, name: &str) -> String {
+        name.to_string()
+    }
 
     fn own(&self, places: &Places) -> PathBuf;
 
@@ -549,6 +552,7 @@ pub struct SessionCtx {
     pub baseline: crate::git::Baseline,
     pub managed: bool,
     pub hub: mpsc::UnboundedSender<HubCall>,
+    pub mcp: mpsc::UnboundedSender<mcp::McpAsk>,
     pub sync: Option<crate::sync::SyncRef>,
     pub spec: StartSpec,
     pub cwd: std::path::PathBuf,
@@ -581,6 +585,11 @@ fn context_with(ctx: &SessionCtx, folders: &str) -> String {
     if let Some(given) = ctx.spec.context.as_deref().filter(|c| !c.trim().is_empty()) {
         out.push_str("\n\n");
         out.push_str(given.trim_end());
+    }
+    let servers = mcp::prompt_lines(ctx);
+    if !servers.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(servers.trim_end());
     }
     let shared = ctx.spec.shared.as_ref().map_or("", |s| s.rules.trim());
     for rules in [shared, ctx.spec.rules.trim()] {
@@ -1054,11 +1063,13 @@ mod tests {
     pub(super) fn session(cmds: mpsc::UnboundedReceiver<SessionCmd>) -> SessionCtx {
         let (out_tx, _) = mpsc::unbounded_channel();
         let (hub_tx, _) = mpsc::unbounded_channel();
+        let (mcp_tx, _) = mpsc::unbounded_channel();
         SessionCtx {
             baseline: Default::default(),
             tokens: None,
             managed: false,
             hub: hub_tx,
+            mcp: mcp_tx,
             sync: None,
             spec: StartSpec {
                 thread: new_id(),
@@ -1069,6 +1080,7 @@ mod tests {
                 settings: AgentSettings::default(),
                 next_seq: 1,
                 tools: vec![],
+                mcp: vec![],
                 repos: vec![],
                 agent_env: vec![],
                 account: None,
@@ -1208,6 +1220,7 @@ mod tests {
                         text: "é".repeat(printed),
                         is_error: false,
                         images: vec![],
+                        parts: vec![],
                         deferred: None,
                     }),
                     status: ToolStatus::Completed,

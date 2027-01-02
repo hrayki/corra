@@ -2,10 +2,17 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
+use corra_proto::mcp::McpServer;
 use corra_proto::*;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::queue;
+
+const AWAY: &str = "since this computer works without Corra's hub, which reaches it";
+
+fn servers_of(project: ProjectId) -> String {
+    format!("mcp:{project}")
+}
 
 #[derive(Debug, Clone)]
 pub struct OwnThread {
@@ -92,6 +99,28 @@ impl Local {
         if let Err(e) = self.meta_set("shared", &corra_core::json(shared)) {
             tracing::warn!("couldn't save the shared agent settings in the copy: {e:#}");
         }
+    }
+
+    pub fn keep_servers(&self, project: ProjectId, servers: &[McpServer]) {
+        let (key, now) = (servers_of(project), corra_core::json(&servers));
+        let before = self.meta_get(&key);
+        if before.as_deref().unwrap_or("[]") == now {
+            return;
+        }
+        if let Err(e) = self.meta_set(&key, &now) {
+            tracing::warn!("couldn't save a project's MCP servers in the copy: {e:#}");
+        }
+    }
+
+    pub fn servers_away(&self, project: ProjectId) -> Vec<McpServer> {
+        let kept = self.meta_get(&servers_of(project));
+        let mut servers: Vec<McpServer> = kept
+            .and_then(|kept| serde_json::from_str(&kept).ok())
+            .unwrap_or_default();
+        for s in &mut servers {
+            s.unavailable = Some(AWAY.into());
+        }
+        servers
     }
 
     pub fn record_folder(&self, path: &str) -> Result<()> {

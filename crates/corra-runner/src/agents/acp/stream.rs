@@ -677,12 +677,17 @@ pub(super) fn complete_tool(
         .get(id)
         .cloned()
         .unwrap_or_else(|| turn.to_string());
-    let mut images = ctx.out.take_tool_image(&t.name, &t.input);
-    if images.is_empty() {
-        images = t.images;
-        let named = st.agent.pictures_in(&t.output).into_iter();
-        images.extend(named.map(|path| pictures::saved_at(&path)));
-    }
+    let mut images = t.images;
+    let named = st.agent.pictures_in(&t.output).into_iter();
+    images.extend(named.map(|path| pictures::saved_at(&path)));
+    let output = ToolOutput {
+        text: with_exit_code(t.output, exit),
+        is_error: failed,
+        images,
+        parts: vec![],
+        deferred: None,
+    };
+    let output = ctx.out.settle(id, &t.name, &t.input, output);
     ctx.out.event(Event::ItemCompleted {
         turn,
         item: Item {
@@ -691,12 +696,7 @@ pub(super) fn complete_tool(
             body: ItemBody::ToolCall {
                 name: t.name,
                 input: t.input,
-                output: Some(ToolOutput {
-                    text: with_exit_code(t.output, exit),
-                    is_error: failed,
-                    images,
-                    deferred: None,
-                }),
+                output: Some(output),
                 status,
                 subagent: t.subagent.map(Box::new),
             },

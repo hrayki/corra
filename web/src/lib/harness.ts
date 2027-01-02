@@ -29,6 +29,7 @@ export function blankHarness(kind: AgentKind): HarnessInfo {
     custom_modes: false,
     efforts: [],
     shared: { skills: 'session', memory: 'session', attribution: 'session', telemetry: 'session' },
+    mcp: { prompts: false, structured: false, keeps_long_answers: true },
     compaction: { auto_off: false, auto_window: false, in_timeline: false },
     images: {
       limits: { formats: [], long_edge: 0, tokens: 0, pixels_per_token: 0, image_bytes: 0, per_request: 0, request_bytes: 0, window: 0 },

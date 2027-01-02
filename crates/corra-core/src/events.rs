@@ -603,6 +603,7 @@ fn item_type_name(body: &ItemBody) -> &'static str {
         ItemBody::Compaction { .. } => "compaction",
         ItemBody::Download { .. } => "download",
         ItemBody::Shown { .. } => "shown",
+        ItemBody::App { .. } => "app",
     }
 }
 

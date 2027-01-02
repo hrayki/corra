@@ -4,6 +4,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::mcp::{MCP_SERVERS, McpError, Progress};
 use crate::reply::FoundSession;
 use crate::settings::BYPASS_EVERYTHING;
 use crate::{
@@ -155,6 +156,18 @@ pub enum RunnerMsg {
         turn: String,
         action: String,
         input: Value,
+    },
+    McpCall {
+        id: u64,
+        thread: ThreadId,
+        #[serde(default)]
+        turn: String,
+        server: String,
+        method: String,
+        params: Value,
+    },
+    McpCancel {
+        id: u64,
     },
     AgentToken {
         id: u64,
@@ -425,6 +438,17 @@ pub enum HubMsg {
         id: u64,
         request: String,
     },
+    McpProgress {
+        id: u64,
+        now: Progress,
+    },
+    McpResult {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ok: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        err: Option<McpError>,
+    },
     Github {
         sign_in: GhSignIn,
     },
@@ -625,6 +649,15 @@ pub enum RunnerUpdateReply {
 
 impl HubMsg {
     pub fn fit_runner(&mut self, api: u32) {
+        if api < MCP_SERVERS {
+            if let HubMsg::Prompt { spec, .. } = self {
+                spec.mcp.clear();
+            } else if let HubMsg::Fetched { events, .. } = self {
+                for e in events {
+                    e.event.without_pages();
+                }
+            }
+        }
         if api < 13 {
             self.said_mut(|input| {
                 for p in input {
@@ -730,6 +763,7 @@ impl HubMsg {
             HubMsg::Prompt { spec, .. } => WORK_API.max(spec.agent.since()),
             HubMsg::Shared { .. } => 5,
             HubMsg::TunnelTook { .. } => 15,
+            HubMsg::McpProgress { .. } | HubMsg::McpResult { .. } => MCP_SERVERS,
             HubMsg::Request { body, .. } => body.since(),
         }
     }

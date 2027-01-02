@@ -571,6 +571,11 @@ impl Runner {
                 );
             }
             HubMsg::CallWaits { id, request } => self.calls.waits(id, request),
+            HubMsg::McpProgress { id, now } => self.calls.progress(id, now),
+            HubMsg::McpResult { id, ok, err } => {
+                let answer = err.map_or_else(|| Ok(ok.unwrap_or_default()), Err);
+                self.calls.finish_mcp(id, answer);
+            }
             HubMsg::AgentToken {
                 id,
                 token,

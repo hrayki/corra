@@ -1500,6 +1500,7 @@ impl Hub {
             .session_account(t.agent, Some(machine), &agent_env)
             .await;
         let notes = self.launch_notes(thread).await?;
+        let mcp = self.servers_for(t, machine).await;
         let handoff = match self.epoch(thread).await?.handoff_from {
             Some(from) => self.handoff(t, from).await?,
             None => None,
@@ -1514,6 +1515,7 @@ impl Hub {
             settings: t.settings.clone(),
             next_seq: self.db.runner_seq(thread).await? + 1,
             tools,
+            mcp,
             repos: p.repos.clone(),
             agent_env,
             account: Some(account),

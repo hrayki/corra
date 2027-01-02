@@ -1,17 +1,48 @@
 use std::collections::HashMap;
 
 use corra_proto::ThreadId;
+use corra_proto::mcp::{McpError, Progress};
 use corra_proto::runner::WaitingCall;
 use serde_json::Value;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::agents::mcp::{McpAnswer, McpCall};
 
 pub type Reply = oneshot::Sender<Result<Value, String>>;
 
 pub const LOST: &str = "lost the connection to Corra's hub";
 
+enum To {
+    Tool(Reply),
+    Server {
+        key: u64,
+        progress: mpsc::UnboundedSender<Progress>,
+        reply: oneshot::Sender<McpAnswer>,
+    },
+}
+
+impl To {
+    fn is_closed(&self) -> bool {
+        match self {
+            To::Tool(reply) => reply.is_closed(),
+            To::Server { reply, .. } => reply.is_closed(),
+        }
+    }
+
+    fn send(self, result: McpAnswer) {
+        let heard = match self {
+            To::Tool(reply) => reply.send(result.map_err(|e| e.message)).is_ok(),
+            To::Server { reply, .. } => reply.send(result).is_ok(),
+        };
+        if !heard {
+            tracing::debug!("a call's session ended before its answer");
+        }
+    }
+}
+
 struct Call {
     thread: ThreadId,
-    reply: Reply,
+    reply: To,
     waits: Option<String>,
     picked_up: bool,
 }
@@ -24,6 +55,21 @@ pub struct Calls {
 
 impl Calls {
     pub fn add(&mut self, thread: ThreadId, reply: Reply) -> u64 {
+        self.insert(thread, To::Tool(reply))
+    }
+
+    pub fn add_mcp(&mut self, call: McpCall) -> u64 {
+        self.insert(
+            call.thread,
+            To::Server {
+                key: call.key,
+                progress: call.progress,
+                reply: call.reply,
+            },
+        )
+    }
+
+    fn insert(&mut self, thread: ThreadId, reply: To) -> u64 {
         self.last += 1;
         self.calls.insert(
             self.last,
@@ -37,6 +83,24 @@ impl Calls {
         self.last
     }
 
+    pub fn cancel_mcp(&mut self, cancelled: u64) -> Option<u64> {
+        let of = |c: &Call| matches!(&c.reply, To::Server { key, .. } if *key == cancelled);
+        let id = self.calls.iter().find(|(_, c)| of(c)).map(|(id, _)| *id)?;
+        self.calls.remove(&id);
+        Some(id)
+    }
+
+    pub fn progress(&self, id: u64, now: Progress) {
+        if let Some(Call {
+            reply: To::Server { progress, .. },
+            ..
+        }) = self.calls.get(&id)
+            && progress.send(now).is_err()
+        {
+            tracing::debug!("a call's session ended before its progress");
+        }
+    }
+
     pub fn waits(&mut self, id: u64, request: String) {
         if let Some(c) = self.calls.get_mut(&id) {
             c.waits = Some(request);
@@ -45,8 +109,12 @@ impl Calls {
     }
 
     pub fn finish(&mut self, id: u64, result: Result<Value, String>) {
+        self.finish_mcp(id, result.map_err(|e| McpError::new(McpError::REFUSED, e)));
+    }
+
+    pub fn finish_mcp(&mut self, id: u64, result: McpAnswer) {
         if let Some(c) = self.calls.remove(&id) {
-            let _ = c.reply.send(result);
+            c.reply.send(result);
         }
     }
 

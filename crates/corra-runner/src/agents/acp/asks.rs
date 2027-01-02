@@ -1,4 +1,5 @@
 use anyhow::Result;
+use corra_proto::forms::{self, Form};
 use corra_proto::*;
 use serde_json::{Value, json};
 
@@ -7,7 +8,6 @@ use super::tools::{object_or_empty, tool_view};
 use super::turn::{close_text, current};
 use super::{Acp, State};
 use crate::agents::SessionCtx;
-use crate::agents::forms::{self, Form};
 
 pub(super) struct Ask {
     pub(super) rpc: Value,

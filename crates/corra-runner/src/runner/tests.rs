@@ -56,6 +56,7 @@ fn runner_with(log: EventLog) -> Runner {
     crate::testing::no_home();
     let (agent_tx, _) = mpsc::unbounded_channel();
     let (hub_tx, _) = mpsc::unbounded_channel();
+    let (mcp_tx, _) = mpsc::unbounded_channel();
     let (bg_tx, _) = mpsc::unbounded_channel();
     let (phone_tx, _) = mpsc::unbounded_channel();
     let tunnels = crate::tunnel::Tunnels::new(phone_tx.clone());
@@ -67,6 +68,7 @@ fn runner_with(log: EventLog) -> Runner {
         stop_waiters: HashMap::new(),
         agent_tx,
         hub_tx,
+        mcp_tx,
         calls: calls::Calls::default(),
         tokens: crate::agent_token::Pending::default(),
         token_client: {
@@ -123,6 +125,7 @@ fn closing_session(thread: ThreadId, cmds: mpsc::UnboundedSender<SessionCmd>) ->
         settings: AgentSettings::default(),
         next_seq: 1,
         tools: vec![],
+        mcp: vec![],
         repos: vec![],
         agent_env: vec![],
         fork_of: None,
@@ -372,6 +375,7 @@ fn huge_tool_output() -> Event {
                     text: "x".repeat(corra_proto::runner::MAX_MESSAGE + 1),
                     is_error: false,
                     images: vec![],
+                    parts: vec![],
                     deferred: None,
                 }),
                 status: ToolStatus::Completed,
@@ -560,6 +564,80 @@ fn an_idle_thread_restarts_with_the_hubs_new_tools_and_a_running_turn_keeps_its_
         Some(tools_named(&["github.list"]))
     );
     assert_eq!(s.held.len(), 1);
+}
+
+#[tokio::test]
+async fn a_thread_restarts_for_other_mcp_servers_but_not_for_the_same_ones_in_another_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let thread = new_id();
+    let (cmds, mut sent) = mpsc::unbounded_channel();
+    let mut s = closing_session(thread, cmds);
+    s.ending = None;
+    let server = |name: &str, tools: &[&str]| -> corra_proto::mcp::McpServer {
+        let tools: Vec<_> = tools
+            .iter()
+            .map(|t| serde_json::json!({ "name": t }))
+            .collect();
+        serde_json::from_value(serde_json::json!({ "name": name, "tools": tools })).unwrap()
+    };
+    s.spec.mcp = vec![server("mail", &["find", "book"]), server("desk", &["draw"])];
+    let mut same = s.spec.clone();
+    same.mcp = vec![server("desk", &["draw"]), server("mail", &["book", "find"])];
+    let mut more = s.spec.clone();
+    more.mcp.push(server("notes", &["add"]));
+    r.sessions.insert(thread, s);
+    let send = |spec: StartSpec| commands::Send {
+        thread,
+        spec: Some(spec),
+        input: say("go on"),
+        settings: None,
+        id: message_id(None),
+    };
+
+    assert!(r.send(send(same), None));
+    assert!(matches!(sent.try_recv(), Ok(SessionCmd::Send { .. })));
+    r.sessions.get_mut(&thread).unwrap().status = ThreadStatus::Idle;
+    assert!(r.send(send(more), None));
+    assert!(matches!(sent.try_recv(), Ok(SessionCmd::Stop)));
+}
+
+#[tokio::test]
+async fn without_the_hub_a_laptop_lists_its_mcp_servers_as_away_and_a_call_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = test_runner(dir.path());
+    let (cmds, _sent) = mpsc::unbounded_channel();
+    let mut spec = closing_session(new_id(), cmds).spec;
+    let project = new_id();
+    spec.project = Some(project);
+    spec.mcp = vec![
+        serde_json::from_value(
+            serde_json::json!({ "name": "desk", "tools": [{ "name": "draw" }] }),
+        )
+        .unwrap(),
+    ];
+    r.log.keep_servers(&spec);
+    let away = r.log.servers_away(project);
+    assert_eq!(away.len(), 1);
+    assert_eq!(away[0].tools, spec.mcp[0].tools);
+    assert!(away[0].unavailable.is_some());
+    assert!(r.log.servers_away(new_id()).is_empty());
+
+    let (progress, _) = mpsc::unbounded_channel();
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    let call = crate::agents::mcp::McpCall {
+        key: 1,
+        thread: spec.thread,
+        turn: "t".into(),
+        server: "desk".into(),
+        method: "tools/call".into(),
+        params: serde_json::json!({ "name": "draw" }),
+        progress,
+        reply,
+    };
+    r.ask_server(McpAsk::Call(call), None);
+    let refused = answer.await.unwrap().unwrap_err();
+    assert!(refused.message.contains("can't be reached"));
 }
 
 fn local_thread(id: ThreadId) -> Thread {

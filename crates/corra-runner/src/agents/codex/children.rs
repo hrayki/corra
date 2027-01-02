@@ -555,17 +555,11 @@ fn completed(ctx: &SessionCtx, kid: &mut Kid, child: &str, item: &Value) {
                 return;
             };
             kid.steps += 1;
-            let images = view.pictures(&ctx.out);
-            let is_error = view.failed();
+            let output = view.settled(&ctx.out, id);
             ItemBody::ToolCall {
                 name: view.name,
                 input: view.input,
-                output: Some(ToolOutput {
-                    text: view.output,
-                    is_error,
-                    images,
-                    deferred: None,
-                }),
+                output: Some(output),
                 status: view.status,
                 subagent: view.subagent.map(Box::new),
             }

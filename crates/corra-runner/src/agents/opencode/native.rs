@@ -64,7 +64,7 @@ pub(super) struct State {
     pub(super) counted: HashSet<String>,
     pub(super) marker: Option<String>,
     pub(super) signing: Option<super::sign_in::SignIn>,
-    pub(super) tools: Option<Value>,
+    pub(super) tools: Vec<(String, Value)>,
     pub(super) tools_on: bool,
 }
 
@@ -113,7 +113,7 @@ impl State {
             counted: HashSet::new(),
             marker: None,
             signing: None,
-            tools: None,
+            tools: vec![],
             tools_on: false,
         }
     }
@@ -159,32 +159,21 @@ pub(super) async fn serve(ctx: &mut SessionCtx, link: Result<Link>) {
 
 async fn drive(ctx: &mut SessionCtx, link: Result<Link>) -> Result<()> {
     let turn = mcp::CurrentTurn::default();
-    let server = if ctx.spec.tools.is_empty() {
-        None
-    } else {
-        let looks = mcp::Looks {
-            out: ctx.out.clone(),
-            agent: ctx.spec.agent,
-            shelf: crate::images::Shelf::here(),
-            parks_results: true,
-        };
-        let (defs, hub) = (ctx.spec.tools.clone(), ctx.hub.clone());
-        let tools = mcp::Tools::new(ctx.spec.thread, defs, hub, looks);
-        Some(mcp::serve(tools, turn.clone(), &mcp::socket_dir())?)
-    };
+    let sockets = mcp::serve_all(ctx, &turn)?;
     let mut st = State::new(link?, ctx);
-    if let Some(s) = &server {
-        let exe = std::env::current_exe()?;
-        st.tools = Some(json!({
+    for s in &sockets {
+        let (command, [bridge, path]) = s.command()?;
+        let config = json!({
             "type": "local",
-            "command": [exe.to_string_lossy(), "mcp-bridge", s.path.to_string_lossy()],
+            "command": [command, bridge, path],
             "timeout": { "execution": mcp::LONGEST_CALL.as_millis() as u64 },
-        }));
+        });
+        st.tools.push((s.name.clone(), config));
     }
     let result = talk(ctx, &mut st, turn).await;
     leave(&mut st).await;
     super::events::all_over(ctx, &mut st);
-    drop(server);
+    drop(sockets);
     match result {
         Err(e) if !e.is::<EndedTurn>() && !e.is::<GaveUp>() => {
             let (_, tail) = st.link.ended();
@@ -303,8 +292,10 @@ async fn leave(st: &mut State) {
     if st.tools_on {
         let at = [("location[directory]", st.link.folder())];
         let at: Vec<(&str, &str)> = at.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let path = format!("/api/experimental/mcp/{}", mcp::SERVER);
-        quietly(st.link.server.delete(&path, &at).await);
+        for (name, _) in &st.tools {
+            let path = format!("/api/experimental/mcp/{}", part(name));
+            quietly(st.link.server.delete(&path, &at).await);
+        }
     }
 }
 
@@ -619,28 +610,39 @@ pub(super) fn announce(ctx: &SessionCtx, st: &State) {
 }
 
 async fn ensure_tools(st: &mut State) -> Result<(), Refused> {
-    let Some(config) = st.tools.clone().filter(|_| !st.tools_on) else {
+    if st.tools_on || st.tools.is_empty() {
         return Ok(());
-    };
+    }
     let folder = st.link.folder();
     let at = [("location[directory]", folder.as_str())];
-    let path = format!("/api/experimental/mcp/{}", mcp::SERVER);
     let server = st.link.server.clone();
-    server.put(&path, &at, json!({ "config": config })).await?;
+    for (name, config) in &st.tools {
+        let path = format!("/api/experimental/mcp/{}", part(name));
+        server.put(&path, &at, json!({ "config": config })).await?;
+    }
     st.tools_on = true;
     let until = Instant::now() + CONNECTS_IN;
     while Instant::now() < until {
         let all = server.get("/api/mcp", &at).await?;
-        let ours = all["data"].as_array().into_iter().flatten();
-        let ours = ours.into_iter().find(|s| s["name"] == mcp::SERVER);
-        match ours.and_then(|s| s["status"]["status"].as_str()) {
-            Some("pending") | None => tokio::time::sleep(Duration::from_millis(50)).await,
-            Some("connected") => return Ok(()),
-            Some(other) => {
-                tracing::warn!("OpenCode couldn't use Corra's tools: {other}");
-                return Ok(());
+        let said = |name: &str| {
+            let all = all["data"].as_array().into_iter().flatten();
+            let ours = all.into_iter().find(|s| s["name"] == name);
+            ours.and_then(|s| s["status"]["status"].as_str())
+                .unwrap_or("pending")
+        };
+        if st.tools.iter().any(|(name, _)| said(name) == "pending") {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        }
+        for (name, _) in &st.tools {
+            if said(name) != "connected" {
+                tracing::warn!(
+                    "OpenCode couldn't use the MCP server {name}: {}",
+                    said(name)
+                );
             }
         }
+        return Ok(());
     }
     Ok(())
 }

@@ -145,6 +145,7 @@ impl Commands {
                         text: c.view.output,
                         is_error: false,
                         images: vec![],
+                        parts: vec![],
                         deferred: None,
                     }),
                     status: ToolStatus::Completed,

@@ -443,11 +443,30 @@ impl Event {
         } else {
             vec![]
         };
-        self.images()
-            .into_iter()
-            .flat_map(|i| i.blobs())
-            .chain(shown)
-            .collect()
+        self.sent_blobs().into_iter().chain(shown).collect()
+    }
+
+    pub fn sent_blobs(&self) -> Vec<(String, u64)> {
+        let (images, files) = (self.images(), self.files());
+        let all = images.into_iter().chain(files);
+        all.flat_map(|i| i.blobs()).collect()
+    }
+
+    fn files(&self) -> Vec<&crate::images::ImageRef> {
+        let (Event::ItemStarted { item, .. } | Event::ItemCompleted { item, .. }) = self else {
+            return vec![];
+        };
+        if let ItemBody::App { page } = &item.body {
+            return page.result.iter().chain([&page.html]).collect();
+        }
+        if let ItemBody::ToolCall {
+            output: Some(output),
+            ..
+        } = &item.body
+        {
+            return output.parts.iter().filter_map(|p| p.file()).collect();
+        }
+        vec![]
     }
 
     pub fn images(&self) -> Vec<&crate::images::ImageRef> {
@@ -482,7 +501,8 @@ impl Event {
             | ItemBody::AgentInfo { .. }
             | ItemBody::Compaction { .. }
             | ItemBody::Download { .. }
-            | ItemBody::Shown { .. } => vec![],
+            | ItemBody::Shown { .. }
+            | ItemBody::App { .. } => vec![],
         }
     }
 
@@ -506,7 +526,8 @@ impl Event {
             | ItemBody::AgentInfo { .. }
             | ItemBody::Compaction { .. }
             | ItemBody::Download { .. }
-            | ItemBody::Shown { .. } => vec![],
+            | ItemBody::Shown { .. }
+            | ItemBody::App { .. } => vec![],
         }
     }
 }
@@ -610,6 +631,9 @@ pub enum ItemBody {
         #[cfg_attr(feature = "ts", ts(optional))]
         title: Option<String>,
     },
+    App {
+        page: Box<crate::mcp::AppPage>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -620,6 +644,9 @@ pub struct ToolOutput {
     pub is_error: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<InputPart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<crate::mcp::ToolPart>>"))]
+    pub parts: Vec<crate::mcp::ToolPart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub deferred: Option<bool>,
@@ -728,6 +755,7 @@ pub enum Delta {
     Text { text: String },
     Reasoning { text: String },
     ToolInput { json: String },
+    Progress { now: crate::mcp::Progress },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

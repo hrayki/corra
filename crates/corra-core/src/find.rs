@@ -89,7 +89,8 @@ impl Messages {
                     | ItemBody::AgentInfo { .. }
                     | ItemBody::Compaction { .. }
                     | ItemBody::Download { .. }
-                    | ItemBody::Shown { .. } => return,
+                    | ItemBody::Shown { .. }
+                    | ItemBody::App { .. } => return,
                 };
                 let shown = &mut self.shown;
                 let same = self.items.entry(item.id.clone()).or_default();

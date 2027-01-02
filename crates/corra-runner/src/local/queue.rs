@@ -317,9 +317,7 @@ pub(crate) fn unsent_images(c: &Connection) -> Result<HashSet<String>> {
         let Ok(event) = serde_json::from_str::<Event>(&raw) else {
             continue;
         };
-        for image in event.images() {
-            named.extend(image.blobs().into_iter().map(|(sha, _)| sha));
-        }
+        named.extend(event.sent_blobs().into_iter().map(|(sha, _)| sha));
     }
     Ok(named)
 }

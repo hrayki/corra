@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use corra_proto::mcp::McpError;
 use corra_proto::runner::HubMsg;
 use corra_proto::*;
 use serde_json::Value;
@@ -81,6 +82,23 @@ impl CallRoute {
         self.tx.lock().unwrap().is_closed()
     }
 
+    pub(super) async fn gone(&self) {
+        let tx = self.tx.lock().unwrap().clone();
+        tx.closed().await;
+    }
+
+    pub(super) fn answer(&self, result: Result<Value, McpError>) {
+        let (ok, err) = match result {
+            Ok(v) => (Some(v), None),
+            Err(e) => (None, Some(e)),
+        };
+        self.send(HubMsg::McpResult {
+            id: self.id,
+            ok,
+            err,
+        });
+    }
+
     pub fn reply(&self, result: Result<Value>) {
         let (ok, err) = match result {
             Ok(v) => (Some(v), None),
@@ -154,6 +172,15 @@ impl Requests {
 
     pub(super) fn set_route(&self, id: uuid::Uuid, route: CallRef) {
         self.open.lock().unwrap().entry(id).or_default().route = Some(route);
+    }
+
+    pub(super) fn take_asked_by(&self, machine: MachineId, call: u64) -> Vec<uuid::Uuid> {
+        let mut open = self.open.lock().unwrap();
+        let asked = open.extract_if(|_, o| {
+            let route = o.route.as_ref();
+            o.answer.is_some() && route.is_some_and(|r| r.machine == machine && r.id == call)
+        });
+        asked.map(|(id, _)| id).collect()
     }
 
     pub(super) fn route(&self, id: uuid::Uuid) -> Option<CallRef> {

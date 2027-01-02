@@ -329,6 +329,8 @@ async fn drive_hub_msg(ws: &mut Ws, sync: &mut Sync, msg: HubMsg) {
         | HubMsg::StopTask { .. }
         | HubMsg::SignIn { .. }
         | HubMsg::Respond { .. }
+        | HubMsg::McpProgress { .. }
+        | HubMsg::McpResult { .. }
         | HubMsg::Settings { .. }
         | HubMsg::Stop { .. }
         | HubMsg::CleanupUploads { .. }

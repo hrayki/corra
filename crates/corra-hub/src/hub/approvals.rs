@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
+use corra_proto::mcp::MCP_QUESTION;
 use corra_proto::runner::{HubMsg, WaitingCall};
 use corra_proto::*;
 use rusqlite::{OptionalExtension, params};
@@ -101,6 +102,25 @@ impl Hub {
         input: Value,
         route: Option<&CallRef>,
     ) -> Result<()> {
+        let request = AgentRequest::HubAction {
+            action: action.to_string(),
+            input: shown,
+        };
+        self.open_request(id, thread, turn, action, request, input, route)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn open_request(
+        &self,
+        id: uuid::Uuid,
+        thread: ThreadId,
+        turn: &str,
+        action: &str,
+        request: AgentRequest,
+        input: Value,
+        route: Option<&CallRef>,
+    ) -> Result<()> {
         if route.is_some_and(|r| r.closed()) {
             bail!("the machine's connection to the hub dropped");
         }
@@ -143,10 +163,7 @@ impl Hub {
                 Event::Request {
                     id: wire.clone(),
                     turn: turn.to_string(),
-                    request: AgentRequest::HubAction {
-                        action: action.to_string(),
-                        input: shown,
-                    },
+                    request,
                 },
             )
             .await;
@@ -237,12 +254,12 @@ impl Hub {
         response: RequestResponse,
     ) -> Result<()> {
         let wire = RequestId::Hub(request).to_string();
-        if self
-            .approval(&wire)
-            .await
-            .is_some_and(|a| a.thread != thread)
-        {
-            bail!("That request is no longer waiting.");
+        let mut asked = false;
+        if let Some(a) = self.approval(&wire).await {
+            asked = a.action == MCP_QUESTION;
+            if a.thread != thread {
+                bail!("That request is no longer waiting.");
+            }
         }
         let Some(answer) = self.requests.take(request) else {
             return self.not_waiting(thread, &wire).await;
@@ -252,6 +269,7 @@ impl Hub {
             RequestResponse::Allow { .. } => RequestResponse::Cancelled,
             other => other,
         };
+        let said = asked.then(|| json(&response));
         self.append(
             thread,
             None,
@@ -259,7 +277,7 @@ impl Hub {
             Event::RequestResolved { id: wire, response },
         )
         .await?;
-        let _ = answer.send(None);
+        let _ = answer.send(said);
         Ok(())
     }
 

@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use super::super::forms::Form;
 use super::super::session::{Asks, Out, Turns, Work, after_note, with_exit_code};
 use super::super::{SessionCtx, pictures};
 use super::commands::Commands;
 use super::skills::Skill;
 use super::spend::{Limits, Meter};
+use corra_proto::forms::Form;
 
 pub struct ToolInfo {
     pub name: String,
@@ -26,6 +26,7 @@ pub enum AskKind {
     Plan { item: Item },
     Wonder { questions: Vec<String> },
     Form { form: Form },
+    McpTool,
 }
 
 pub struct Ask {
@@ -165,6 +166,7 @@ impl State {
                             text: t.output,
                             is_error: failed,
                             images: vec![],
+                            parts: vec![],
                             deferred: None,
                         }),
                         status: if failed {
@@ -360,8 +362,7 @@ fn plan_item(id: &str, plan: &str) -> Item {
 }
 
 pub fn complete_tool(ctx: &SessionCtx, turn: &str, id: &str, view: ToolView) {
-    let images = view.pictures(&ctx.out);
-    let is_error = view.failed();
+    let output = view.settled(&ctx.out, id);
     ctx.out.event(Event::ItemCompleted {
         turn: turn.to_string(),
         item: Item {
@@ -370,12 +371,7 @@ pub fn complete_tool(ctx: &SessionCtx, turn: &str, id: &str, view: ToolView) {
             body: ItemBody::ToolCall {
                 name: view.name,
                 input: view.input,
-                output: Some(ToolOutput {
-                    text: view.output,
-                    is_error,
-                    images,
-                    deferred: None,
-                }),
+                output: Some(output),
                 status: view.status,
                 subagent: view.subagent.map(Box::new),
             },
@@ -397,13 +393,15 @@ impl ToolView {
         self.status != ToolStatus::Completed
     }
 
-    pub fn pictures(&self, out: &Out) -> Vec<InputPart> {
-        let ours = out.take_tool_image(&self.name, &self.input);
-        if ours.is_empty() {
-            self.images.clone()
-        } else {
-            ours
-        }
+    pub fn settled(&self, out: &Out, id: &str) -> ToolOutput {
+        let own = ToolOutput {
+            text: self.output.clone(),
+            is_error: self.failed(),
+            images: self.images.clone(),
+            parts: vec![],
+            deferred: None,
+        };
+        out.settle(id, &self.name, &self.input, own)
     }
 }
 

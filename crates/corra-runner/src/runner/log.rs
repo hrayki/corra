@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Result;
+use corra_proto::mcp::McpServer;
 use corra_proto::*;
 
 use crate::copy::hubs::{self, Hub};
@@ -251,6 +252,19 @@ impl EventLog {
     pub(super) fn keep_shared(&self, shared: &SharedSession) {
         if let Storage::Copy { local, .. } = &self.storage {
             local.keep_shared(shared);
+        }
+    }
+
+    pub(super) fn keep_servers(&self, spec: &StartSpec) {
+        if let (Storage::Copy { local, .. }, Some(project)) = (&self.storage, spec.project) {
+            local.keep_servers(project, &spec.mcp);
+        }
+    }
+
+    pub(super) fn servers_away(&self, project: ProjectId) -> Vec<McpServer> {
+        match &self.storage {
+            Storage::Copy { local, .. } => local.servers_away(project),
+            Storage::Queue(_) => vec![],
         }
     }
 

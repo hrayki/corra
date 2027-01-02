@@ -20,12 +20,14 @@ pub fn detached(
 ) -> (SessionCtx, mpsc::UnboundedReceiver<AgentOut>) {
     let (out, seen) = mpsc::unbounded_channel();
     let (hub, _) = mpsc::unbounded_channel();
+    let (mcp, _) = mpsc::unbounded_channel();
     let (_, cmds) = mpsc::unbounded_channel();
     let ctx = SessionCtx {
         baseline: Default::default(),
         tokens: None,
         managed: false,
         hub,
+        mcp,
         sync: None,
         spec: StartSpec {
             thread: new_id(),
@@ -37,6 +39,7 @@ pub fn detached(
             settings: AgentSettings::default(),
             next_seq: 1,
             tools: vec![],
+            mcp: vec![],
             repos: vec![],
             agent_env: launch.env,
             account: None,

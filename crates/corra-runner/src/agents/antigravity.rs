@@ -31,6 +31,16 @@ pub struct Antigravity;
 const COMPACT_AT: &str = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
 const FORKS_AT_A_MESSAGE: &str = "1.5.28";
 
+const IN_PLACE: &str = "-from-corra";
+
+fn has_server(file: &Path, name: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return false;
+    };
+    let config: Value = serde_json::from_str(&text).unwrap_or_default();
+    config["mcpServers"].get(name).is_some()
+}
+
 impl Harness for Antigravity {
     fn kind(&self) -> AgentKind {
         AgentKind::Antigravity
@@ -38,6 +48,16 @@ impl Harness for Antigravity {
 
     fn program(&self) -> &'static str {
         "agy"
+    }
+
+    fn server_name(&self, cwd: &Path, name: &str) -> String {
+        let own = crate::paths::home().join(".gemini/config/mcp_config.json");
+        let taken = [own, cwd.join(".agents/mcp_config.json")];
+        if taken.iter().any(|file| has_server(file, name)) {
+            format!("{name}{IN_PLACE}")
+        } else {
+            name.to_string()
+        }
     }
 
     fn own(&self, places: &Places) -> PathBuf {
@@ -584,6 +604,7 @@ fn mcp_call(name: &str, input: &Value) -> Option<(String, Value)> {
     let (server, tool) = (input["ServerName"].as_str()?, input["ToolName"].as_str()?);
     let args = arg(&input["Arguments"]);
     let args = if args.is_object() { args } else { json!({}) };
+    let server = server.strip_suffix(IN_PLACE).unwrap_or(server);
     Some((mcp_tool_name(server, tool), args))
 }
 
@@ -902,6 +923,7 @@ impl Transcript {
                                         text,
                                         is_error: failed,
                                         images: pictures.iter().map(|p| saved_at(p)).collect(),
+                                        parts: vec![],
                                         deferred: running.then_some(true),
                                     }),
                                     status: if failed {
@@ -929,6 +951,7 @@ impl Transcript {
                                         text,
                                         is_error: true,
                                         images: vec![],
+                                        parts: vec![],
                                         deferred: None,
                                     }),
                                     status: ToolStatus::Failed,

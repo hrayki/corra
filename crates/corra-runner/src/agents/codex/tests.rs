@@ -274,6 +274,7 @@ fn start(
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     let (hub_tx, _) = mpsc::unbounded_channel();
+    let (mcp_tx, _) = mpsc::unbounded_channel();
     let out = crate::agents::session::Out::new(out_tx);
     let mut spec = StartSpec {
         thread: corra_proto::new_id(),
@@ -290,6 +291,7 @@ fn start(
         },
         next_seq: 1,
         tools: vec![],
+        mcp: vec![],
         repos: vec![],
         agent_env: env,
         account: None,
@@ -310,6 +312,7 @@ fn start(
         tokens,
         managed: false,
         hub: hub_tx,
+        mcp: mcp_tx,
         sync: None,
         spec,
         cwd: std::path::PathBuf::from("/tmp"),

@@ -184,6 +184,7 @@ mod all {
     mod locking;
     mod machine_lifecycle;
     mod managers;
+    mod mcp;
     mod media;
     mod notes;
     mod older_git;

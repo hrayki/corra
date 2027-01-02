@@ -97,22 +97,23 @@ session files are, and how it runs a session. Claude Code (`agents/claude/`), Co
 (`agents/opencode/`) each have their own native driver. Antigravity, Grok Build and OpenCode 1 run on the ACP driver in
 `agents/acp/`, and each adds what's particular to it through `AcpAgent`. An agent whose extensions say what ACP or this
 driver says another way translates them in a `Dialect` (`acp/dialect.rs`), between the process and the driver. All
-drivers report turns, approvals, background work and output through `agents/session.rs`, and answer Corra's tools from
-one MCP server, `agents/mcp.rs`. In `runner/`, `hub.rs` talks to the hub and `desktop.rs` to Desktop's local socket; a
-message from either reaches a session by one path, `commands.rs`. Outside `runner/`, `setup.rs` applies a project's
-setup and `skills.rs` installs the shared skills; `paths.rs` names the places the runner keeps files. Every event waits
-in one queue (`runner/log.rs`) until the hub acks it, and the hub gets each event from it until then. A runner Desktop
-uses keeps that queue in `copy.db` (`copy/`), a copy of the hub's data that is the laptop's only thread store: its own
-threads, the last three turns of other open threads, and every project and machine, kept in step with the hub's change
-log. Each hub the laptop pairs with has its own copy, found again by the hub's address or sign-in, so nothing of one hub
-shows on another. The copy also keeps what the hub gives every thread (the shared rules and settings, sent as
-`HubMsg::Shared`), so a thread started without the hub follows them and its project's rules. An acked event moves from
-the queue into the copy in one step, and Desktop reads the copy with the queued events after it. Any other runner keeps
-the queue alone, in `events.db`. A laptop that ran an older runner has its `local.db` moved into `copy.db` once, and the
-old file is kept as `local.db.old`. OpenCode keeps every session in one SQLite database per computer, so the runner
-starts one `opencode serve` per project (`opencode acp` before OpenCode 2) and gives each of that project's OpenCode
-threads its own session on it, with its own folder, MCP servers, model, effort and mode. The server listens on loopback
-with a password made for that one process, and stops when the runner does. The driver sends requests to its
+drivers report turns, approvals, background work and output through `agents/session.rs`, and serve Corra's tools and the
+thread's other MCP servers from `agents/mcp.rs`, each on a socket of its own or, for Claude Code, over its control
+protocol (see [MCP servers](#mcp-servers)). In `runner/`, `hub.rs` talks to the hub and `desktop.rs` to Desktop's local
+socket; a message from either reaches a session by one path, `commands.rs`. Outside `runner/`, `setup.rs` applies a
+project's setup and `skills.rs` installs the shared skills; `paths.rs` names the places the runner keeps files. Every
+event waits in one queue (`runner/log.rs`) until the hub acks it, and the hub gets each event from it until then. A
+runner Desktop uses keeps that queue in `copy.db` (`copy/`), a copy of the hub's data that is the laptop's only thread
+store: its own threads, the last three turns of other open threads, and every project and machine, kept in step with the
+hub's change log. Each hub the laptop pairs with has its own copy, found again by the hub's address or sign-in, so
+nothing of one hub shows on another. The copy also keeps what the hub gives every thread (the shared rules and settings,
+sent as `HubMsg::Shared`), so a thread started without the hub follows them and its project's rules. An acked event
+moves from the queue into the copy in one step, and Desktop reads the copy with the queued events after it. Any other
+runner keeps the queue alone, in `events.db`. A laptop that ran an older runner has its `local.db` moved into `copy.db`
+once, and the old file is kept as `local.db.old`. OpenCode keeps every session in one SQLite database per computer, so
+the runner starts one `opencode serve` per project (`opencode acp` before OpenCode 2) and gives each of that project's
+OpenCode threads its own session on it, with its own folder, MCP servers, model, effort and mode. The server listens on
+loopback with a password made for that one process, and stops when the runner does. The driver sends requests to its
 [API](https://opencode.ai/docs/build/api) and hears one stream of events, which `opencode/server.rs` splits by thread,
 subagents included. When the stream breaks, each thread reads what it missed back from its session's messages, so a turn
 never hangs on a lost event. OpenCode watches its config, skills and instructions, and hangs at its start when the
@@ -894,6 +895,67 @@ bundles; Desktop serves the app from its own files under it, adding only the hub
 there connects to directly.
 
 ## MCP servers
+
+### From the hub to an agent
+
+The hub holds the connection and the sign-in of a remote MCP server, and a thread's `StartSpec.mcp` names the ones it
+has, with their whole lists: instructions, tools, resources and prompts (`McpServer` in `corra-proto/src/mcp.rs`). The
+runner shows each to the agent as a server of its own beside `corra`, under its own name, so no machine and no agent
+sees a key. Unlike Corra's own tools, its tools follow the thread's permission mode. `hub/mcp.rs` asks for the servers
+through one trait, `Servers`. Until the hub's own client fills it, `hub/mcp/stand_in.rs` does when `CORRA_MCP_STAND_IN`
+names a file with `[{ "name", "url" }]`, which is how the agents check runs.
+
+The agent's prompt says what each server is for, in the server's own words, and names its tools. An agent looks up a
+definition when it first needs it, as with Corra's tools. The lists are sorted by name before the agent sees them, so a
+server that lists the same things in another order changes neither the prompt nor the session. When a list really
+changes, an idle thread restarts on its session with the next message and a working one after its turn. A server taken
+from a thread is refused at the hub from that moment, whatever the agent still has in its list.
+
+A call goes `McpCall` to the hub and `McpResult` back, with the method and the parameters of MCP itself, so the hub
+reads only what it must. `McpProgress` carries how far it is, which the running step shows, at most four times a second.
+When the agent cancels a call, as all five do when their turn stops, `McpCancel` ends the hub's request, which cancels
+it at the server. The hub handles that before the runner's next message, so a question the call had open is gone before
+the thread says it's idle.
+
+`agents/mcp/answer.rs` makes one answer out of what came back, the same for every agent, since each loses something else
+by itself:
+
+- A picture is sized for the model like one the user sends. Its original is kept in the thread's upload folder when it
+  had to be made smaller.
+- A sound or another file is saved in that folder, and the agent gets its path. A link goes as a line of text.
+- A structured answer goes as JSON text to an agent that would drop either it or the text beside it
+  (`McpReach.structured` in `HarnessInfo`).
+- An answer over 40,000 characters is also saved as a file for an agent that cuts it without keeping it
+  (`keeps_long_answers`). The log keeps 256 KiB of text.
+- The thread's own copy (`ToolOutput.parts`) keeps sounds and files as blobs, links, and the structured value, beside
+  the text and the pictures.
+
+An agent may send its own version of the answer with the step, or none. So the runner keeps what it made (`Parked` in
+`agents/session.rs`) and puts it in the step when the agent says the step is done, matched by the call's id where the
+agent sends one (Claude Code, Codex), else by the tool and its input.
+
+A server's question is the hub's to ask, through `Talk::elicit`, and is always Corra's card: a form's fields become
+questions and a link becomes one with the address in it (`corra-proto/src/forms.rs`, which an agent's own servers use
+too). Its request id starts with `hub-`. It is taken back when the call ends, and when the hub restarts, since the call
+ended with it.
+
+Resources go to the agent's own way of reading them, which all five have. Prompts do so where the agent shows a server's
+prompts as commands, and elsewhere as one more tool, `get_prompt`.
+
+A tool can have a page ([MCP Apps](https://github.com/modelcontextprotocol/ext-apps)). The runner reads it once per
+session and adds an item of type `app` to the turn (`AppPage`): the page and the call's result as blobs, the call's
+input, its status, and what the page may do (`PageRules`: the addresses it may connect to, load from and frame, and the
+permissions it asks for). It starts when the page is read and completes with the call. Addresses that aren't a plain
+origin are dropped. The page's own requests go from the app to the hub with `page_ask`, naming the event, and the hub
+lets through only `resources/read` and `tools/call` of a tool the server lets pages call, at the server the page came
+from. Those calls don't ask, and a question they lead to is cancelled. The app shows no page yet.
+
+A laptop keeps the last list each project's threads had in its copy. Without the hub, a new thread lists those servers
+as not available, and a call answers that the hub can't be reached. A runner older than `RUNNER_API` 18 gets no servers:
+the thread says so once, and has them again with the first message after the update. Pages reach such a runner as plain
+steps.
+
+### The client
 
 `crates/corra-mcp` talks to MCP servers over HTTP. It knows nothing of the hub: whoever uses it gives it an address, a
 way to sign in and a place to keep the sign-in, and gets a `Client`. One `Client` is one server with one sign-in. It

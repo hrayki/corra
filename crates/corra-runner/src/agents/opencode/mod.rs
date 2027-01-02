@@ -766,6 +766,7 @@ mod context_tests {
         rules: &str,
     ) -> SessionCtx {
         let (hub, _) = mpsc::unbounded_channel();
+        let (mcp, _) = mpsc::unbounded_channel();
         let (out, _) = mpsc::unbounded_channel();
         let (_, cmds) = mpsc::unbounded_channel();
         SessionCtx {
@@ -773,6 +774,7 @@ mod context_tests {
             tokens: None,
             managed: false,
             hub,
+            mcp,
             sync: None,
             spec: StartSpec {
                 thread,
@@ -784,6 +786,7 @@ mod context_tests {
                 settings: AgentSettings::default(),
                 next_seq: 1,
                 tools: vec![],
+                mcp: vec![],
                 repos: vec![],
                 agent_env: vec![],
                 account: None,

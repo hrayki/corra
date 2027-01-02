@@ -3,6 +3,7 @@ use base64::Engine;
 use corra_proto::app::{
     AppCall, Found, HubSettings, Searched, SettingChange, SkillDetails, UsageReport,
 };
+use corra_proto::mcp::PageAnswer;
 use corra_proto::reply::*;
 use corra_proto::runner::{HubMsg, RunnerMsg, RunnerRequest};
 use corra_proto::*;
@@ -10,6 +11,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::future::{Future, ready};
 
+use crate::hub::mcp::McpCall;
 use crate::hub::{HubRef, Press};
 
 pub async fn from_runner(
@@ -101,6 +103,29 @@ pub async fn from_runner(
                 route.reply(r);
                 hub.forget_route(&route);
             });
+            Ok(())
+        }
+        RunnerMsg::McpCall {
+            id,
+            thread,
+            turn,
+            server,
+            method,
+            params,
+        } => {
+            let call = McpCall {
+                id,
+                thread,
+                turn,
+                server,
+                method,
+                params,
+            };
+            hub.mcp_call(machine, tx, call).await;
+            Ok(())
+        }
+        RunnerMsg::McpCancel { id } => {
+            hub.mcp_cancel(machine, id).await;
             Ok(())
         }
         msg @ (RunnerMsg::Hello { .. }
@@ -230,6 +255,7 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
     match call {
         c @ AppCall::Earlier { .. } => to(earlier(hub, c), |r| r.earlier),
         c @ AppCall::EventDetail { .. } => to(event_detail(hub, c), |r| r.event_detail),
+        c @ AppCall::PageAsk { .. } => to(page_ask(hub, c), |r| r.page_ask),
         c @ AppCall::FoldEvents { .. } => to(fold_events(hub, c), |r| r.fold_events),
         c @ AppCall::Find { .. } => to(find_call(hub, c), |r| r.find),
         c @ AppCall::Search { .. } => to(search_call(hub, c), |r| r.search),
@@ -512,6 +538,19 @@ async fn event_detail(hub: &HubRef, call: AppCall) -> Result<StoredEvent> {
         .event_at(thread, seq)
         .await?
         .ok_or_else(|| anyhow!("no such event"))
+}
+
+async fn page_ask(hub: &HubRef, call: AppCall) -> Result<PageAnswer> {
+    let AppCall::PageAsk {
+        thread,
+        seq,
+        method,
+        params,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.page_ask(thread, seq, &method, params).await
 }
 
 async fn fold_events(hub: &HubRef, call: AppCall) -> Result<Vec<StoredEvent>> {
