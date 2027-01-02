@@ -288,8 +288,11 @@ async fn a_deleted_projects_threads_stay_and_carry_on_in_another() {
         assert!(now(id).await.settled_at.is_some());
     }
     assert_eq!(now(running).await.status, ThreadStatus::Idle);
-    let machine = hub.db().machine(machine).await.unwrap().unwrap();
-    assert_eq!(machine.status, MachineStatus::Destroyed);
+    crate::until(&hub, "the machine's deletion", async || {
+        let machine = hub.db().machine(machine).await.unwrap().unwrap();
+        machine.status == MachineStatus::Destroyed
+    })
+    .await;
     assert!(now(trashed).await.hidden_at.is_some());
     assert!(now(bystander).await.settled_at.is_none());
     let again = make("alpha").await;
