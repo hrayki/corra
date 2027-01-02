@@ -1089,6 +1089,7 @@ impl Runner {
                 | HubToApp::Accounts { .. }
                 | HubToApp::Servers { .. }
                 | HubToApp::EnvVars { .. }
+                | HubToApp::McpServers { .. }
                 | HubToApp::Choices { .. }
                 | HubToApp::Project { .. }
                 | HubToApp::ProjectRemoved { .. }

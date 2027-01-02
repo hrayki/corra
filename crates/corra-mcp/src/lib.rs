@@ -19,6 +19,7 @@ pub use client::{Client, Listed, Options, Server};
 pub use error::{Error, Result};
 pub use icons::Picture;
 pub use link::{Offers, Protocol};
+pub use net::open_to_everyone;
 pub use rmcp::model;
 pub use signin::{
     Auth, Identity, Login, LoginStore, Machine, MachineKey, PastedClient, PendingSignIn, SignIn,

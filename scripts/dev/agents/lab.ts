@@ -60,6 +60,7 @@ export class Lab {
   app!: App;
   private hub!: HubProcess;
   private computer!: Computer;
+  private deskId!: string;
   private readonly projects = new Map<AgentKind, string>();
   private readonly steps = new Map<AgentKind, ToolCall[]>();
   private readonly talks: Talk[] = [];
@@ -108,7 +109,6 @@ export class Lab {
   private async open() {
     fs.mkdirSync(this.logs, { recursive: true });
     const port = await freePort();
-    this.giveDesk(true);
     const note = (what: string) =>
       fs.appendFileSync(path.join(this.logs, "notes.log"), `${what}\n`);
     this.hub = new HubProcess({
@@ -121,7 +121,6 @@ export class Lab {
         CORRA_CHATGPT_BACKEND: `${this.issuer.url}/backend-api`,
         CORRA_GROK_ISSUER: this.issuer.url,
         CORRA_GROK_BACKEND: this.issuer.url,
-        CORRA_MCP_STAND_IN: this.servers,
       },
       from: this.opts.bins,
       note,
@@ -179,15 +178,24 @@ export class Lab {
       this.projects.set(agent, id);
       repo(this.notes(agent));
     }
+    const { id } = await this.app.call({
+      op: "add_mcp",
+      url: this.desk.url,
+      name: DESK,
+      key: { kind: "none" },
+    });
+    this.deskId = id;
+    await this.giveDesk(true);
   }
 
-  private get servers(): string {
-    return path.join(this.opts.state, "servers.json");
-  }
-
-  giveDesk(given: boolean) {
-    const all = given ? [{ name: DESK, url: this.desk.url }] : [];
-    fs.writeFileSync(this.servers, JSON.stringify(all));
+  async giveDesk(given: boolean) {
+    for (const project of this.projects.values())
+      await this.app.call({
+        op: "give_mcp",
+        server: this.deskId,
+        to: { project },
+        given,
+      });
   }
 
   notes(agent: AgentKind): string {

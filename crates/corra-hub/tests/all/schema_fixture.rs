@@ -251,6 +251,24 @@ async fn fixture_manager(hub: &HubRef, worker: ThreadId) {
     hub.send_from(manager.id, worker, ask, true).await.unwrap();
 }
 
+async fn fixture_mcp(hub: &HubRef, project: ProjectId, thread: ThreadId) {
+    for (name, to) in [
+        ("desk", McpHolder::Project(project)),
+        ("shelf", McpHolder::Thread(thread)),
+    ] {
+        let new = corra_hub::hub::mcp::NewMcp {
+            url: format!("http://127.0.0.1:1/{name}"),
+            name: name.into(),
+            key: McpKey::None,
+        };
+        let server = hub.add_mcp(new).await.unwrap().id;
+        hub.give_mcp(server, to, true).await.unwrap();
+        hub.switch_mcp_tool(server, "wipe".into(), false)
+            .await
+            .unwrap();
+    }
+}
+
 async fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &Thread) {
     hub.set_machine_prefs(
         laptop.id,
@@ -610,6 +628,7 @@ async fn make_the_schema_fixture() {
     }
 
     fixture_manager(&hub, away.id).await;
+    fixture_mcp(&hub, p.id, lead.id).await;
     fixture_disk(&hub).await;
     fixture_modes(&hub, p.id).await;
 
@@ -645,6 +664,13 @@ async fn make_the_schema_fixture() {
         r#"INSERT INTO outside_threads (machine, looked_at, count, asks, missed)
            SELECT id, 1764000000000, 12, 1, '[{"agent":"antigravity","error":"Antigravity needs a sign-in","sign_in":true}]'
              FROM machines WHERE name = 'laptop'"#,
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO mcp_tasks (machine, call, thread, turn, server, task)
+           SELECT m.id, 7, t.id, 't1', s.id, 'task-fixture' FROM machines m, threads t, mcp_servers s
+            WHERE m.name = 'laptop' AND t.title = 'lead the fixture work' AND s.name = 'desk'",
         [],
     )
     .unwrap();

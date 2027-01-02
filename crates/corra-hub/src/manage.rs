@@ -12,6 +12,7 @@ mod change;
 pub mod files;
 mod list;
 pub mod machines;
+mod mcp;
 pub mod read;
 pub mod search;
 mod sender;
@@ -108,7 +109,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
     let kind = json!({ "type": "string", "description": kinds_line(&providers) });
     let size = json!({ "type": "string", "description": size_line(&providers) });
     let env_ref = json!({ "type": "string", "description": "A saved env var's label, or the variable when only one sets it." });
-    let all = vec![
+    let mut all = vec![
         tool(
             "projects.list",
             "List projects with where they run and their repos. With project, one project's settings in full: rules, setup script, env vars and temporary machines. The ones marked manager are where managers run, you too: you can change their settings, but start threads only in the others.",
@@ -250,6 +251,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
             &["env"],
         ),
     ];
+    all.extend(mcp::defs());
     all
 }
 
@@ -269,6 +271,10 @@ const MANAGE_ACTIONS: &[&str] = &[
     "env.set",
     "env.attach",
     "env.remove",
+    "mcp.list",
+    "mcp.save",
+    "mcp.give",
+    "mcp.remove",
 ];
 
 pub fn is_manage(action: &str) -> bool {
@@ -660,6 +666,9 @@ pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: Value) -> R
             let e = find_env(hub, &text(&input, "env")?).await?;
             hub.delete_env(&e.key).await?;
             Ok(json!({ "removed": e.label }))
+        }
+        "mcp.list" | "mcp.save" | "mcp.give" | "mcp.remove" => {
+            Box::pin(mcp::run(hub, caller, action, &input)).await
         }
         _ => bail!("unknown tool {action}"),
     }

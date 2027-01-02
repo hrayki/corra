@@ -15,6 +15,7 @@ const PENDING_LIFETIME: u64 = 600;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SignInOffer {
+    pub named: bool,
     pub issuer: String,
     pub scopes: Vec<String>,
     pub way: Way,
@@ -69,6 +70,7 @@ impl Credentials {
             || reusable(login.as_ref(), &found.server, identity).is_some()
             || found.server.register.is_some();
         Ok(SignInOffer {
+            named: found.named,
             issuer: found.server.issuer,
             scopes,
             way: if ready { Way::Ready } else { Way::PastedClient },

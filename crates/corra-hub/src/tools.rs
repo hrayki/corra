@@ -131,7 +131,8 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
                     "project": { "type": "string", "description": "The name of the project to work in." },
                     "on": { "type": "string", "description": "A machine's name. Defaults to the project's usual machine. With workspace fresh, a rented server's name." },
                     "workspace": { "type": "string", "enum": ["folder", "fresh"], "description": "folder (default): the project's folder. fresh: a temporary cloud machine, deleted when the thread is settled or its time limit ends; with on, its own machine on that rented server." },
-                    "max_hours": { "type": "integer", "description": "A fresh machine's time limit, 1 to 24. Defaults to 4, or on a rented server to that server's end." }
+                    "max_hours": { "type": "integer", "description": "A fresh machine's time limit, 1 to 24. Defaults to 4, or on a rented server to that server's end." },
+                    "mcp": { "type": "array", "items": { "type": "string" }, "description": "Names of saved MCP servers for the new threads, besides their project's." }
                 }),
             ),
             if manager { &["project"] } else { &[] },

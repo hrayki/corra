@@ -1,58 +1,59 @@
-mod stand_in;
+mod ask;
+mod live;
+pub(super) mod saved;
+mod servers;
+mod signing;
 
+pub use servers::{McpChange, NewMcp};
+pub use signing::CameBack;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
-use async_trait::async_trait;
 use corra_proto::forms;
 use corra_proto::mcp::{
     AppPage, MCP_QUESTION, MCP_SERVERS, McpError, McpServer, PageAnswer, Progress, in_order,
 };
-use corra_proto::runner::{HubMsg, MAX_MESSAGE};
+use corra_proto::runner::{HubMsg, MAX_MESSAGE, WaitingCall};
 use corra_proto::*;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
+use self::saved::Saved;
 use super::approvals::Asked;
-use super::requests::{CallRef, CallRoute};
+use super::requests::{CallRef, CallRoute, RequestId};
 use super::{Hub, HubRef};
 
 const ROOM: usize = MAX_MESSAGE - (64 << 10);
 const NEEDS_UPDATE: &str = "This thread's MCP servers are left out, since its machine runs an older version of Corra's runner. They come back with the next message after it has updated.";
 
-#[async_trait]
-pub trait Servers: Send + Sync {
-    async fn of(&self, hub: &HubRef, thread: &Thread) -> Vec<McpServer>;
-
-    async fn ask(&self, talk: &Talk, method: &str, params: Value) -> Result<Value, McpError>;
-}
-
+#[derive(Default)]
 pub(super) struct Mcp {
-    servers: RwLock<Option<Arc<dyn Servers>>>,
-    running: Mutex<HashMap<(MachineId, u64), (ThreadId, AbortHandle)>>,
+    live: tokio::sync::Mutex<HashMap<McpServerId, Arc<live::Live>>>,
+    running: Mutex<HashMap<(MachineId, u64), Running>>,
     told: Mutex<HashSet<(MachineId, ThreadId)>>,
+    publishing: tokio::sync::Mutex<()>,
+    signing: tokio::sync::Mutex<()>,
+    address: std::sync::OnceLock<String>,
 }
 
-impl Default for Mcp {
-    fn default() -> Mcp {
-        Mcp {
-            servers: RwLock::new(stand_in::from_env()),
-            running: Mutex::default(),
-            told: Mutex::default(),
-        }
-    }
+struct Running {
+    thread: ThreadId,
+    route: CallRef,
+    work: AbortHandle,
 }
 
-pub struct Talk {
-    pub hub: HubRef,
-    pub thread: Thread,
-    pub server: McpServer,
+pub(super) struct Talk {
+    hub: HubRef,
+    thread: Thread,
+    saved: Saved,
+    shown_as: String,
     turn: String,
     route: Option<CallRef>,
     asking: AtomicUsize,
+    task: Mutex<Option<String>>,
 }
 
 pub struct McpCall {
@@ -94,7 +95,7 @@ impl Talk {
             return json!({ "action": "cancel" });
         };
         let said = params["message"].as_str().unwrap_or_default();
-        let message = json!(format!("{}: {said}", self.server.shown_as()));
+        let message = json!(format!("{}: {said}", self.shown_as));
         let schema = &params["requestedSchema"];
         let asked = forms::of_tool(&message, &params["url"], schema, &Value::Null);
         let Some((form, questions)) = asked else {
@@ -103,7 +104,7 @@ impl Talk {
         self.asking.fetch_add(1, Ordering::Relaxed);
         let request = AgentRequest::Question {
             questions,
-            form: Some(Box::new(form.shown(&self.server.name, params))),
+            form: Some(Box::new(form.shown(&self.saved.name, params))),
         };
         let answer = self.question(route, request, params).await;
         self.asking.fetch_sub(1, Ordering::Relaxed);
@@ -136,6 +137,7 @@ impl Talk {
         hub.open_request(id, thread, asked, Some(route)).await?;
         let answer = answer.await;
         question.open = false;
+        self.says_it_waits();
         let answer = answer.map_err(|_| anyhow!("the question was dropped"))?;
         let Some(answer) = answer else {
             return Ok(RequestResponse::Cancelled);
@@ -143,12 +145,22 @@ impl Talk {
         Ok(serde_json::from_str(&answer)?)
     }
 
+    fn says_it_waits(&self) {
+        let task = self.task.lock().unwrap().is_some();
+        if let Some(route) = self.route.as_ref().filter(|_| task) {
+            route.send(HubMsg::CallWaits {
+                id: route.id,
+                request: format!("mcp-{}", route.id),
+            });
+        }
+    }
+
     async fn left(&self) {
         let Some(route) = &self.route else {
             return std::future::pending().await;
         };
         route.gone().await;
-        if self.asking.load(Ordering::Relaxed) > 0 {
+        if self.asking.load(Ordering::Relaxed) > 0 || self.task.lock().unwrap().is_some() {
             std::future::pending().await
         }
     }
@@ -177,26 +189,55 @@ fn not_given(server: &str) -> McpError {
 }
 
 impl Hub {
-    pub fn set_servers(&self, servers: Arc<dyn Servers>) {
-        *self.mcp.servers.write().unwrap() = Some(servers);
-    }
-
-    fn mcp_servers(&self) -> Option<Arc<dyn Servers>> {
-        self.mcp.servers.read().unwrap().clone()
+    async fn saved_servers(&self, t: &Thread) -> Result<Vec<Saved>> {
+        let (thread, project) = (t.id, t.project);
+        self.db
+            .read(move |c| saved::of_thread(c, thread, project))
+            .await
     }
 
     async fn servers_of(self: &Arc<Self>, t: &Thread) -> Vec<McpServer> {
-        match self.mcp_servers() {
-            Some(servers) => in_order(servers.of(self, t).await),
-            None => vec![],
-        }
+        let all = self.saved_servers(t).await.unwrap_or_else(|e| {
+            tracing::warn!(thread = %t.id, "couldn't read a thread's MCP servers: {e:#}");
+            vec![]
+        });
+        let each = all.iter().map(|s| self.server_to_give(s));
+        in_order(futures_util::future::join_all(each).await)
     }
 
-    async fn given(self: &Arc<Self>, t: &Thread, server: &str) -> Result<McpServer, McpError> {
-        let mut given = self.servers_of(t).await.into_iter();
+    async fn server_to_give(self: &Arc<Self>, s: &Saved) -> McpServer {
+        let (s, lists) = match self.current_lists(s).await {
+            Ok(now) => now,
+            Err(e) => {
+                tracing::warn!(server = s.name, "couldn't read an MCP server: {e:#}");
+                (s.clone(), None)
+            }
+        };
+        let unlisted = lists.is_none();
+        let id = s.id;
+        let off = self.db.read(move |c| saved::tools_off(c, id)).await;
+        let mut given = lists.map_or_else(McpServer::default, |l| McpServer::clone(&l));
+        match off {
+            Ok(off) => given.tools.retain(|t| !off.contains(&t.name)),
+            Err(e) => {
+                tracing::warn!(server = s.name, "couldn't read which tools are off: {e:#}");
+                given.tools.clear();
+            }
+        }
+        given.unavailable = ask::why_not(&s, unlisted);
+        given.name = s.name;
         given
-            .find(|s| s.name == server)
-            .ok_or_else(|| not_given(server))
+    }
+
+    async fn given(&self, t: &Thread, server: &str) -> Result<Saved, McpError> {
+        let all = self.saved_servers(t).await;
+        all.unwrap_or_else(|e| {
+            tracing::warn!(thread = %t.id, "couldn't read a thread's MCP servers: {e:#}");
+            vec![]
+        })
+        .into_iter()
+        .find(|s| s.name == server)
+        .ok_or_else(|| not_given(server))
     }
 
     pub(super) async fn servers_for(
@@ -218,17 +259,6 @@ impl Hub {
         vec![]
     }
 
-    async fn ask_server(
-        &self,
-        talk: &Talk,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, McpError> {
-        let servers = self.mcp_servers();
-        let servers = servers.ok_or_else(|| not_given(&talk.server.name))?;
-        fits(servers.ask(talk, method, params).await?)
-    }
-
     pub(crate) async fn mcp_call(
         self: &Arc<Self>,
         machine: MachineId,
@@ -248,45 +278,170 @@ impl Hub {
         let Some(thread) = owned.filter(|t| t.machine == Some(machine)) else {
             return route.answer(Err(McpError::new(McpError::REFUSED, "not your thread")));
         };
-        let (hub, owner) = (self.clone(), thread.id);
-        let work = async move {
-            match hub.given(&thread, &server).await {
-                Ok(server) => {
-                    let talk = Talk {
-                        hub: hub.clone(),
-                        thread,
-                        server,
-                        turn,
-                        route: Some(route.clone()),
-                        asking: AtomicUsize::new(0),
-                    };
-                    tokio::select! {
-                        answer = hub.ask_server(&talk, &method, params) => route.answer(answer),
-                        () = talk.left() => {}
-                    }
-                }
-                Err(e) => route.answer(Err(e)),
+        let hub = self.clone();
+        self.run_mcp_call(thread.id, route.clone(), async move {
+            let saved = hub.given(&thread, &server).await?;
+            let talk = hub.talk(thread, saved, turn, Some(route)).await;
+            tokio::select! {
+                answer = ask::ask(&talk, &method, params) => answer.and_then(fits),
+                () = talk.left() => Err(McpError::new(McpError::FAILED, "the machine left")),
             }
-            hub.forget_route(&route);
-            hub.mcp.running.lock().unwrap().remove(&(machine, id));
+        });
+    }
+
+    async fn talk(
+        self: &Arc<Self>,
+        thread: Thread,
+        saved: Saved,
+        turn: String,
+        route: Option<CallRef>,
+    ) -> Arc<Talk> {
+        let title = match self.live(&saved).await {
+            Ok(live) => live.lists().and_then(|l| l.title.clone()),
+            Err(_) => None,
+        };
+        Arc::new(Talk {
+            hub: self.clone(),
+            thread,
+            shown_as: title.unwrap_or_else(|| saved.name.clone()),
+            saved,
+            turn,
+            route,
+            asking: AtomicUsize::new(0),
+            task: Mutex::default(),
+        })
+    }
+
+    fn run_mcp_call(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        route: CallRef,
+        work: impl Future<Output = Result<Value, McpError>> + Send + 'static,
+    ) {
+        let at = (route.machine, route.id);
+        let (hub, to) = (self.clone(), route.clone());
+        let work = async move {
+            let answer = work.await;
+            hub.forget_route(&to);
+            hub.mcp.running.lock().unwrap().remove(&at);
+            if to.closed() {
+                return;
+            }
+            hub.drop_mcp_task(at.0, at.1).await;
+            to.answer(answer);
         };
         let mut running = self.mcp.running.lock().unwrap();
-        let task = (owner, tokio::spawn(work).abort_handle());
-        if let Some((_, before)) = running.insert((machine, id), task) {
-            before.abort();
+        let now = Running {
+            thread,
+            route,
+            work: tokio::spawn(work).abort_handle(),
+        };
+        if let Some(before) = running.insert(at, now) {
+            before.work.abort();
         }
     }
 
-    pub(crate) async fn mcp_cancel(&self, machine: MachineId, id: u64) {
+    async fn drop_mcp_task(&self, machine: MachineId, call: u64) -> Option<saved::Task> {
+        let taken = self
+            .db
+            .write(move |c| saved::take_task(c, machine, call))
+            .await;
+        taken.unwrap_or_else(|e| {
+            tracing::warn!("couldn't forget an MCP server's task: {e:#}");
+            None
+        })
+    }
+
+    pub(crate) async fn mcp_cancel(self: &Arc<Self>, machine: MachineId, id: u64) {
         let stopped = self.mcp.running.lock().unwrap().remove(&(machine, id));
-        let Some((thread, task)) = stopped else {
+        let Some(Running { thread, work, .. }) = stopped else {
             return;
         };
         let asked = self.requests.take_asked_by(machine, id);
-        task.abort();
+        work.abort();
         for question in asked {
             self.take_back(thread, question).await;
         }
+        self.end_mcp_task(machine, id).await;
+    }
+
+    async fn end_mcp_task(self: &Arc<Self>, machine: MachineId, call: u64) {
+        let Some(task) = self.drop_mcp_task(machine, call).await else {
+            return;
+        };
+        let hub = self.clone();
+        tokio::spawn(async move {
+            let server = task.server;
+            let saved = hub.db.read(move |c| saved::one(c, server)).await;
+            let Ok(Some(saved)) = saved else { return };
+            let Ok(live) = hub.live(&saved).await else {
+                return;
+            };
+            if let Err(e) = live.client.cancel_task(&task.task).await {
+                tracing::debug!(
+                    server = saved.name,
+                    "couldn't cancel an MCP server's task: {e}"
+                );
+            }
+        });
+    }
+
+    pub(super) async fn resume_mcp_call(
+        self: &Arc<Self>,
+        machine: MachineId,
+        waiting: &WaitingCall,
+        tx: &mpsc::UnboundedSender<HubMsg>,
+    ) -> bool {
+        let at = (machine, waiting.id);
+        if let Some(running) = self.mcp.running.lock().unwrap().get(&at) {
+            if running.thread != waiting.thread {
+                return false;
+            }
+            running.route.reconnect(tx.clone());
+            return true;
+        }
+        let tasks = self.db.read(move |c| saved::tasks_of(c, machine)).await;
+        let tasks = tasks.unwrap_or_else(|e| {
+            tracing::warn!("couldn't read the tasks of MCP servers: {e:#}");
+            vec![]
+        });
+        let mut mine = tasks.into_iter();
+        let Some(task) = mine.find(|t| t.call == waiting.id && t.thread == waiting.thread) else {
+            return false;
+        };
+        if let Some(question) = RequestId::hub_id(&waiting.request)
+            && self.approval(&waiting.request).await.is_some()
+        {
+            self.take_back(task.thread, question).await;
+        }
+        let server = task.server;
+        let saved = self.db.read(move |c| saved::one(c, server)).await;
+        let thread = self.db.thread(task.thread).await;
+        let (Ok(Some(saved)), Ok(Some(thread))) = (saved, thread) else {
+            return false;
+        };
+        let route = CallRoute::new(machine, waiting.id, tx.clone());
+        let hub = self.clone();
+        self.run_mcp_call(thread.id, route.clone(), async move {
+            hub.given(&thread, &saved.name).await?;
+            let talk = hub.talk(thread, saved, task.turn, Some(route)).await;
+            *talk.task.lock().unwrap() = Some(task.task.clone());
+            ask::resume(&talk, &task.task).await.and_then(fits)
+        });
+        true
+    }
+
+    pub(super) async fn end_mcp_tasks_but(
+        self: &Arc<Self>,
+        machine: MachineId,
+        waited_for: &HashSet<u64>,
+    ) -> Result<()> {
+        let tasks = self.db.read(move |c| saved::tasks_of(c, machine)).await?;
+        for task in tasks.iter().filter(|t| !waited_for.contains(&t.call)) {
+            self.mcp_cancel(machine, task.call).await;
+            self.end_mcp_task(machine, task.call).await;
+        }
+        Ok(())
     }
 
     async fn take_back(&self, thread: ThreadId, question: uuid::Uuid) {
@@ -328,11 +483,13 @@ impl Hub {
         method: &str,
         params: Value,
     ) -> Result<Value, McpError> {
-        let server = self.given(&thread, &page.server).await?;
+        let saved = self.given(&thread, &page.server).await?;
         match method {
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or_default();
-                let mut tools = server.tools.iter();
+                let live = self.live(&saved).await;
+                let lists = live.ok().and_then(|live| live.lists());
+                let mut tools = lists.iter().flat_map(|l| &l.tools);
                 if !tools.any(|t| t.name == name && t.for_pages()) {
                     return Err(McpError::new(
                         McpError::REFUSED,
@@ -348,15 +505,8 @@ impl Hub {
                 ));
             }
         }
-        let talk = Talk {
-            hub: self.clone(),
-            thread,
-            server,
-            turn: String::new(),
-            route: None,
-            asking: AtomicUsize::new(0),
-        };
-        self.ask_server(&talk, method, params).await
+        let talk = self.talk(thread, saved, String::new(), None).await;
+        ask::ask(&talk, method, params).await.and_then(fits)
     }
 }
 

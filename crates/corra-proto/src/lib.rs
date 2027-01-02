@@ -6,6 +6,7 @@ pub mod images;
 pub mod inline;
 pub mod launcher;
 pub mod mcp;
+mod mcp_servers;
 pub mod newer;
 pub mod reply;
 pub mod runner;
@@ -14,6 +15,7 @@ pub mod settings;
 pub mod turn_error;
 
 pub use event::*;
+pub use mcp_servers::*;
 pub use server::*;
 
 use serde::{Deserialize, Serialize};

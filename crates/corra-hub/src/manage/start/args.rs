@@ -55,6 +55,7 @@ pub struct Start {
     pub max_hours: Option<u32>,
     pub under_me: bool,
     pub wake: Wake,
+    pub mcp: Vec<String>,
 }
 
 fn text(obj: &Map<String, Value>, key: &str) -> Result<Option<String>> {
@@ -72,6 +73,17 @@ fn flag(obj: &Map<String, Value>, key: &str) -> Result<Option<bool>> {
         Some(Value::Bool(b)) => Ok(Some(*b)),
         Some(_) => bail!("{key} must be true or false"),
     }
+}
+
+fn names(obj: &Map<String, Value>, key: &str) -> Result<Vec<String>> {
+    let Some(list) = obj.get(key).filter(|v| !v.is_null()) else {
+        return Ok(vec![]);
+    };
+    let names = list.as_array().into_iter().flatten();
+    let names: Option<Vec<String>> = names.map(|n| n.as_str().map(String::from)).collect();
+    names
+        .filter(|_| list.is_array())
+        .ok_or_else(|| anyhow!("{key} must be a list of names"))
 }
 
 fn agent(obj: &Map<String, Value>) -> Result<Option<AgentKind>> {
@@ -179,6 +191,7 @@ pub fn start(input: &Value) -> Result<Start> {
         max_hours,
         under_me: flag(obj, "under_me")?.unwrap_or(false),
         wake,
+        mcp: names(obj, "mcp")?,
     })
 }
 

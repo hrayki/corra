@@ -151,6 +151,7 @@ export type StateMessage = Exclude<
       | 'window'
       | 'reset'
       | 'env_vars'
+      | 'mcp_servers'
       | 'notify'
       | 'term_output'
       | 'term_exit'

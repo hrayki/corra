@@ -7,6 +7,7 @@ import { cacheScope, clearCache, loadCachedSnapshot, pruneCachedThreads, saveCac
 import { Conn, deviceQuery, type ConnSocket } from './conn'
 import { receiveDictated } from './dictating'
 import { receiveEnv } from './envs'
+import { receiveMcp } from './mcp'
 import { dropThreadCache, receiveFeed, resubscribe } from './feed'
 import { hydrateSnapshot, reduce, type HubPhase, type StateMessage } from './model'
 import { notePlanPush, refreshCatalogState } from './hub'
@@ -179,6 +180,8 @@ function receive(m: HubToApp) {
       return receiveFeed(m)
     case 'env_vars':
       return receiveEnv(m.env)
+    case 'mcp_servers':
+      return receiveMcp(m.servers)
     case 'dictated':
       return receiveDictated(m)
     case 'notify':

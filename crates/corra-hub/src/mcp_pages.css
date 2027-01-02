@@ -1,0 +1,33 @@
+:root {
+  color-scheme: light dark;
+  font: 1rem/1.5 ui-sans-serif, system-ui, sans-serif;
+  background: light-dark(#fcfcfb, #121211);
+  color: light-dark(#1c1b19, #eceae5);
+}
+body {
+  min-height: 100svh;
+  margin: 0;
+  display: grid;
+  place-items: center;
+}
+main {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 28rem;
+  padding: 2rem 1.5rem 12svh;
+  overflow-wrap: anywhere;
+}
+img {
+  display: block;
+}
+h1 {
+  margin: 1.25rem 0 0.5rem;
+  font-size: 1.5rem;
+  line-height: 1.25;
+  font-weight: 600;
+  text-wrap: balance;
+}
+p {
+  margin: 0;
+  color: light-dark(#6d6a64, #9b978f);
+}

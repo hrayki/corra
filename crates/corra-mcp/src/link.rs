@@ -126,7 +126,7 @@ impl Endpoint {
                 }
             }
         };
-        tokio::time::timeout(CONNECT, connecting)
+        tokio::time::timeout(CONNECT, Box::pin(connecting))
             .await
             .map_err(|_| Error::TimedOut)?
     }

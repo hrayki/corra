@@ -22,6 +22,7 @@ pub struct NewManager {
     pub rules: Option<String>,
     pub agent: AgentKind,
     pub settings: AgentSettings,
+    pub mcp: Vec<McpServerId>,
 }
 
 pub(super) fn is_home(c: &Connection, project: ProjectId) -> rusqlite::Result<bool> {
@@ -114,12 +115,14 @@ impl Hub {
         input: Vec<InputPart>,
         client_id: Option<String>,
     ) -> Result<Thread> {
+        self.mcp_there(&new.mcp).await?;
         let home = self.home_at(new.place).await?;
         let name = new.name.unwrap_or_default();
         let n = NewThread {
             settings: new.settings,
             title: written(Some(name.split_whitespace().collect::<Vec<_>>().join(" "))),
             rules: written(new.rules),
+            mcp: new.mcp,
             ..NewThread::new(home.id, new.agent)
         };
         let made = self.create_thread_once(n, input, client_id).await;

@@ -135,7 +135,13 @@ export class Desk {
       "server/discover": {
         supportedVersions: ["2026-07-28"],
         capabilities: { tools: {}, resources: {}, prompts: {} },
-        serverInfo: { name: "desk", title: "The Desk", version: "1.0.0" },
+        _meta: {
+          "io.modelcontextprotocol/serverInfo": {
+            name: "desk",
+            title: "The Desk",
+            version: "1.0.0",
+          },
+        },
         instructions: `${PURPOSE} It has drawers.`,
       },
       "tools/list": { tools: this.tools() },
@@ -163,6 +169,7 @@ export class Desk {
   }
 
   private async answer(q: http.IncomingMessage, r: http.ServerResponse) {
+    if (q.method !== "POST") return void r.writeHead(405).end();
     const chunks: Buffer[] = [];
     for await (const c of q) chunks.push(c as Buffer);
     const { id, method, params } = JSON.parse(Buffer.concat(chunks).toString());
@@ -174,11 +181,13 @@ export class Desk {
       r.end();
     };
     const listed = this.listed(method);
-    if (listed) return end(listed);
+    const fresh = { ttlMs: 0, cacheScope: "private" };
+    if (listed) return end({ ...fresh, ...listed });
     if (method === "resources/read") {
       const page = params.uri === PAGE_URI;
       const csp = { connectDomains: ["https://api.desk.example"] };
       return end({
+        ...fresh,
         contents: [
           page
             ? {

@@ -206,6 +206,7 @@ const MIGRATIONS: &[Migration] = &[
     session_packs,
     packed_events,
     managers_are_threads,
+    mcp_servers,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2911,6 +2912,51 @@ fn managers_are_threads(tx: &Transaction) -> Result<()> {
              PRIMARY KEY (a, b)
          ) WITHOUT ROWID;
          CREATE INDEX exchanges_by_b ON exchanges(b);",
+    )?;
+    Ok(())
+}
+
+fn mcp_servers(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE mcp_servers (
+             id TEXT PRIMARY KEY,
+             name TEXT NOT NULL UNIQUE,
+             url TEXT NOT NULL,
+             sign_in TEXT NOT NULL CHECK (sign_in IN ('none', 'token', 'browser')),
+             key TEXT NOT NULL UNIQUE,
+             client_id TEXT,
+             signed_in_at INTEGER,
+             asked_at INTEGER,
+             protocol TEXT,
+             lists TEXT,
+             answered_at INTEGER,
+             trouble TEXT
+         );
+         CREATE TABLE mcp_tools_off (
+             server TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+             tool TEXT NOT NULL,
+             PRIMARY KEY (server, tool)
+         ) WITHOUT ROWID;
+         CREATE TABLE mcp_given (
+             server TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+             project TEXT REFERENCES projects(id) ON DELETE CASCADE,
+             thread TEXT REFERENCES threads(id) ON DELETE CASCADE,
+             CHECK ((project IS NULL) <> (thread IS NULL)),
+             UNIQUE (project, server),
+             UNIQUE (thread, server)
+         );
+         CREATE INDEX mcp_given_by_server ON mcp_given(server);
+         CREATE TABLE mcp_tasks (
+             machine TEXT NOT NULL,
+             call INTEGER NOT NULL,
+             thread TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+             turn TEXT NOT NULL,
+             server TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+             task TEXT NOT NULL,
+             PRIMARY KEY (machine, call)
+         ) WITHOUT ROWID;
+         CREATE INDEX mcp_tasks_by_thread ON mcp_tasks(thread);
+         CREATE INDEX mcp_tasks_by_server ON mcp_tasks(server);",
     )?;
     Ok(())
 }

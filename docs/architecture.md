@@ -58,7 +58,7 @@
   verifies) and holds the one check of a release, its version name, `SHA256SUMS` and signature, that the launcher, hub
   and runner use. `scripts/release` is the one recipe for a release's version name, files, sums and signature; CI calls
   it for each part. `helpers/modal` is a small Go helper since Modal's SDK has no Rust version.
-- `crates/corra-mcp` is a client for remote MCP servers of every protocol version. The hub doesn't use it yet. See
+- `crates/corra-mcp` is a client for remote MCP servers of every protocol version, which the hub uses. See
   [MCP servers](#mcp-servers).
 
 The harnesses and sandboxes Corra supports, and what's particular to each, are in [providers.md](providers.md).
@@ -896,14 +896,60 @@ there connects to directly.
 
 ## MCP servers
 
+### What the hub keeps
+
+`hub/mcp.rs` and `hub/mcp/` own everything about remote MCP servers on the hub: `saved.rs` the rows, `servers.rs` adding
+and changing them, `live.rs` the connections, `signing.rs` the sign-in, `ask.rs` the calls. The tables are `mcp_servers`
+(address, name, how to sign in, the version that worked, the lists last seen, and what's wrong, if anything),
+`mcp_tools_off`, `mcp_given` and `mcp_tasks`. A server's name is a short one like `github`, since agents see its tools
+under it.
+
+**Who has a server.** `mcp_given` names a project or a thread for each, and a thread has what it and its project were
+given. The hub works that out at each message and at each call, so a thread that moves, becomes a manager or stops being
+one has what belongs to where it is now, and keeps what it was given itself. A fork gets its original's own servers too.
+A manager is given servers as a thread, never through the project its machine belongs to, so two managers on one machine
+can have different ones. Only the user signs in. Managers do the rest with four tools, `mcp.list`, `mcp.save`,
+`mcp.give` and `mcp.remove` (`manage/mcp.rs`), and name servers for the threads they start.
+
+**Keys.** A token, a sign-in, a client secret and a sign-in under way are secrets named `mcp.<key>.*` in the hub's
+encrypted table. `<key>` is new each time the address or the way to sign in changes, and a renewal is saved only while a
+server still has its key, so a late one can't bring back what was removed. A new address on the same origin keeps a
+pasted token. On another origin it is dropped, so a changed address can't send it elsewhere. A sign-in in the browser is
+always done again. The app gets `McpServerInfo`, which has no key in it, and a runner gets only the lists.
+
+**One connection.** `live` in `live.rs` is the only place that makes a `Client`, one per server for all threads, under a
+lock. So a refresh token that works once is used once, also when twelve calls find the access token expired. A renewed
+sign-in is saved before it's used, and a hub that stops waits up to 5 seconds for a renewal under way
+(`settle_mcp`). A connection nobody used for 30 minutes is closed.
+
+**Lists.** They are kept in the database, so a hub that just started has them, and reread when the server says they
+changed. A server that can't say so is asked again at a message once its lists are older than it allows. A message waits
+4 seconds for that, 30 when the server never answered before, and goes out with the old lists after that. One that
+didn't answer isn't asked again by a message for 30 seconds.
+
+**When something's wrong**, `McpState` says what: it needs a sign-in, a token or a client ID, which only the user can
+give, or it doesn't answer, and why. While it needs the user, the hub refuses calls itself and asks the server nothing,
+so nothing retries in circles. The agent reads what is missing and that it should wait for the user. A server that
+doesn't answer is tried again by the next call.
+
+**Signing in.** `sign_in_mcp` returns the address the app opens in a browser. The server's sign-in page sends that
+browser to `/mcp/signed-in` on the hub (`mcp_pages.rs`), which needs no sign-in to Corra, since it may be another
+browser, like a phone's. It takes a sign-in only with the state the hub made for it, once, within 10 minutes, and says
+what happened. The other open page is `/mcp/client.json`, which tells a sign-in server who Corra is. The hub names it
+only when its own address is https and public; otherwise it registers itself at the server. Everything else under `/mcp/`
+is 404.
+
+**Long tasks.** When a server answers a call with a task, the hub writes it to `mcp_tasks` and tells the runner the call
+waits (`CallWaits` with `mcp-<call>`). After a restart the runner names the calls it still waits for, and the hub
+follows their tasks from there. Tasks nobody waits for are cancelled at the server.
+
 ### From the hub to an agent
 
 The hub holds the connection and the sign-in of a remote MCP server, and a thread's `StartSpec.mcp` names the ones it
 has, with their whole lists: instructions, tools, resources and prompts (`McpServer` in `corra-proto/src/mcp.rs`). The
 runner shows each to the agent as a server of its own beside `corra`, under its own name, so no machine and no agent
-sees a key. Unlike Corra's own tools, its tools follow the thread's permission mode. `hub/mcp.rs` asks for the servers
-through one trait, `Servers`. Until the hub's own client fills it, `hub/mcp/stand_in.rs` does when `CORRA_MCP_STAND_IN`
-names a file with `[{ "name", "url" }]`, which is how the agents check runs.
+sees a key. Unlike Corra's own tools, its tools follow the thread's permission mode. A server that
+can't be used now goes along with the reason, which the agent's prompt gives.
 
 The agent's prompt says what each server is for, in the server's own words, and names its tools. An agent looks up a
 definition when it first needs it, as with Corra's tools. The lists are sorted by name before the agent sees them, so a
@@ -936,8 +982,10 @@ agent sends one (Claude Code, Codex), else by the tool and its input.
 
 A server's question is the hub's to ask, through `Talk::elicit`, and is always Corra's card: a form's fields become
 questions and a link becomes one with the address in it (`corra-proto/src/forms.rs`, which an agent's own servers use
-too). Its request id starts with `hub-`. It is taken back when the call ends, and when the hub restarts, since the call
-ended with it.
+too). The request also carries the form as the server asked it (`AskedForm`): who asks, and each field's kind, limits
+and default. Declining reaches the server as `decline`, a call that ends as `cancel`. Its request id starts with `hub-`.
+It is taken back when the call ends, and when the hub restarts. The call ends with the hub, unless it had become a task:
+then the question is asked again.
 
 Resources go to the agent's own way of reading them, which all five have. Prompts do so where the agent shows a server's
 prompts as commands, and elsewhere as one more tool, `get_prompt`.

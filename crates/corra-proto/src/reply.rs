@@ -6,8 +6,8 @@ use crate::app::{Found, HubSettings, LastReply, Searched, SkillDetails, UsageRep
 use crate::files::SessionFile;
 use crate::{
     AgentAccount, AgentKind, AgentPick, AgentUsage, EnvSecret, Event, FoldBlock, GithubSignIn,
-    HubVersion, MachineId, PlanSignIn, Project, ProviderInfo, Queued, Server, ServerLine,
-    ServerOffers, SetupLog, StoredEvent, Thread, ThreadId,
+    HubVersion, MachineId, McpFound, McpServerInfo, McpSignIn, PlanSignIn, Project, ProviderInfo,
+    Queued, Server, ServerLine, ServerOffers, SetupLog, StoredEvent, Thread, ThreadId,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -383,6 +383,16 @@ pub struct AppReplies {
     pub list_env: Vec<EnvSecret>,
     pub set_env: EnvSecret,
     pub delete_env: (),
+    pub list_mcp: Vec<McpServerInfo>,
+    pub look_mcp: McpFound,
+    pub add_mcp: McpServerInfo,
+    pub change_mcp: McpServerInfo,
+    pub switch_mcp_tool: (),
+    pub give_mcp: (),
+    pub sign_in_mcp: McpSignIn,
+    pub sign_out_mcp: (),
+    pub try_mcp: McpServerInfo,
+    pub remove_mcp: (),
     pub update_machine: (),
     pub create_pairing_code: PairingCode,
     pub update_runner: (),

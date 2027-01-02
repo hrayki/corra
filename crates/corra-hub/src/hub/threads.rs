@@ -9,6 +9,7 @@ use corra_proto::*;
 
 use rusqlite::{OptionalExtension, params};
 
+use super::mcp::saved::{give_all, own_servers};
 use super::moving::{free_lock_of, lock_of};
 use super::runner::{NoAnswer, Session};
 use super::{Hub, Outbound, title_from};
@@ -64,6 +65,7 @@ pub struct NewThread {
     pub nested: bool,
     pub worktree: Option<Worktree>,
     pub carried: Vec<corra_proto::settings::Change>,
+    pub mcp: Vec<McpServerId>,
 }
 
 impl NewThread {
@@ -83,6 +85,7 @@ impl NewThread {
             nested: false,
             worktree: None,
             carried: vec![],
+            mcp: vec![],
         }
     }
 }
@@ -568,14 +571,17 @@ impl Hub {
         input: Vec<InputPart>,
         key: Option<String>,
     ) -> Result<Thread> {
-        let fresh = n.fresh;
+        self.mcp_there(&n.mcp).await?;
+        let (fresh, mcp) = (n.fresh, n.mcp.clone());
         let (t, notices) = self.new_thread_row(n, &input).await?;
         let initial = Delivery {
             thread: t.id,
             input,
             at: t.created_at,
         };
-        let t = self.admit_with(t, fresh, Some(initial), key, false).await?;
+        let t = self
+            .admit_with(t, fresh, mcp, Some(initial), key, false)
+            .await?;
         self.tell_fitted(t.id, &notices).await;
         Ok(t)
     }
@@ -590,9 +596,10 @@ impl Hub {
         input: &[InputPart],
         locked: bool,
     ) -> Result<(Thread, Vec<String>)> {
-        let fresh = n.fresh;
+        self.mcp_there(&n.mcp).await?;
+        let (fresh, mcp) = (n.fresh, n.mcp.clone());
         let (t, notices) = self.new_thread_row(n, input).await?;
-        let t = self.admit_thread_with(t, fresh, locked).await?;
+        let t = self.admit_with(t, fresh, mcp, None, None, locked).await?;
         self.tell_fitted(t.id, &notices).await;
         Ok((t, notices))
     }
@@ -654,23 +661,6 @@ impl Hub {
         Ok((t, notices))
     }
 
-    pub(crate) async fn admit_thread(
-        self: &Arc<Self>,
-        t: Thread,
-        fresh: Option<Fresh>,
-    ) -> Result<Thread> {
-        self.admit_thread_with(t, fresh, false).await
-    }
-
-    async fn admit_thread_with(
-        self: &Arc<Self>,
-        t: Thread,
-        fresh: Option<Fresh>,
-        locked: bool,
-    ) -> Result<Thread> {
-        self.admit_with(t, fresh, None, None, locked).await
-    }
-
     async fn assign_machine_for_admit<'a>(
         self: &'a Arc<Self>,
         t: &mut Thread,
@@ -708,6 +698,7 @@ impl Hub {
         self: &Arc<Self>,
         mut t: Thread,
         fresh: Option<Fresh>,
+        mcp: Vec<McpServerId>,
         initial: Option<Delivery>,
         key: Option<String>,
         locked: bool,
@@ -727,9 +718,11 @@ impl Hub {
         if waits_for.is_some() || initial.as_ref().is_some_and(|d| d.input.is_empty()) {
             t.status = ThreadStatus::Idle;
         }
+        let (id, has_servers) = (t.id, !mcp.is_empty());
         let saved = self
             .db
             .insert_thread_with(&t, move |tx| {
+                give_all(tx, id, &mcp)?;
                 if let Some(key) = key {
                     tx.execute(
                         "INSERT INTO client_sends (id, at) VALUES (?1, ?2)",
@@ -766,6 +759,9 @@ impl Hub {
             }
         };
         self.publish_thread(t.id).await;
+        if has_servers {
+            self.publish_mcp().await;
+        }
         self.back_already(waits_for);
         match saved {
             Some(Accepted::Now(id, d, _)) => drop(self.dispatch(id, d, None)),
@@ -2248,7 +2244,8 @@ impl Hub {
             ..t.clone()
         };
         self.thread_ready(thread).await?;
-        let n = self.admit_thread(n, None).await?;
+        let mcp = self.db.read(move |c| own_servers(c, thread)).await?;
+        let n = self.admit_with(n, None, mcp, None, None, false).await?;
         let from = Forked {
             thread,
             session,

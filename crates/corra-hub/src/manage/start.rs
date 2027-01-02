@@ -177,6 +177,7 @@ struct StartBatch<'a> {
     shares_folder: bool,
     locked: bool,
     started_in: String,
+    mcp: Vec<McpServerId>,
 }
 
 pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
@@ -184,6 +185,13 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     let placed = place(hub, caller, from, &req).await?;
     let p = &placed.project;
     let locked = req.workspace == Workspace::Fresh;
+    if !from.trusted && !req.mcp.is_empty() {
+        bail!("only a manager can hand out MCP servers; ask one with threads.send");
+    }
+    let mut mcp = vec![];
+    for name in &req.mcp {
+        mcp.push(super::mcp::find(hub, name).await?.id);
+    }
     let batch = StartBatch {
         project: p,
         req: &req,
@@ -196,6 +204,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
             .latest_turn(caller.id)
             .await?
             .unwrap_or_else(|| new_id().to_string()),
+        mcp,
     };
     let (out, ready) = if locked {
         hub.providers()
@@ -282,6 +291,7 @@ async fn start_one(
         started_by: Some(caller.id),
         started_in: Some(batch.started_in.clone()),
         nested: batch.req.under_me,
+        mcp: batch.mcp.clone(),
         ..NewThread::new(batch.project.id, agent)
     };
     match batch.req.workspace {

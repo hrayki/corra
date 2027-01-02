@@ -33,7 +33,10 @@ async fn manager_at(hub: &HubRef, title: &str, place: Value) -> Thread {
     row(hub, t.id).await
 }
 
-async fn manager(hub: &HubRef, title: &str) -> (Thread, mpsc::UnboundedReceiver<HubMsg>) {
+pub(super) async fn manager(
+    hub: &HubRef,
+    title: &str,
+) -> (Thread, mpsc::UnboundedReceiver<HubMsg>) {
     let t = manager_at(hub, title, json!({ "on": "new", "provider": "modal" })).await;
     let m = machine(hub, &format!("{title}-box"), "modal", Some(t.project)).await;
     let runner = attach(hub, m.id).await;
@@ -234,6 +237,11 @@ async fn a_normal_thread_reads_other_projects_but_touches_nothing_there() {
         ("machines.list", json!({})),
         ("machines.sleep", json!({ "machine": "shop-box" })),
         ("env.attach", json!({ "env": "X", "project": "shop" })),
+        ("mcp.list", json!({})),
+        ("mcp.save", json!({ "url": "https://example.com/mcp" })),
+        ("mcp.give", json!({ "server": "desk", "project": "shop" })),
+        ("mcp.remove", json!({ "server": "desk" })),
+        ("threads.start", json!({ "prompt": "hi", "mcp": ["desk"] })),
         ("agents.update", json!({ "rules": "x" })),
         ("servers.list", json!({})),
         (
@@ -371,6 +379,7 @@ async fn no_tool_makes_a_manager_or_ends_one() {
         "projects.save",
         "machines.destroy",
         "env.list",
+        "mcp.list",
         "agents.get",
     ] {
         assert!(!names.contains(&only_managers), "{names:?}");

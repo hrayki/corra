@@ -367,6 +367,7 @@ async fn read_sub_frames(
             | HubToApp::Accounts { .. }
             | HubToApp::Servers { .. }
             | HubToApp::EnvVars { .. }
+            | HubToApp::McpServers { .. }
             | HubToApp::Choices { .. }
             | HubToApp::Notify { .. }
             | HubToApp::SignedOut

@@ -161,6 +161,10 @@ impl Client {
         }
     }
 
+    pub async fn settled(&self) {
+        self.credentials().settled().await;
+    }
+
     pub async fn server(&self) -> Result<Server> {
         let link = self.link().await?;
         let info = link.info();
@@ -182,7 +186,7 @@ impl Client {
 
     pub async fn tools(&self) -> Result<Listed<Tool>> {
         let link = self.link().await?;
-        let ask = async |page| link.peer().list_tools(page).await;
+        let ask = |page| link.peer().list_tools(page);
         let mut tools = self
             .list(ask, |page| (page.tools, page.next_cursor, page.ttl_ms))
             .await?;
@@ -201,7 +205,7 @@ impl Client {
         if link.info().capabilities.prompts.is_none() {
             return Ok(Listed::empty());
         }
-        let ask = async |page| link.peer().list_prompts(page).await;
+        let ask = |page| link.peer().list_prompts(page);
         self.list(ask, |page| (page.prompts, page.next_cursor, page.ttl_ms))
             .await
     }
@@ -211,7 +215,7 @@ impl Client {
         if link.info().capabilities.resources.is_none() {
             return Ok(Listed::empty());
         }
-        let ask = async |page| link.peer().list_resources(page).await;
+        let ask = |page| link.peer().list_resources(page);
         self.list(ask, |page| (page.resources, page.next_cursor, page.ttl_ms))
             .await
     }
@@ -221,18 +225,21 @@ impl Client {
         if link.info().capabilities.resources.is_none() {
             return Ok(Listed::empty());
         }
-        let ask = async |page| link.peer().list_resource_templates(page).await;
+        let ask = |page| link.peer().list_resource_templates(page);
         self.list(ask, |page| {
             (page.resource_templates, page.next_cursor, page.ttl_ms)
         })
         .await
     }
 
-    async fn list<P, T: serde::Serialize>(
+    async fn list<P, T: serde::Serialize, F>(
         &self,
-        ask: impl AsyncFn(Option<PaginatedRequestParams>) -> Result<P, ServiceError>,
+        ask: impl Fn(Option<PaginatedRequestParams>) -> F,
         open: impl Fn(P) -> (Vec<T>, Option<String>, Option<u64>),
-    ) -> Result<Listed<T>> {
+    ) -> Result<Listed<T>>
+    where
+        F: Future<Output = Result<P, ServiceError>>,
+    {
         let reading = async {
             let mut list = Listed::empty();
             let (mut ends, mut size) = (None, 0);
@@ -298,7 +305,7 @@ impl Client {
         caller: Arc<dyn Caller>,
     ) -> Result<CallToolResult> {
         let params = CallToolRequestParams::new(name.to_string()).with_arguments(arguments);
-        self.during(caller, async |link, call| {
+        self.during(caller, |link, call| async move {
             if link.modern() {
                 let ready = link.tools_known.get_or_try_init(|| learn_tools(&link));
                 if ready.await.is_err() {
@@ -328,7 +335,7 @@ impl Client {
         task_id: &str,
         caller: Arc<dyn Caller>,
     ) -> Result<CallToolResult> {
-        self.during(caller, async |link, call| {
+        self.during(caller, |link, call| async move {
             let task = self.task(&link, task_id, &call).await?;
             self.settle(&link, task, &call).await
         })
@@ -352,7 +359,7 @@ impl Client {
     ) -> Result<GetPromptResult> {
         let mut params = GetPromptRequestParams::new(name);
         params.arguments = (!arguments.is_empty()).then_some(arguments);
-        self.during(caller, async |link, call| {
+        self.during(caller, |link, call| async move {
             let answer = self.rounds(&link, Asking::Prompt(params), &call).await?;
             let ServerResult::GetPromptResult(result) = answer else {
                 return Err(no_answer("prompts/get"));
@@ -364,7 +371,7 @@ impl Client {
 
     pub async fn read(&self, uri: &str, caller: Arc<dyn Caller>) -> Result<ReadResourceResult> {
         let params = ReadResourceRequestParams::new(uri);
-        self.during(caller, async |link, call| {
+        self.during(caller, |link, call| async move {
             let answer = self.rounds(&link, Asking::Resource(params), &call).await?;
             let ServerResult::ReadResourceResult(result) = answer else {
                 return Err(no_answer("resources/read"));
@@ -374,11 +381,14 @@ impl Client {
         .await
     }
 
-    async fn during<T>(
+    async fn during<T, F>(
         &self,
         caller: Arc<dyn Caller>,
-        work: impl AsyncFnOnce(Arc<Link>, Arc<Call>) -> Result<T>,
-    ) -> Result<T> {
+        work: impl FnOnce(Arc<Link>, Arc<Call>) -> F,
+    ) -> Result<T>
+    where
+        F: Future<Output = Result<T>>,
+    {
         let link = self.link().await?;
         let call = Call::new(caller, &self.0.limits);
         let _over = call.over.clone().drop_guard();

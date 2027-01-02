@@ -22,7 +22,7 @@
     "crates/corra-hub/src/hub/threads.rs": 3,
     "crates/corra-hub/src/lib.rs": 1,
     "crates/corra-hub/src/lifecycle.rs": 1,
-    "crates/corra-hub/src/main.rs": 6,
+    "crates/corra-hub/src/main.rs": 5,
     "crates/corra-hub/src/providers/mod.rs": 2,
     "crates/corra-hub/src/storage.rs": 1,
     "crates/corra-hub/src/uploads.rs": 1,

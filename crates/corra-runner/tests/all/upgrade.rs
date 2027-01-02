@@ -217,6 +217,7 @@ async fn create_offline_thread(
             fresh: None,
             max_hours: None,
             client_id: None,
+            mcp: vec![],
         })
         .await;
     let made: Thread = serde_json::from_value(made.unwrap()).unwrap();

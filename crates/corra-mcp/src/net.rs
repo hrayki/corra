@@ -198,6 +198,22 @@ fn is_local_name(name: &str) -> bool {
             .any(|end| name.ends_with(end))
 }
 
+pub async fn open_to_everyone(address: &str) -> bool {
+    let Ok(url) = Url::parse(address) else {
+        return false;
+    };
+    let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+        return false;
+    };
+    let host = host.trim_matches(['[', ']']);
+    let found = tokio::net::lookup_host((host, port)).await;
+    url.scheme() == "https"
+        && found.is_ok_and(|found| {
+            let found: Vec<SocketAddr> = found.collect();
+            !found.is_empty() && found.iter().all(|at| is_public(at.ip()))
+        })
+}
+
 pub(crate) fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => is_public_v4(ip),

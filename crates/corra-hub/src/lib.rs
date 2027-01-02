@@ -21,6 +21,7 @@ pub mod keys;
 pub mod lifecycle;
 pub mod machine_usage;
 pub mod manage;
+mod mcp_pages;
 pub mod model_prices;
 pub mod notify;
 pub mod older_git;
@@ -116,6 +117,7 @@ pub async fn build_reporting(opts: Options, starting: &starting::Starting) -> Re
         opts.data.clone(),
         store,
     );
+    hub.set_address(&opts.public_url);
     hub.refresh_servers().await;
     import::remember(&hub).await?;
     dictation::carry_on(&hub);
@@ -203,6 +205,8 @@ fn routes() -> Router<AppState> {
         .route("/pair/machine", post(auth::pair_machine_finish))
         .route("/pair/{code}", get(auth::pair_machine_script))
         .route("/pair/{code}/runner", get(auth::pair_machine_runner))
+        .route("/mcp/client.json", get(mcp_pages::client_document))
+        .route("/mcp/signed-in", get(mcp_pages::signed_in))
         .route("/server", get(servers::socket))
         .route("/server/join", post(servers::join))
         .route("/server/{code}", get(servers::line))

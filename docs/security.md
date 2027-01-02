@@ -24,6 +24,7 @@ Apps and runners connect to your hub. By default, Corra also connects to:
 These happen only when you use the feature:
 
 - The hub calls GitHub, OpenAI, xAI, OpenCode, Exa or a cloud provider once you add its login or key.
+- The hub calls an MCP server you or a manager add, and the service that signs you in there. Machines never do.
 - The hub and runners reach your storage bucket.
 - Notifications go through your browser's push service, which sees the hub's address but not the text.
 - A server you add downloads Ubuntu's base system from `cdimage.ubuntu.com` and packages from its own mirrors.
@@ -53,11 +54,13 @@ and neither has OpenCode.
 | GitHub sign-in | encrypted | every machine, in `~/.corra/gh`, without the refresh token | **Settings › Accounts** |
 | Cloud and Exa keys | encrypted | no, except Sail's while it builds an image | **Settings › Accounts** |
 | Env vars | encrypted | wherever their project runs | **Settings › Accounts** |
+| MCP servers' tokens, sign-ins and client secrets | encrypted | no | **Settings › Accounts** |
 | Server token | hashed | `/etc/corra-server`, on the server and not in its machines | **Settings › Machines** |
 | Machine token | hashed, and encrypted for cloud machines | its own machine | **Settings › Machines** |
 | Secret an agent asks for | never on the hub's disk | `~/.corra/secrets`, for about a day | at its issuer |
 
-Removing a key or sign-in from Corra doesn't cancel it. Revoke it at its issuer too.
+Removing a key or sign-in from Corra doesn't cancel it. Revoke it at its issuer too. An MCP server's sign-in is the
+exception: signing out or removing the server cancels it there when the service offers that.
 
 ## What is encrypted at rest
 
@@ -72,6 +75,10 @@ key sits beside the data unless you set `CORRA_MASTER_KEY`.
 
 A hub has one user. Sign in with the access key, or add a device with a code that works once, within 10 minutes. A
 sign-in lasts a year. Signing a device out disconnects it at once.
+
+Two pages for MCP servers work without a sign-in, since another browser may open them. `/mcp/client.json` tells a
+service that the one asking is Corra. `/mcp/signed-in` ends a sign-in you started in the app: it takes the one-time state
+from that start, once and for 10 minutes, and gives anyone else nothing.
 
 Ten wrong tries block an address for the rest of that minute. Behind a proxy everyone shares one address, so a stranger
 can block you too, unless you set `CORRA_TRUST_IP_HEADER`.
@@ -108,6 +115,8 @@ for good, also remove Corra under **Settings › Applications** on GitHub.
   project's next threads and machines. A changed script waits for you on your own computers.
 - **Other projects:** it can read their threads, and nothing more: no starting or messaging threads there, no files, no
   env vars. It isn't a wall, since every agent has your GitHub account and can push to any project's repos.
+- **MCP servers:** the ones you gave its project or its thread, with your account there, minus the tools you switched
+  off. It never sees a key. What a server says reaches the agent, so a hostile server can try to steer it.
 - **Managers:** it sees their names and can message them. It can't read, search, follow, stop or change one, or reach
   its machine.
 - **Your servers:** the same as a cloud machine. Each project has a container of its own, closed off from the server and
@@ -116,7 +125,8 @@ for good, also remove Corra under **Settings › Applications** on GitHub.
 - **Paired computer:** everything your user can, including SSH keys and Desktop's sign-in, which opens the whole hub.
   Any agent that runs there can also read what the others there keep on the disk, a manager's conversation too.
 - **Manager:** every project, machine and thread, files on any machine, and your own computers. It can't read a saved
-  env var directly, but it can attach one to a project and read it there.
+  env var directly, but it can attach one to a project and read it there. It can add MCP servers and give any of yours to
+  any project, itself too, but can't read their keys or sign in.
 
 Only you make a manager, in the app. No agent can, and threads a manager starts are normal ones. Three things to know:
 

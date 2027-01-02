@@ -613,6 +613,7 @@ dependencies = [
  "clap",
  "corra-core",
  "corra-host",
+ "corra-mcp",
  "corra-proto",
  "corra-sign",
  "flate2",

@@ -10,6 +10,7 @@ const MOST_SIGN_IN_SERVERS: usize = 5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Found {
+    pub(crate) named: bool,
     pub(crate) resource: String,
     pub(crate) scopes: Vec<String>,
     pub(crate) server: SignInServer,
@@ -54,6 +55,7 @@ pub(crate) async fn find(net: &Net, server: &Url, challenge: &Challenge) -> Resu
         let origin = origin(server);
         let found = metadata(net, &origin, true).await?;
         return Ok(Found {
+            named: found.is_some(),
             resource: canonical(server),
             scopes: Vec::new(),
             server: match found {
@@ -67,6 +69,7 @@ pub(crate) async fn find(net: &Net, server: &Url, challenge: &Challenge) -> Resu
         match metadata(net, issuer, false).await {
             Ok(Some(server)) => {
                 return Ok(Found {
+                    named: true,
                     resource,
                     scopes,
                     server,

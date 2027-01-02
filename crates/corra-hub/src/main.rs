@@ -219,6 +219,14 @@ fn write_private(path: &std::path::Path, content: &str) -> Result<()> {
     Ok(())
 }
 
+async fn finish_up(hub: &corra_hub::hub::Hub, server: impl Future) {
+    let most = std::time::Duration::from_secs(5);
+    let _ = tokio::join!(
+        tokio::time::timeout(most, server),
+        tokio::time::timeout(most, hub.settle_mcp())
+    );
+}
+
 async fn serve(
     data: PathBuf,
     listen: Option<SocketAddr>,
@@ -299,13 +307,13 @@ async fn serve(
             tracing::info!("stopping");
             hub.begin_shutdown();
             let _ = grace_tx.send(());
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+            finish_up(&hub, server).await;
         }
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("stopping");
             hub.begin_shutdown();
             let _ = grace_tx.send(());
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+            finish_up(&hub, server).await;
         }
     }
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;

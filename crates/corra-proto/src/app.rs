@@ -7,8 +7,9 @@ use ts_rs::TS;
 
 use crate::{
     AgentAccount, AgentKind, AgentPick, AgentSettings, AgentUsage, FoldBlock, FoldRange, InputPart,
-    LiveDelta, Machine, MachineId, Project, ProjectId, ProviderInfo, RequestResponse, Server,
-    ServerId, SetupLog, StoredEvent, Thread, ThreadId, ToolStatus,
+    LiveDelta, Machine, MachineId, McpHolder, McpKey, McpServerId, McpServerInfo, Project,
+    ProjectId, ProviderInfo, RequestResponse, Server, ServerId, SetupLog, StoredEvent, Thread,
+    ThreadId, ToolStatus,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,6 +158,49 @@ pub enum AppCall {
     },
     DeleteEnv {
         key: String,
+    },
+    ListMcp,
+    LookMcp {
+        url: String,
+    },
+    AddMcp {
+        url: String,
+        name: String,
+        key: McpKey,
+    },
+    ChangeMcp {
+        server: McpServerId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        key: Option<McpKey>,
+    },
+    SwitchMcpTool {
+        server: McpServerId,
+        tool: String,
+        on: bool,
+    },
+    GiveMcp {
+        server: McpServerId,
+        to: McpHolder,
+        given: bool,
+    },
+    SignInMcp {
+        server: McpServerId,
+    },
+    SignOutMcp {
+        server: McpServerId,
+    },
+    TryMcp {
+        server: McpServerId,
+    },
+    RemoveMcp {
+        server: McpServerId,
     },
     UpdateMachine {
         machine: MachineId,
@@ -322,6 +366,9 @@ pub enum AppCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         client_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<McpServerId>>"))]
+        mcp: Vec<McpServerId>,
     },
     CreateManager {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -337,6 +384,9 @@ pub enum AppCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         client_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<McpServerId>>"))]
+        mcp: Vec<McpServerId>,
     },
     MakeManager {
         thread: ThreadId,
@@ -1410,6 +1460,9 @@ pub enum HubToApp {
     },
     EnvVars {
         env: Vec<crate::EnvSecret>,
+    },
+    McpServers {
+        servers: Vec<McpServerInfo>,
     },
     Logins {
         logins: Vec<AgentKind>,

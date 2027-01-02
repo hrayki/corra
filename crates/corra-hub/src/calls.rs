@@ -11,7 +11,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::future::{Future, ready};
 
-use crate::hub::mcp::McpCall;
+use crate::hub::mcp::{McpCall, McpChange, NewMcp};
 use crate::hub::{HubRef, Press};
 
 pub async fn from_runner(
@@ -399,6 +399,33 @@ fn exec_call_more<'a>(hub: &'a HubRef, call: AppCall) -> BoxFuture<'a, Result<Va
         AppCall::ListEnv => to(hub.env_secrets(), |r| r.list_env),
         c @ AppCall::SetEnv { .. } => to(set_env(hub, c), |r| r.set_env),
         c @ AppCall::DeleteEnv { .. } => to(delete_env(hub, c), |r| r.delete_env),
+        AppCall::ListMcp => to(hub.mcp_infos(), |r| r.list_mcp),
+        AppCall::LookMcp { url } => to(hub.look_mcp(url), |r| r.look_mcp),
+        AppCall::AddMcp { url, name, key } => {
+            let new = NewMcp { url, name, key };
+            to(hub.add_mcp(new), |r| r.add_mcp)
+        }
+        AppCall::ChangeMcp {
+            server,
+            name,
+            url,
+            key,
+        } => {
+            let change = McpChange { name, url, key };
+            to(hub.change_mcp(server, change), |r| r.change_mcp)
+        }
+        AppCall::SwitchMcpTool { server, tool, on } => {
+            to(hub.switch_mcp_tool(server, tool, on), |r| r.switch_mcp_tool)
+        }
+        AppCall::GiveMcp {
+            server,
+            to: holder,
+            given,
+        } => to(hub.give_mcp(server, holder, given), |r| r.give_mcp),
+        AppCall::SignInMcp { server } => to(hub.sign_in_mcp(server), |r| r.sign_in_mcp),
+        AppCall::SignOutMcp { server } => to(hub.sign_out_mcp(server), |r| r.sign_out_mcp),
+        AppCall::TryMcp { server } => to(hub.try_mcp(server), |r| r.try_mcp),
+        AppCall::RemoveMcp { server } => to(hub.remove_mcp(server), |r| r.remove_mcp),
         c @ AppCall::SetSecret { .. } => to(set_secret(hub, c), |r| r.set_secret),
         call @ AppCall::DeleteSecret { .. } => to(delete_secret(hub, call), |r| r.delete_secret),
         AppCall::ListSecrets => to(hub.credential_names(), |r| r.list_secrets),
@@ -780,6 +807,7 @@ async fn create_thread(hub: &HubRef, call: AppCall) -> Result<Thread> {
         fresh,
         max_hours,
         client_id,
+        mcp,
     } = call
     else {
         return Err(misrouted());
@@ -796,6 +824,7 @@ async fn create_thread(hub: &HubRef, call: AppCall) -> Result<Thread> {
                 max_hours,
                 server: None,
             }),
+            mcp,
             ..crate::hub::NewThread::new(project, agent)
         },
         input,
@@ -813,6 +842,7 @@ async fn create_manager(hub: &HubRef, call: AppCall) -> Result<Thread> {
         settings,
         input,
         client_id,
+        mcp,
     } = call
     else {
         return Err(misrouted());
@@ -823,6 +853,7 @@ async fn create_manager(hub: &HubRef, call: AppCall) -> Result<Thread> {
         rules,
         agent,
         settings,
+        mcp,
     };
     hub.create_manager(new, input, client_id).await
 }

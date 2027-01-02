@@ -1535,6 +1535,7 @@ async fn a_laptop_threads_terminal_is_the_same_in_the_app_and_on_the_web_and_pri
         fresh: None,
         max_hours: None,
         client_id: None,
+        mcp: vec![],
     };
     let made: Thread = serde_json::from_value(app.call(made).await.0.unwrap()).unwrap();
     let thread = made.id;
@@ -1686,6 +1687,7 @@ async fn a_laptop_thread_deleted_on_the_hub_leaves_the_laptop_and_stays_gone() {
             fresh: None,
             max_hours: None,
             client_id: None,
+            mcp: vec![],
         })
         .await;
     let made: Thread = serde_json::from_value(made.unwrap()).unwrap();
@@ -1769,6 +1771,7 @@ async fn taken_as_it_dropped(signs_in_again: bool) {
             fresh: None,
             max_hours: None,
             client_id: Some(new_thread.to_string()),
+            mcp: vec![],
         })
         .await;
     let hub = rig.hub.clone();

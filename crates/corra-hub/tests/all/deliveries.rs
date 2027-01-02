@@ -271,6 +271,7 @@ async fn an_older_apps_new_thread_with_an_inline_image_keeps_it_on_the_hub() {
             fresh: None,
             max_hours: None,
             client_id: None,
+            mcp: vec![],
         },
     })
     .unwrap();

@@ -387,6 +387,8 @@ impl Hub {
         tx: &mpsc::UnboundedSender<HubMsg>,
     ) -> Result<()> {
         let mut declared = HashSet::new();
+        self.end_mcp_tasks_but(machine, &waiting.iter().map(|w| w.id).collect())
+            .await?;
         for w in waiting {
             declared.insert(w.request.clone());
             let owned =
@@ -425,6 +427,9 @@ impl Hub {
         w: &WaitingCall,
         tx: &mpsc::UnboundedSender<HubMsg>,
     ) -> bool {
+        if self.resume_mcp_call(machine, w, tx).await {
+            return true;
+        }
         let Some(id) = RequestId::hub_id(&w.request) else {
             return false;
         };

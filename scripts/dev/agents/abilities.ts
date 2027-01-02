@@ -889,7 +889,7 @@ export const ABILITIES: Ability[] = [
       await until("its first step shows", () =>
         rows(t, "Bash").some((r) => JSON.stringify(r.input).includes(cmd)),
       );
-      lab.giveDesk(false);
+      await lab.giveDesk(false);
       try {
         const before = lab.desk.calls.length;
         await t.over();
@@ -899,7 +899,7 @@ export const ABILITIES: Ability[] = [
           /isn't available: this thread/,
         );
       } finally {
-        lab.giveDesk(true);
+        await lab.giveDesk(true);
       }
     },
   },

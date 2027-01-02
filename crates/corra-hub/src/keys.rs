@@ -27,6 +27,7 @@ pub const KEY_CHECK: &str = "key-check";
 const MACHINE_TOKEN: &str = "machine_token.";
 const ENV_VALUE: &str = "env.";
 const ACCOUNT: &str = "account.";
+const MCP: &str = "mcp.";
 
 const HUB_SERVICES: &[&str] = &[EXA];
 const INTERNAL: &[&str] = &[
@@ -36,7 +37,7 @@ const INTERNAL: &[&str] = &[
     VAPID,
     KEY_CHECK,
 ];
-const INTERNAL_FAMILIES: &[&str] = &[MACHINE_TOKEN, ENV_VALUE, ACCOUNT];
+const INTERNAL_FAMILIES: &[&str] = &[MACHINE_TOKEN, ENV_VALUE, ACCOUNT, MCP];
 
 pub fn machine_token(machine: MachineId) -> String {
     format!("{MACHINE_TOKEN}{machine}")
@@ -48,6 +49,33 @@ pub fn env_value(key: &str) -> String {
 
 pub fn account(id: &str) -> String {
     format!("{ACCOUNT}{id}")
+}
+
+pub fn mcp(key: uuid::Uuid, part: McpPart) -> String {
+    let part = match part {
+        McpPart::Headers => "headers",
+        McpPart::Login => "login",
+        McpPart::Client => "client",
+        McpPart::Pending => "pending",
+    };
+    format!("{MCP}{key}.{part}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpPart {
+    Headers,
+    Login,
+    Client,
+    Pending,
+}
+
+impl McpPart {
+    pub const ALL: [McpPart; 4] = [
+        McpPart::Headers,
+        McpPart::Login,
+        McpPart::Client,
+        McpPart::Pending,
+    ];
 }
 
 pub fn kind_of(name: &str, cloud_keys: &[&str]) -> Option<Kind> {

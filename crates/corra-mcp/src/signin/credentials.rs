@@ -210,6 +210,12 @@ impl Credentials {
         Ok(access)
     }
 
+    pub(crate) async fn settled(&self) {
+        if let Err(error) = self.held().await {
+            tracing::warn!("couldn't read an MCP sign-in: {error}");
+        }
+    }
+
     pub(super) async fn held(&self) -> Result<MutexGuard<'_, Held>> {
         let mut held = self.held.lock().await;
         if let Auth::SignIn(store) = &self.auth {

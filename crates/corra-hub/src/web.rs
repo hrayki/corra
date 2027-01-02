@@ -158,7 +158,7 @@ fn asset(path: &str) -> Response {
         };
         return serve_file(file, mime.as_ref(), cache);
     }
-    let api = ["dist/", "git/", "runner", "auth/", "app", "themes"];
+    let api = ["dist/", "git/", "runner", "auth/", "app", "themes", "mcp/"];
     if path.contains('.') || api.iter().any(|p| path.starts_with(p)) {
         return StatusCode::NOT_FOUND.into_response();
     }

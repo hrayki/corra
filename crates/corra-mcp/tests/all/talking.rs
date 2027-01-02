@@ -543,3 +543,22 @@ async fn an_icon_is_a_picture_from_a_public_place_and_carries_no_key() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_client_can_be_used_from_a_task_of_its_own() {
+    let server = Fake::start(|seen| async move {
+        modern(&seen, |method, _| match method {
+            "tools/call" => seen.answer(&text("hello")),
+            _ => seen.answer(&tools(&["greet"])),
+        })
+    })
+    .await;
+    let client = server.client(Auth::None);
+    let work = tokio::spawn(async move {
+        client.tools().await?;
+        client
+            .call_tool("greet", no_arguments(), Arc::new(()))
+            .await
+    });
+    work.await.unwrap().unwrap();
+}

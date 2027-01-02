@@ -452,6 +452,7 @@ async fn an_older_desktops_inline_image_is_kept_as_an_upload() {
             fresh: None,
             max_hours: None,
             client_id: None,
+            mcp: vec![],
         },
     })
     .unwrap();
@@ -536,6 +537,7 @@ async fn create_and_send_unlinked(
             fresh: None,
             max_hours: None,
             client_id: None,
+            mcp: vec![],
         },
     )
     .await;
@@ -924,6 +926,7 @@ async fn a_create_and_a_send_the_app_repeats_after_losing_the_answer_run_once() 
         fresh: None,
         max_hours: None,
         client_id: Some(new_id().to_string()),
+        mcp: vec![],
     };
     let (mut reader, mut wh, _) = connect_client(&sock_path).await;
     let (made, pushed) = call_app(&mut reader, &mut wh, 1, create.clone()).await;
