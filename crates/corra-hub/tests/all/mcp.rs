@@ -55,10 +55,12 @@ fn say(thread: ThreadId) -> AppCall {
 
 async fn prompted(hub: &HubRef, rx: &mut mpsc::UnboundedReceiver<HubMsg>, m: MachineId) -> usize {
     loop {
-        match rx.recv().await.unwrap() {
-            HubMsg::Prompt { spec, .. } => return spec.mcp.len(),
-            HubMsg::Request { id, .. } => hub.resolve_pending(m, id, Ok(json!({}))),
-            _ => {}
+        let msg = rx.recv().await.unwrap();
+        if let HubMsg::Prompt { spec, .. } = msg {
+            return spec.mcp.len();
+        }
+        if let HubMsg::Request { id, .. } = msg {
+            hub.resolve_pending(m, id, Ok(json!({})));
         }
     }
 }

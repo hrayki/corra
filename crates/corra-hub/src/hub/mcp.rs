@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
+use super::approvals::Asked;
 use super::requests::{CallRef, CallRoute};
 use super::{Hub, HubRef};
 
@@ -122,16 +123,13 @@ impl Talk {
             id,
             open: true,
         };
-        hub.open_request(
-            id,
-            thread,
-            &self.turn,
-            MCP_QUESTION,
-            AgentRequest::Question { questions },
-            params.clone(),
-            Some(route),
-        )
-        .await?;
+        let asked = Asked {
+            turn: &self.turn,
+            action: MCP_QUESTION,
+            request: AgentRequest::Question { questions },
+            input: params.clone(),
+        };
+        hub.open_request(id, thread, asked, Some(route)).await?;
         let answer = answer.await;
         question.open = false;
         let answer = answer.map_err(|_| anyhow!("the question was dropped"))?;
@@ -276,11 +274,11 @@ impl Hub {
     }
 
     pub(crate) async fn mcp_cancel(&self, machine: MachineId, id: u64) {
-        let asked = self.requests.take_asked_by(machine, id);
         let stopped = self.mcp.running.lock().unwrap().remove(&(machine, id));
         let Some((thread, task)) = stopped else {
             return;
         };
+        let asked = self.requests.take_asked_by(machine, id);
         task.abort();
         for question in asked {
             self.take_back(thread, question).await;

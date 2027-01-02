@@ -40,7 +40,6 @@
     "crates/corra-runner/src/agents/record.rs": 1,
     "crates/corra-runner/src/agents/replay.rs": 7,
     "crates/corra-runner/src/agents/updates.rs": 2,
-    "crates/corra-runner/src/calls.rs": 1,
     "crates/corra-runner/src/files.rs": 3,
     "crates/corra-runner/src/git.rs": 5,
     "crates/corra-runner/src/main.rs": 1,

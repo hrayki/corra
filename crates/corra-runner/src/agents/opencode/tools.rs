@@ -64,6 +64,8 @@ pub(super) fn view(folder: &Path, tool: &str, input: &Value) -> (String, Value) 
         "question" => ASKED,
         "execute" => SCRIPT,
         "subagent" => "Agent",
+        "opencode.list_mcp_resources" | "opencode_list_mcp_resources" => "ListResources",
+        "opencode.read_mcp_resource" | "opencode_read_mcp_resource" => "ReadResource",
         other => return (outside(other), input),
     };
     if let Some(path) = input["file_path"].as_str() {

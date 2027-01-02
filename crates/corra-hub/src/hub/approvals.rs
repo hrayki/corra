@@ -27,6 +27,13 @@ pub struct Approval {
     pub call: Option<u64>,
 }
 
+pub(super) struct Asked<'a> {
+    pub(super) turn: &'a str,
+    pub(super) action: &'a str,
+    pub(super) request: AgentRequest,
+    pub(super) input: Value,
+}
+
 fn row_approval(r: &rusqlite::Row) -> rusqlite::Result<(String, Approval)> {
     Ok((
         r.get(0)?,
@@ -106,21 +113,28 @@ impl Hub {
             action: action.to_string(),
             input: shown,
         };
-        self.open_request(id, thread, turn, action, request, input, route)
-            .await
+        let asked = Asked {
+            turn,
+            action,
+            request,
+            input,
+        };
+        self.open_request(id, thread, asked, route).await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn open_request(
         &self,
         id: uuid::Uuid,
         thread: ThreadId,
-        turn: &str,
-        action: &str,
-        request: AgentRequest,
-        input: Value,
+        asked: Asked<'_>,
         route: Option<&CallRef>,
     ) -> Result<()> {
+        let Asked {
+            turn,
+            action,
+            request,
+            input,
+        } = asked;
         if route.is_some_and(|r| r.closed()) {
             bail!("the machine's connection to the hub dropped");
         }

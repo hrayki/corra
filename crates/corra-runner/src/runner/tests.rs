@@ -637,7 +637,7 @@ async fn without_the_hub_a_laptop_lists_its_mcp_servers_as_away_and_a_call_says_
     };
     r.ask_server(McpAsk::Call(call), None);
     let refused = answer.await.unwrap().unwrap_err();
-    assert!(refused.message.contains("can't be reached"));
+    assert_eq!(refused.code, McpError::REFUSED);
 }
 
 fn local_thread(id: ThreadId) -> Thread {

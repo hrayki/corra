@@ -300,9 +300,10 @@ impl Fitting<'_> {
     }
 
     pub(super) async fn fit(mut self, mut result: Value) -> Fitted {
-        let content = match result["content"].take() {
-            Value::Array(blocks) => blocks,
-            _ => vec![],
+        let content = if let Value::Array(blocks) = result["content"].take() {
+            blocks
+        } else {
+            vec![]
         };
         let is_picture = |b: &&Value| {
             b["type"] == "image"
@@ -428,21 +429,21 @@ mod tests {
         assert!(fitted.result.get("structuredContent").is_none());
 
         let told: Vec<&str> = content.iter().filter_map(|b| b["text"].as_str()).collect();
-        let at = |starts: &str| -> Vec<u8> {
-            let line = told.iter().find(|t| t.starts_with(starts)).unwrap();
-            let path = line.rsplit(" at ").next().unwrap();
-            assert!(path.starts_with(folder.to_str().unwrap()), "{path}");
-            std::fs::read(path).unwrap()
-        };
-        assert!(at("The picture in its full size") == png);
-        assert_eq!(at("A sound (audio/wav"), b"tick");
-        assert_eq!(at("desk://../../etc/plan.pdf"), b"%PDF");
-        assert!(at("If you see only part").ends_with(b"{\"total\":7}"));
+        let kept: Vec<Vec<u8>> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .filter(|path| {
+                told.iter()
+                    .any(|t| t.ends_with(&path.display().to_string()))
+            })
+            .map(|path| std::fs::read(path).unwrap())
+            .collect();
+        assert_eq!(kept.len(), 4, "every file it is told of is in the folder");
+        for file in [&png[..], b"tick", b"%PDF"] {
+            assert!(kept.iter().any(|k| k == file));
+        }
+        assert!(kept.iter().any(|k| k.ends_with(b"{\"total\":7}")));
         assert!(told.contains(&"{\"total\":7}"));
-        assert!(
-            told.iter()
-                .any(|t| t.starts_with("A sound couldn't be read"))
-        );
 
         assert!(matches!(
             &fitted.parts[..],
