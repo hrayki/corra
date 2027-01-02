@@ -180,6 +180,16 @@ const MACHINES = [
     status: "connected",
     seen: 0,
   },
+  {
+    n: 11,
+    name: "corra-manager-9d2b",
+    provider: "modal",
+    kind: "vm",
+    size: "4x8",
+    status: "asleep",
+    seen: 3 * HOUR,
+    sleep: true,
+  },
 ];
 
 const PROJECTS = [
@@ -199,6 +209,16 @@ const PROJECTS = [
   { n: 8, name: "laptop", repos: [], machine: 7, paired: true, path: "~" },
   { n: 9, name: "search", repos: ["search"], machine: 9 },
   { n: 10, name: "manager", repos: [], machine: 10, trusted: true },
+  {
+    n: 11,
+    name: "manager-2",
+    repos: [],
+    machine: 7,
+    paired: true,
+    path: "~/manager",
+    trusted: true,
+  },
+  { n: 12, name: "manager-3", repos: [], machine: 11, trusted: true },
 ];
 
 const QUESTIONS = [
@@ -670,7 +690,8 @@ const THREADS = [
           tool(
             "Bash",
             {
-              command: "sqlite3 dev.db 'EXPLAIN QUERY PLAN SELECT * FROM invoices'",
+              command:
+                "sqlite3 dev.db 'EXPLAIN QUERY PLAN SELECT * FROM invoices'",
               description: "Show the query plan",
             },
             "SCAN invoices",
@@ -990,11 +1011,13 @@ const THREADS = [
     ],
   },
   {
-    n: 24,
+    n: 25,
     project: 10,
-    title: "Look after my projects",
+    title: "Personal",
     status: "idle",
     ago: 9 * MIN,
+    rules:
+      "# What matters\nKeep threads moving and tell me only what needs me.\n\nSettle a thread once its work is on main.",
     turns: [
       {
         text: "See what is left of the release and hand it out.",
@@ -1003,6 +1026,71 @@ const THREADS = [
             text: "Two things are left. I started a thread in website for the changelog and one in api for the version bump.",
           },
         ],
+      },
+      {
+        from: 26,
+        text: "The api version is bumped and on `main`. Its thread can be settled.",
+        items: [{ text: "Settled it. Only the changelog is left." }],
+      },
+    ],
+  },
+  {
+    n: 26,
+    project: 10,
+    title: "Work",
+    status: "running",
+    ago: 2 * MIN,
+    turns: [
+      {
+        text: "Every morning, go through the open pull requests and answer the easy ones.",
+        items: [
+          { text: "Six are open. I'm reading the first." },
+          tool("corra.threads_list", { project: "api" }, null, "running"),
+        ],
+        open: true,
+      },
+    ],
+  },
+  {
+    n: 27,
+    project: 11,
+    title: "Home server, backups and everything else that runs in the cupboard",
+    status: "idle",
+    ago: 2 * HOUR,
+    turns: [
+      {
+        text: "Check the backups every week.",
+        items: [{ text: "All three ran last night." }],
+      },
+    ],
+  },
+  {
+    n: 28,
+    project: 12,
+    title: "Reading list",
+    status: "idle",
+    unread: true,
+    ago: 20 * HOUR,
+    turns: [
+      {
+        text: "Collect what I should read and sum it up on Sundays.",
+        items: [{ text: "Four papers this week. The second one is worth it." }],
+      },
+    ],
+  },
+  {
+    n: 29,
+    project: 2,
+    title: "Bump the API version",
+    status: "idle",
+    ago: 12 * MIN,
+    startedBy: 25,
+    under: { workspace: "worktree", batch: "c2d95b10" },
+    turns: [
+      {
+        from: 25,
+        text: "Bump the version in `Cargo.toml` and the docs to 2.4.0, then push to `main`.",
+        items: [{ text: "Bumped both and pushed. CI is green." }],
       },
     ],
   },
@@ -1150,7 +1238,20 @@ function threadEvents(t, now) {
     });
   for (const turnSpec of t.turns) {
     const turn = randomUUID();
-    const input = [{ type: "text", text: turnSpec.text }];
+    const sender = THREADS.find((x) => x.n === turnSpec.from);
+    const input = [
+      ...(sender
+        ? [
+            {
+              type: "sender",
+              thread: id("c", sender.n),
+              title: sender.title,
+              project: PROJECTS.find((p) => p.n === sender.project).name,
+            },
+          ]
+        : []),
+      { type: "text", text: turnSpec.text },
+    ];
     push({ kind: "turn_started", turn, input, settings: {} });
     push({
       kind: "item_completed",
@@ -1585,7 +1686,7 @@ function putThread(db, t, now) {
   db.prepare("DELETE FROM events WHERE thread = ?").run(tid);
   db.prepare("DELETE FROM threads WHERE id = ?").run(tid);
   db.prepare(
-    "INSERT INTO threads (id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, runner_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch, started_in) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO threads (id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, runner_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch, started_in, rules) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
     tid,
     id("b", p.n),
@@ -1611,6 +1712,7 @@ function putThread(db, t, now) {
     worktree,
     worktree ? `corra/${short}` : null,
     t.startedBy ? `turn-${t.startedBy}-1` : null,
+    t.rules ?? null,
   );
   const ins = db.prepare(
     "INSERT INTO events (thread, seq, ts, kind, packed) VALUES (?, ?, ?, ?, ?)",
@@ -1683,7 +1785,7 @@ async function seed() {
           p.repos.map((r) => ({ name: r, github: `example/${r}` })),
         ),
         p.paired ? id("a", p.machine) : null,
-        p.paired ? id("a", p.machine) : null,
+        p.paired && !p.trusted ? id("a", p.machine) : null,
         m.provider,
         p.paired ? "existing" : (m.size ?? "4x8"),
         JSON.stringify(p.settings ?? {}),
@@ -1747,11 +1849,23 @@ function resetMachines() {
   }
 }
 
+const isManager = (t) => !!PROJECTS.find((p) => p.n === t.project)?.trusted;
+
 function routes() {
-  const list = ["#/", "#/new", "#/new-project", "#/usage"];
-  for (const page of ["general", "accounts", "agents", "threads", "machines", "hub"])
+  const list = ["#/", "#/new", "#/new-manager", "#/new-project", "#/usage"];
+  for (const page of [
+    "general",
+    "accounts",
+    "agents",
+    "threads",
+    "machines",
+    "hub",
+  ])
     list.push(`#/settings/${page}`);
-  for (const p of PROJECTS) list.push(`#/project/${id("b", p.n)}`);
+  for (const p of PROJECTS)
+    if (!p.trusted) list.push(`#/project/${id("b", p.n)}`);
+  for (const t of THREADS)
+    if (isManager(t)) list.push(`#/manager/${id("c", t.n)}`);
   for (const t of THREADS) if (!t.hidden) list.push(`#/t/${id("c", t.n)}`);
   return list;
 }
@@ -1760,7 +1874,7 @@ function printSeeded() {
   const machine = (p) =>
     p.machine ? MACHINES.find((m) => m.n === p.machine).status : "none";
   console.log("seeded projects (machine state, page):");
-  for (const p of PROJECTS)
+  for (const p of PROJECTS.filter((p) => !p.trusted))
     console.log(
       `  ${p.name.padEnd(11)} ${(p.paired ? "paired " : "") + machine(p)}`.padEnd(
         34,
