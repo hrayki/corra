@@ -1090,15 +1090,15 @@ function Row(props: {
           <button
             data-ui="button"
             type="button"
-            class="absolute inset-y-0 right-0 flex w-11 flex-col items-end gap-0.5 border-l border-sidebar-border pt-[9px] pr-3 text-sidebar-mute -outline-offset-2 hover:bg-(--sidebar-row-hover) hover:text-sidebar-text max-md:w-14 max-md:pt-[13px]"
+            class="group/open absolute inset-y-0 right-0 flex w-11 flex-col items-end gap-0.5 pt-[9px] pr-3 text-sidebar-mute -outline-offset-2 hover:text-sidebar-text max-md:w-14 max-md:pt-[13px]"
             aria-expanded={g().open}
             aria-label={`${g().line}, started by ${props.t.title}`}
             onClick={() => props.onUnfold()}
           >
             <span class="flex h-5 items-center">{when()}</span>
-            <span class="flex h-[18px] items-center">
+            <span class="-mr-[3px] flex size-[18px] items-center justify-center rounded-full transition-colors duration-100 group-hover/open:bg-ink/10">
               <ChevronDown
-                size={15}
+                size={14}
                 class="transition-transform duration-150 motion-reduce:transition-none"
                 classList={{ 'rotate-180': g().open }}
               />
