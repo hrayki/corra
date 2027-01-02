@@ -7,6 +7,9 @@ const STUTTERS: [&str; 34] = [
     "what", "when", "with", "you", "your",
 ];
 
+const LEAST_LOOPED: usize = 12;
+const LEAST_AT_THE_CUT: usize = 3;
+
 fn bare(word: &str) -> String {
     word.trim_matches(|c: char| !c.is_alphanumeric())
         .to_lowercase()
@@ -87,6 +90,46 @@ pub fn tidy(text: &str) -> String {
     out.join(" ")
 }
 
+pub fn unspaced(c: char) -> bool {
+    matches!(c, '\u{3000}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}')
+}
+
+fn units(text: &str) -> Vec<(&str, String)> {
+    let mut units: Vec<(&str, String)> = text
+        .split_inclusive(|c: char| c.is_whitespace() || unspaced(c))
+        .map(|unit| (unit, bare(unit)))
+        .collect();
+    units.retain(|(unit, _)| !unit.trim().is_empty());
+    units
+}
+
+pub fn unlooped(text: &str, cut: bool) -> Option<String> {
+    let units = units(text);
+    let mut out = String::new();
+    let mut looped = false;
+    let mut at = 0;
+    while at < units.len() {
+        let left = &units[at..];
+        let found = (1..=left.len() / 2).find_map(|block| {
+            let same = (block..left.len())
+                .take_while(|i| left[*i].1 == left[i - block].1)
+                .count();
+            let last = cut && at + block + same + 1 >= units.len();
+            let least = if last { LEAST_AT_THE_CUT } else { LEAST_LOOPED };
+            ((same / block + 1) >= least).then_some((block, same, last))
+        });
+        let (kept, skipped) = match found {
+            Some((block, _, true)) => (block, left.len()),
+            Some((block, same, false)) => (block, block + same - same % block),
+            None => (1, 1),
+        };
+        looped |= found.is_some();
+        out.extend(left[..kept].iter().map(|(unit, _)| *unit));
+        at += skipped;
+    }
+    (looped || cut).then(|| out.trim_end_matches([',', ' ']).to_string())
+}
+
 fn ends_sentence(word: &str) -> bool {
     word.ends_with(['.', '?', '!', '…', '。', '？', '！'])
 }
@@ -132,5 +175,31 @@ mod tests {
         ] {
             assert_eq!(tidy(said), kept);
         }
+    }
+
+    #[test]
+    fn a_model_stuck_on_a_word_leaves_it_once_and_a_real_stutter_stays() {
+        let no = |times| "no, ".repeat(times);
+        let stuck = format!("It's $75. Yeah, {}$75 each.", no(108));
+        assert_eq!(
+            unlooped(&stuck, false).unwrap(),
+            "It's $75. Yeah, no, $75 each."
+        );
+        for (stuck, kept) in [
+            (format!("Yeah, {}n", no(200)), "Yeah, no"),
+            (
+                format!("Open it and {}six", "six of, six people. ".repeat(4)),
+                "Open it and six of, six people.",
+            ),
+            (format!("好的{}", "谢谢。".repeat(30)), "好的谢谢。"),
+            (
+                "No, no, it ran out of room he".into(),
+                "No, no, it ran out of room he",
+            ),
+        ] {
+            assert_eq!(unlooped(&stuck, true).unwrap(), kept);
+        }
+        let stutter = format!("There will be {}ramps. No, no, no.", "the ".repeat(10));
+        assert_eq!(unlooped(&stutter, false), None);
     }
 }

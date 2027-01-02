@@ -25,7 +25,7 @@ use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::hub::{Hub, HubRef, Outbound};
-use engine::{Engine, Program};
+use engine::{Engine, Heard, Program};
 use model::Models;
 pub use model::{Kind, LARGE, NANO, QWEN};
 use names::Names;
@@ -171,7 +171,7 @@ impl Dictation {
 }
 
 fn spaced(before: &str, after: &str) -> String {
-    let unspaced = |c: char| matches!(c, '\u{3000}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}');
+    use tidy::unspaced;
     match (before.chars().last(), after.chars().next()) {
         (Some(a), Some(b)) if !unspaced(a) && !unspaced(b) => format!(" {after}"),
         _ => after.to_string(),
@@ -424,7 +424,7 @@ enum Next {
     Done,
 }
 
-type Hearing = BoxFuture<'static, (Range<u64>, Result<String>)>;
+type Hearing = BoxFuture<'static, (Range<u64>, Result<Heard>)>;
 
 impl Talk {
     fn new(
@@ -547,6 +547,19 @@ impl Talk {
         })
     }
 
+    fn answered(&mut self, range: Range<u64>, heard: &Heard) {
+        let Some(text) = tidy::unlooped(&heard.text, heard.cut) else {
+            return self.heard(range, &heard.text);
+        };
+        tracing::info!("the speech model got stuck repeating itself");
+        if self.open.is_some() {
+            self.settle(self.heard_to);
+        } else {
+            self.heard(range.clone(), &text);
+            self.settle(range.end);
+        }
+    }
+
     fn heard(&mut self, range: Range<u64>, text: &str) {
         let mut text = tidy::tidy(text);
         if let Some(names) = self.hub.dictation().names_of(self.project) {
@@ -620,7 +633,7 @@ impl Talk {
                     hearing = None;
                     self.told.hearing = false;
                     match said {
-                        Ok(text) => self.heard(range, &text),
+                        Ok(heard) => self.answered(range, &heard),
                         Err(e) => {
                             tracing::warn!("couldn't hear a dictation: {e:#}");
                             self.told.error = Some(format!("{e:#}"));

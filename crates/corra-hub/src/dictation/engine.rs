@@ -124,8 +124,15 @@ struct Answer {
     id: u32,
     #[serde(default)]
     ms: u64,
+    #[serde(default)]
+    cut: bool,
     text: Option<String>,
     error: Option<String>,
+}
+
+pub struct Heard {
+    pub text: String,
+    pub cut: bool,
 }
 
 fn seconds(pcm: &[i16]) -> f32 {
@@ -316,13 +323,13 @@ impl Engine {
         pcm: Vec<i16>,
         language: Option<String>,
         ear: Arc<Ear>,
-    ) -> Result<String> {
+    ) -> Result<Heard> {
         let me = self.clone();
         let heard = async move {
             let language = language.as_deref();
-            let text = me.hear_whole(&model, &pcm, language, ear.told()).await?;
-            if !ear.recited(&text) {
-                return Ok(text);
+            let heard = me.hear_whole(&model, &pcm, language, ear.told()).await?;
+            if !ear.recited(&heard.text) {
+                return Ok(heard);
             }
             tracing::info!(
                 "the speech model recited the names it was told, so it hears that again without them"
@@ -338,7 +345,7 @@ impl Engine {
         pcm: &[i16],
         language: Option<&str>,
         words: &[String],
-    ) -> Result<String> {
+    ) -> Result<Heard> {
         let mut running = self.running.lock().await;
         let mut tries = 1;
         loop {
@@ -357,7 +364,10 @@ impl Engine {
                         let mut known = self.speed.lock().unwrap();
                         *known = *known * 0.6 + answer.speed(pcm) * 0.4;
                     }
-                    return Ok(answer.text.unwrap_or_default());
+                    return Ok(Heard {
+                        text: answer.text.unwrap_or_default(),
+                        cut: answer.cut,
+                    });
                 }
                 Err(e) => {
                     *running = None;

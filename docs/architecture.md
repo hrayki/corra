@@ -487,6 +487,15 @@ second and another in fifteen. A phrase gets 3 seconds more than three times wha
 the speed of the latest ones; then the program is replaced and the phrase tried once more with twice as long. While it
 waits the hub tells the app every 10 seconds that it is still at it, as the app gives up after 45 without news.
 
+Cohere's models are asked for their `clean` style, which leaves out fillers, repeats and false starts, so the text is
+what someone meant rather than every sound they made. Qwen has no such style and ignores the request. A model can get
+stuck on a word and write it until something stops it, which would outlast the hub's patience. So the program stops
+Cohere's at 40 tokens and 20 more per second of sound, more than anyone can say, while Qwen stops itself when it
+repeats. The program then gives the text it has, marked as cut. The hub takes an answer as stuck when it was cut, or
+when the same words come 12 times in a row (`unlooped` in `tidy.rs`), as real stutters stay below that. It keeps what it
+had heard before, and hears the new phrase again by itself, which is usually enough. When that gets stuck too, its text
+counts with the repeats taken out.
+
 The app (`dictation.ts`) sends the sound in pieces of 0.3 seconds, each with its place in the recording, and keeps it
 until the hub has settled its words. So after a lost connection it sends the rest again, to a restarted hub too, and no
 word is lost or doubled. The hub (`voice.rs`) finds the pauses and transcribes at each one, or at the quietest moment
@@ -495,9 +504,12 @@ the middle of one: silence is cut to a breath before the model hears it, and eac
 what follows it. A sentence is settled (`sentence.rs`) once its full stop is still there after three more words, so only
 the last one changes on screen. A sentence too long for the server to hear again in 2.5 seconds is cut at a pause and
 goes on without a capital. A pause of more than 5 minutes settles everything. A noise shorter than 0.12 seconds, like a
-click, is skipped. The app says so when 20 seconds of talk bring no new words (`wordless`), when the microphone gives no
-sound for 8 seconds, and when it stops. `tidy.rs` drops ums and stutters, puts back a space the model left out after a
-full stop, and changes nothing else.
+click, is skipped. Sound counts as speech when it's three times as loud as the room and above -48 dBFS. Between -60 and
+-48 dBFS, where quiet microphones and typing, fans and rooms overlap, it only counts up to a quarter of a second after
+something that repeats itself at the pitch of a voice (70 to 400 Hz), as vowels do and those noises don't. A limit of
+-60 dBFS alone keeps the model listening to typing and hides the pauses in a noisy room. The app says so when 20 seconds
+of talk bring no new words (`wordless`), when the microphone gives no sound for 8 seconds, and when it stops. `tidy.rs`
+drops the ums and stutters a model still writes, and puts back a space it left out after a full stop.
 
 `names.rs` writes a project's own names the way the project does: "orbit cache dot ts" becomes `OrbitCache.ts`. The
 runner lists file and folder names, branches and packages when the microphone is tapped; the hub adds its projects and

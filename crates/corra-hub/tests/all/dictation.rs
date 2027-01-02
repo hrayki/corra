@@ -49,7 +49,10 @@ while head := read(20):
             loudest = 0
     if loudest:
         said.append(WORDS[round(loudest * 10) - 1])
-    print(json.dumps({"id": id, "ms": 60, "text": " ".join(["um,"] + said)}), flush=True)
+    stuck = os.path.exists(sys.argv[1] + ".stuck") and (len(said) > 2 or "four" in said)
+    if stuck:
+        said = said[:1] + ["no,"] * 200
+    print(json.dumps({"id": id, "ms": 60, "cut": stuck, "text": " ".join(["um,"] + said)}), flush=True)
 "#;
 
 type Ws =
@@ -385,6 +388,41 @@ async fn a_speech_program_that_freezes_is_replaced_and_its_words_still_come() {
     assert!(done["error"].is_null(), "{done}");
     assert_eq!(done["settled"], "three");
     assert!(!freeze.exists(), "the program never froze");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_model_stuck_repeating_itself_loses_no_word_and_ends_nothing() {
+    let source = models_cut_off_once(Arc::default()).await;
+    let (dir, _hub, url) = serve(source, "").await;
+    let models = dir.path().join("models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("nano.gguf"), model()).unwrap();
+    std::fs::write(models.join("nano.gguf.stuck"), "").unwrap();
+
+    let mut app = App::open(&url).await;
+    let mut from = 0;
+    for (word, shown) in [(1, "one"), (2, "one two"), (3, "one two three")] {
+        let said = [burst(word, 0.9), quiet(0.8)].concat();
+        app.speak(from, &said, false).await;
+        from += said.len();
+        loop {
+            let d = app.next("dictated").await;
+            assert!(d["error"].is_null(), "{d}");
+            let text = |part: &str| d[part].as_str().unwrap_or_default().to_string();
+            if text("settled") + &text("rest") == shown {
+                break;
+            }
+        }
+    }
+    app.speak(from, &burst(4, 0.9), true).await;
+    let done = loop {
+        let d = app.next("dictated").await;
+        if d["done"] == true {
+            break d;
+        }
+    };
+    assert!(done["error"].is_null(), "{done}");
+    assert_eq!(done["settled"], "one two three four no");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

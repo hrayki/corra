@@ -9,7 +9,12 @@ const CUT_WIDTH: usize = 6;
 const LEAST_SPEECH: usize = 6;
 const PAD: usize = 12;
 const BREATH: usize = 8;
-const QUIETEST_SPEECH: f32 = 0.004;
+const SURELY_SPEECH: f32 = 0.004;
+const QUIETEST_SPEECH: f32 = 0.001;
+const LIKE_A_VOICE: f32 = 0.7;
+const AFTER_A_VOICE: usize = 12;
+const RUMBLE_KEPT: f32 = 0.94;
+const PITCH_LAGS: Range<usize> = 20..115;
 const OVER_NOISE: f32 = 3.0;
 const NOISE_RISES: f32 = 1.004;
 const NOISE_AT_FIRST: f32 = 0.0015;
@@ -25,6 +30,7 @@ pub struct Voice {
     frames: Vec<Frame>,
     start: u64,
     noise: f32,
+    near_a_voice: usize,
     talked: u64,
 }
 
@@ -42,6 +48,7 @@ impl Voice {
             frames: Vec::new(),
             start,
             noise: NOISE_AT_FIRST,
+            near_a_voice: 0,
             talked: 0,
         }
     }
@@ -67,7 +74,14 @@ impl Voice {
             } else {
                 self.noise * NOISE_RISES
             };
-            let speech = loud > (self.noise * OVER_NOISE).max(QUIETEST_SPEECH);
+            let over = loud > (self.noise * OVER_NOISE).max(QUIETEST_SPEECH);
+            let sound = at.saturating_sub(2 * FRAME)..at + FRAME;
+            self.near_a_voice = if over && like_a_voice(&self.samples[sound]) {
+                AFTER_A_VOICE + 1
+            } else {
+                self.near_a_voice.saturating_sub(1)
+            };
+            let speech = over && (loud > SURELY_SPEECH || self.near_a_voice > 0);
             self.frames.push(Frame { loud, speech });
             self.talked += u64::from(speech) * FRAME as u64;
         }
@@ -217,6 +231,25 @@ fn loudness(frame: &[i16]) -> f32 {
     ((sum / frame.len() as f64).sqrt() / 32768.0) as f32
 }
 
+fn like_a_voice(sound: &[i16]) -> bool {
+    let mut sound: Vec<f32> = sound.iter().map(|s| f32::from(*s)).collect();
+    for _ in 0..3 {
+        let (mut before, mut kept) = (sound[0], 0.0);
+        for s in &mut sound {
+            kept = RUMBLE_KEPT * kept + *s - before;
+            before = std::mem::replace(s, kept);
+        }
+    }
+    let halved: Vec<f32> = sound.as_chunks().0.iter().map(|[a, b]| a + b).collect();
+    let heard = &halved[halved.len().saturating_sub(FRAME)..];
+    let energy = |of: &[f32]| of.iter().map(|s| s * s).sum::<f32>();
+    PITCH_LAGS.take_while(|lag| *lag < heard.len()).any(|lag| {
+        let (early, late) = (&heard[..heard.len() - lag], &heard[lag..]);
+        let same: f32 = early.iter().zip(late).map(|(a, b)| a * b).sum();
+        same > LIKE_A_VOICE * (energy(early) * energy(late)).sqrt()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,5 +389,28 @@ mod tests {
         assert!(sound.starts_with(&a));
         assert!(sound.windows(b.len()).any(|w| w == b));
         assert_eq!(v.spoken_in(500..v.end()), sound.len() as u64);
+    }
+
+    fn typing(seconds: f32, level: f32) -> Vec<i16> {
+        [noise(0.03, level), noise(0.09, 0.0002)]
+            .concat()
+            .repeat((seconds / 0.12) as usize)
+    }
+
+    #[test]
+    fn quiet_speech_is_heard_and_typing_as_loud_is_not() {
+        let mut v = Voice::new(0);
+        let said = tone(2.0, 0.003);
+        assert!(v.hear(0, &[typing(5.0, 0.005), said.clone()].concat()));
+        assert!(v.hear(v.end(), &typing(20.0, 0.005)));
+        let phrase = v.next_phrase(0, false).unwrap();
+        let (a, b) = seconds(&phrase);
+        assert!(
+            (4.5..5.0).contains(&a) && (7.0..7.4).contains(&b),
+            "{a} {b}"
+        );
+        let sound = v.sound(phrase.clone());
+        assert!(sound.windows(said.len()).any(|w| w == said));
+        assert_eq!(v.next_phrase(phrase.end, true), None);
     }
 }

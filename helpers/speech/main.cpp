@@ -40,6 +40,10 @@ std::string quoted(const char * s) {
     return out + '"';
 }
 
+bool used_up(void * left) {
+    return --*static_cast<int *>(left) < 0;
+}
+
 struct Ask {
     uint32_t id;
     uint32_t samples;
@@ -74,6 +78,8 @@ int main(int argc, char ** argv) {
         std::fprintf(stderr, "couldn't open the model: %s\n", transcribe_status_string(st));
         return 1;
     }
+    int tokens_left = 0;
+    transcribe_set_abort_callback(s, used_up, &tokens_left);
     std::puts("{\"ready\":true}");
     std::fflush(stdout);
     Ask                  ask;
@@ -106,14 +112,16 @@ int main(int argc, char ** argv) {
         transcribe_run_params run;
         transcribe_run_params_init(&run);
         run.language         = ask.language[0] ? ask.language : nullptr;
-        run.transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM;
+        run.transcript_style = TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN;
         run.vocabulary       = told.data();
         run.n_vocabulary     = static_cast<int32_t>(told.size());
+        tokens_left = 40 + static_cast<int>(20 * (audio.size() / 16000));
         const auto began = std::chrono::steady_clock::now();
         const auto st    = transcribe_run(s, audio.data(), static_cast<int>(audio.size()), &run);
         const auto ms    = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
-        if (st == TRANSCRIBE_OK) {
-            std::printf("{\"id\":%u,\"ms\":%lld,\"text\":%s}\n", ask.id, static_cast<long long>(ms), quoted(transcribe_full_text(s)).c_str());
+        const bool cut   = st == TRANSCRIBE_ERR_ABORTED || st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED || st == TRANSCRIBE_ERR_OUTPUT_REPETITION;
+        if (st == TRANSCRIBE_OK || cut) {
+            std::printf("{\"id\":%u,\"ms\":%lld,\"cut\":%s,\"text\":%s}\n", ask.id, static_cast<long long>(ms), cut ? "true" : "false", quoted(transcribe_full_text(s)).c_str());
         } else {
             std::printf("{\"id\":%u,\"ms\":%lld,\"error\":%s}\n", ask.id, static_cast<long long>(ms), quoted(transcribe_status_string(st)).c_str());
         }
