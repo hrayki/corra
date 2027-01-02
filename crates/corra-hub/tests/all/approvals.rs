@@ -118,7 +118,7 @@ async fn an_answer_goes_once_and_only_to_a_request_still_waiting() {
         now_ms(),
         Event::RequestResolved {
             id: "perm-2".into(),
-            response: RequestResponse::CANCELLED,
+            response: RequestResponse::Cancelled,
         },
     )
     .await

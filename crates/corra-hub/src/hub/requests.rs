@@ -119,7 +119,6 @@ pub(super) struct Requests {
     open: Mutex<HashMap<uuid::Uuid, Open>>,
     attached: Notify,
     answered: Mutex<HashMap<String, Answered>>,
-    pub(super) access: tokio::sync::Mutex<()>,
     runner: Mutex<HashMap<u64, (MachineId, RunnerReply)>>,
 }
 

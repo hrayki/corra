@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use super::{Reach, find_among, find_project, may_start};
+use super::{Reach, find_among, find_project};
 use crate::hub::{HubRef, ThreadChange};
 
 const MOST: usize = 200;
@@ -68,7 +68,7 @@ async fn one(
     key: &str,
     w: &Wanted,
 ) -> Result<String> {
-    let t = find_among(hub, threads, key, from, Reach::Control(caller)).await?;
+    let t = find_among(hub, threads, key, caller, from, Reach::Control).await?;
     if t.hidden_at.is_some() {
         bail!("{} is in the trash", t.title);
     }
@@ -76,12 +76,8 @@ async fn one(
         may_settle(hub, caller, &t).await?;
     }
     if let Some(to) = w.project.as_ref().filter(|p| p.id != t.project) {
-        let lands = hub.approve(to.default_machine, to).await?;
-        if may_start(hub, caller, from, to, &lands.machines)
-            .await?
-            .is_some()
-        {
-            bail!("a thread can't move to a computer the user only lent for a while");
+        if !from.trusted {
+            bail!("only a manager can move a thread to another project; ask one with threads.send");
         }
         hub.move_thread(t.id, to.id, false).await?;
     }

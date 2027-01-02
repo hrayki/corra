@@ -149,7 +149,7 @@ async fn answered(
     loop {
         let Some(cmd) = ctx.cmds.recv().await else {
             login.stop().await;
-            return Ok(Answer::Declined(RequestResponse::CANCELLED));
+            return Ok(Answer::Declined(RequestResponse::Cancelled));
         };
         match cmd {
             SessionCmd::SignIn { request: r, code } if r == request => {
@@ -172,7 +172,7 @@ async fn answered(
             }
             SessionCmd::Interrupt | SessionCmd::Stop => {
                 login.stop().await;
-                return Ok(Answer::Declined(RequestResponse::CANCELLED));
+                return Ok(Answer::Declined(RequestResponse::Cancelled));
             }
             SessionCmd::Send {
                 id,

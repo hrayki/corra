@@ -6,7 +6,7 @@
 
 The **hub** is the server you host, which keeps your threads and keys. Agents run on a **machine**: one a cloud provider
 makes, or a **paired computer**, your own Linux computer. The **runner** is Corra's program on each machine. A
-**manager project** is one whose agents may manage Corra itself.
+**manager** is a thread that may do everything in Corra.
 
 ## What connects where
 
@@ -52,7 +52,7 @@ and neither has OpenCode.
 | ChatGPT and Grok sign-ins | encrypted | same, but never the refresh token | **Settings › Accounts** |
 | GitHub sign-in | encrypted | every machine, in `~/.corra/gh`, without the refresh token | **Settings › Accounts** |
 | Cloud and Exa keys | encrypted | no, except Sail's while it builds an image | **Settings › Accounts** |
-| Env vars | encrypted | wherever their project runs, and for up to 24 hours where you allowed a thread one, in `~/.corra/access` | **Settings › Accounts**; **End now** in the thread |
+| Env vars | encrypted | wherever their project runs | **Settings › Accounts** |
 | Server token | hashed | `/etc/corra-server`, on the server and not in its machines | **Settings › Machines** |
 | Machine token | hashed, and encrypted for cloud machines | its own machine | **Settings › Machines** |
 | Secret an agent asks for | never on the hub's disk | `~/.corra/secrets`, for about a day | at its issuer |
@@ -101,30 +101,35 @@ for good, also remove Corra under **Settings › Applications** on GitHub.
 
 ## What an agent can reach
 
-- **Cloud machine:** everything on it, the internet, your GitHub account, and every thread in every project. Without
-  asking you, it can also start agents in other projects, except managers, and copy files from their cloud machines.
-  Projects don't isolate agents from each other.
-- **Its own project:** it can change the setup script, and save, change or delete env vars that no other project uses, so
-  a hijacked agent can leave something behind for the project's next threads and machines. A changed script waits for you
-  on your own computers.
-- **What you allow it for a while:** an agent can ask for an env var or a paired computer. The card is about what no
-  project the agent can reach has. It isn't a wall between projects: without a card, an agent can still start a thread
-  in another ordinary project, which has that project's keys. Any agent on the same machine can read an env var you
-  allowed, and one that was hijacked can keep a copy after the access ends. On a paired computer it can start agents
-  that read every file you can, without asking, and tell it what they find. They ask before they change anything, and it
-  can message, stop and read only those, until the access ends. A no, or **End now**, holds for the whole project and
-  for the threads that one started or was started by, until you write in it or in the one that asks.
+- **Cloud machine:** everything on it, the internet, your GitHub account, and everything said in every thread but the
+  managers'.
+- **Its own project:** start, message and stop its threads, run temporary machines for it, change its setup script, and
+  save, change or delete env vars that no other project uses. So a hijacked agent can leave something behind for the
+  project's next threads and machines. A changed script waits for you on your own computers.
+- **Other projects:** it can read their threads, and nothing more: no starting or messaging threads there, no files, no
+  env vars. It isn't a wall, since every agent has your GitHub account and can push to any project's repos.
+- **Managers:** it sees their names and can message them. It can't read, search, follow, stop or change one, or reach
+  its machine.
 - **Your servers:** the same as a cloud machine. Each project has a container of its own, closed off from the server and
   the other projects' machines, but they share one Linux kernel, so a hole in it could let an agent out. Use a server
   that holds nothing you couldn't lose.
 - **Paired computer:** everything your user can, including SSH keys and Desktop's sign-in, which opens the whole hub.
-- **Manager project:** the same, and every project, machine and thread. It can't read a saved env var directly, but it
-  can attach one to a project and read it there.
+  Any agent that runs there can also read what the others there keep on the disk, a manager's conversation too.
+- **Manager:** every project, machine and thread, files on any machine, and your own computers. It can't read a saved
+  env var directly, but it can attach one to a project and read it there.
+
+Only you make a manager, in the app. No agent can, and threads a manager starts are normal ones. Three things to know:
+
+- Any agent can message a manager. Each message names the thread it came from, but nothing stops a manager from doing
+  what a hijacked agent asks. Say in its rules what it should ask you about first.
+- No other thread runs on a manager's cloud machine, where it could read the manager's conversation from the disk. On
+  your own computer that isn't so: run a manager there only if you trust every agent there.
+- A thread you make a manager leaves what was said before on its old machine, where the project's other threads can read
+  it. One you turn back becomes readable by every thread, with all it said as a manager.
 
 Permission modes decide what an agent asks first. New threads start in their agent's mode that never asks, also on a
-paired computer, so pick a stricter one before the first message of a thread that should ask. Only a thread started on a
-computer you lent always asks. Corra doesn't protect against prompt injection, a hostile repo, your cloud provider or a
-compromised hub.
+paired computer, so pick a stricter one before the first message of a thread that should ask. Corra doesn't protect
+against prompt injection, a hostile repo, your cloud provider or a compromised hub.
 
 ## What is kept
 

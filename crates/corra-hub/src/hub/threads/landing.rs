@@ -2,19 +2,9 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use corra_proto::*;
-use serde::{Deserialize, Serialize};
 
 use crate::hub::Hub;
 use crate::hub::runner::NoAnswer;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Approved {
-    pub machines: Vec<MachineId>,
-    pub new: bool,
-    pub at: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub access: Option<String>,
-}
 
 pub(crate) enum Landing {
     Fresh(MachineId),
@@ -99,80 +89,11 @@ impl Hub {
         })
     }
 
-    pub async fn approve(&self, machine: Option<MachineId>, p: &Project) -> Result<Approved> {
-        let at = now_ms();
-        let mut machines = match self.landing(machine).await? {
-            Landing::Fresh(m) => {
-                return Ok(Approved {
-                    machines: vec![m],
-                    new: false,
-                    at,
-                    access: None,
-                });
-            }
-            Landing::Own(m) if !self.providers.ours(p, &m) => {
-                return Ok(Approved {
-                    machines: vec![m.id],
-                    new: false,
-                    at,
-                    access: None,
-                });
-            }
-            Landing::Own(m) => vec![m.id],
-            Landing::Project => vec![],
-        };
-        machines.extend(p.default_machine);
-        for m in self.db.machines().await? {
-            if self.providers.ours(p, &m)
-                && !machines.contains(&m.id)
-                && !self.machine_gone(&m).await?
-            {
-                machines.push(m.id);
-            }
-        }
-        Ok(Approved {
-            machines,
-            new: true,
-            at,
-            access: None,
-        })
-    }
-
-    async fn may_land(&self, approved: Option<&Approved>, m: MachineId) -> Result<()> {
-        let Some(a) = approved else {
-            return Ok(());
-        };
-        if let Some(request) = &a.access
-            && !self.access_holds(request).await?
-        {
-            bail!("the access another thread sent this with has ended, so Corra didn't send it");
-        }
-        if a.machines.contains(&m) {
-            return Ok(());
-        }
-        let found = self.db.machine(m).await?;
-        if a.new && found.as_ref().is_some_and(|x| x.created_at >= a.at) {
-            return Ok(());
-        }
-        let name = found.map_or_else(|| m.to_string(), |x| x.name);
-        bail!(
-            "the thread would now run on {name}, which isn't the machine another thread's message was checked for, so Corra didn't send it; send it again to have it checked there"
-        )
-    }
-
-    pub(crate) async fn ensure_machine(
-        self: &Arc<Self>,
-        t: &mut Thread,
-        approved: Option<&Approved>,
-    ) -> Result<MachineId> {
+    pub(crate) async fn ensure_machine(self: &Arc<Self>, t: &mut Thread) -> Result<MachineId> {
         let p = self.project_of(t).await?;
         match self.landing(t.machine).await? {
-            Landing::Fresh(m) => {
-                self.may_land(approved, m).await?;
-                self.bring_up(&p, &Landing::Fresh(m)).await
-            }
+            Landing::Fresh(m) => self.bring_up(&p, &Landing::Fresh(m)).await,
             Landing::Own(m) => {
-                self.may_land(approved, m.id).await?;
                 if self.offline_paired(&m) {
                     bail!(NoAnswer::Gone);
                 }
@@ -187,13 +108,13 @@ impl Hub {
                             );
                             self.hub_notice(t.id, NoticeLevel::Warning, lost).await;
                         }
-                        return self.replace_machine(t, &p, approved).await;
+                        return self.replace_machine(t, &p).await;
                     }
                     return Err(e);
                 }
                 Ok(m.id)
             }
-            Landing::Project => self.replace_machine(t, &p, approved).await,
+            Landing::Project => self.replace_machine(t, &p).await,
         }
     }
 
@@ -219,16 +140,10 @@ impl Hub {
         bail!("the machine keeps disconnecting before its setup is done")
     }
 
-    async fn replace_machine(
-        self: &Arc<Self>,
-        t: &mut Thread,
-        p: &Project,
-        approved: Option<&Approved>,
-    ) -> Result<MachineId> {
+    async fn replace_machine(self: &Arc<Self>, t: &mut Thread, p: &Project) -> Result<MachineId> {
         let m = self.providers.start_for_project(self, p).await?;
-        self.may_land(approved, m).await?;
         if t.machine != Some(m) {
-            self.keep_apart(p.id, p.trusted, m).await?;
+            self.keep_apart(p.trusted, m).await?;
         }
         let there = self.db.machine(m).await?;
         let there = there.ok_or_else(|| anyhow!("the project's machine was removed"))?;

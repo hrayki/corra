@@ -7,7 +7,7 @@ use corra_proto::*;
 use rusqlite::params;
 use std::collections::HashSet;
 
-use super::{Approved, Hub, Outbound};
+use super::{Hub, Outbound};
 
 impl Hub {
     pub(crate) async fn give_back_waiting(&self, machine: MachineId, name: &str) {
@@ -115,25 +115,19 @@ impl Hub {
                 else {
                     return Ok(None);
                 };
-                let approved: Option<String> = tx.query_row(
-                    "DELETE FROM queue WHERE thread = ?1 AND id = ?2 RETURNING approved",
+                tx.execute(
+                    "DELETE FROM queue WHERE thread = ?1 AND id = ?2",
                     params![thread.to_string(), item.id],
-                    |r| r.get(0),
                 )?;
                 if take == Take::Away {
                     return Ok(Some((item, None)));
                 }
-                let approved = approved
-                    .filter(|_| take == Take::ToSend)
-                    .map(|a| from_json(0, a))
-                    .transpose()?;
                 let delivery = message_id(Some(&item.id));
-                Delivery::store_delivery(tx, &delivery, thread, &item.input, approved.as_ref())?;
+                Delivery::store_delivery(tx, &delivery, thread, &item.input)?;
                 let d = Delivery {
                     thread,
                     input: item.input.clone(),
                     at: now_ms(),
-                    approved,
                 };
                 Ok(Some((item, Some((delivery, d)))))
             })
@@ -155,7 +149,6 @@ impl Hub {
             thread,
             input,
             at: now_ms(),
-            approved: None,
         };
         let item = self
             .db
@@ -179,13 +172,12 @@ pub struct Delivery {
     pub thread: ThreadId,
     pub input: Vec<InputPart>,
     pub at: i64,
-    pub approved: Option<Approved>,
 }
 
 pub(super) enum By {
     User,
     Hub { reopens: bool },
-    Thread(Option<Approved>),
+    Thread(ThreadId),
     Reminder(String, crate::hub::notes::Note),
 }
 
@@ -239,7 +231,7 @@ impl Delivery {
             if by_thread {
                 note_sent_by_thread(tx, thread, &id)?;
             }
-            Self::store_delivery(tx, &id, thread, &self.input, self.approved.as_ref())?;
+            Self::store_delivery(tx, &id, thread, &self.input)?;
             Ok(Accepted::Now(id, self, client_id))
         }
     }
@@ -249,17 +241,10 @@ impl Delivery {
         id: &str,
         thread: ThreadId,
         input: &[InputPart],
-        approved: Option<&Approved>,
     ) -> rusqlite::Result<()> {
         tx.execute(
-            "INSERT INTO deliveries (id, thread, input, at, approved) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                id,
-                thread.to_string(),
-                json(&input),
-                now_ms(),
-                approved.map(json)
-            ],
+            "INSERT INTO deliveries (id, thread, input, at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, thread.to_string(), json(&input), now_ms()],
         )?;
         Ok(())
     }
@@ -272,13 +257,12 @@ impl Delivery {
         for_this_turn: bool,
     ) -> rusqlite::Result<()> {
         tx.execute(
-            "INSERT INTO queue (thread, id, input, at, approved, waits_for, for_this_turn) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO queue (thread, id, input, at, waits_for, for_this_turn) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 self.thread.to_string(),
                 id,
                 json(&self.input),
                 self.at,
-                self.approved.as_ref().map(json),
                 waits_for.map(|m| m.to_string()),
                 i64::from(for_this_turn),
             ],

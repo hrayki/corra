@@ -1348,7 +1348,7 @@ fn welcome_msg(acks: Vec<(ThreadId, i64)>) -> corra_proto::runner::HubMsg {
         managed: false,
         api: None,
         github: None,
-        access: None,
+        access: vec![],
     }
 }
 

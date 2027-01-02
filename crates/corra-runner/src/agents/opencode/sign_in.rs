@@ -192,7 +192,7 @@ pub(super) async fn drop_it(ctx: &SessionCtx, st: &mut State) -> Option<String> 
     let folder = st.link.folder();
     let at = [("location[directory]", folder.as_str())];
     quietly(st.link.server.delete(&s.path, &at).await);
-    resolve(ctx, s.request, RequestResponse::CANCELLED);
+    resolve(ctx, s.request, RequestResponse::Cancelled);
     Some(s.why)
 }
 

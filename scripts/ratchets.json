@@ -148,7 +148,7 @@
     "crates/corra-runner/tests/all/copy.rs": 15,
     "crates/corra-runner/tests/all/deliveries.rs": 1,
     "crates/corra-runner/tests/all/hub_silence.rs": 3,
-    "crates/corra-runner/tests/all/linked.rs": 15,
+    "crates/corra-runner/tests/all/linked.rs": 14,
     "crates/corra-runner/tests/all/local_daemon.rs": 5,
     "crates/corra-runner/tests/all/rewind.rs": 2,
     "crates/corra-runner/tests/all/session_sync.rs": 1,

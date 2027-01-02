@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use corra_hub::storage::{
-    AccessEnds, Cond, Held, Lease, LeaseStore, Lost, Put, Taken, Timing, catch_up, holding, keep,
-    release, take,
+    Cond, Held, Lease, LeaseStore, Lost, Put, Taken, Timing, catch_up, holding, keep, release, take,
 };
 
 #[derive(Default)]
@@ -17,7 +16,6 @@ struct Bucket {
     hangs: AtomicBool,
     lost_answers: AtomicBool,
     puts: tokio::sync::watch::Sender<usize>,
-    ends: AccessEnds,
 }
 
 fn content_tag(lease: &Lease) -> String {
@@ -29,10 +27,6 @@ fn content_tag(lease: &Lease) -> String {
 
 #[async_trait::async_trait]
 impl LeaseStore for Bucket {
-    fn ends(&self) -> &AccessEnds {
-        &self.ends
-    }
-
     async fn get(&self) -> Result<Option<Held>> {
         if self.hangs.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
@@ -87,7 +81,6 @@ fn left_stale(b: &Bucket, holder: &str) {
         holder: holder.into(),
         at: corra_proto::now_ms() - FAST.stale_ms - 1,
         released: false,
-        access_ends: 0,
     };
     let tag = content_tag(&lease);
     *b.object.lock().unwrap() = Some((lease, tag));
@@ -241,7 +234,6 @@ async fn a_hub_that_comes_back_after_another_ran_takes_that_ones_data() {
     let starting = corra_hub::starting::Starting::default();
     let start = async |from: Option<&str>, holder| {
         let taken = Taken {
-            access_ends: 0,
             from: from.map(str::to_string),
         };
         let config = dir.path().join("config.yml");
@@ -342,41 +334,4 @@ async fn a_hub_cant_release_a_lease_it_lost() {
     take(&b, "two", FAST).await.unwrap();
     assert!(release(&b, "one").await.is_err());
     assert_eq!(holder(&b).as_deref(), Some("two"));
-}
-
-#[tokio::test]
-async fn the_lease_carries_how_often_access_ended_to_the_next_hub() {
-    let st = Bucket::default();
-    assert_eq!(take(&st, "one", FAST).await.unwrap().access_ends, 0);
-    let Held { mut lease, tag, .. } = st.get().await.unwrap().unwrap();
-    lease.access_ends = 7;
-    st.put(&lease, Cond::Match(tag)).await.unwrap();
-    release(&st, "one").await.unwrap();
-    assert_eq!(take(&st, "two", FAST).await.unwrap().access_ends, 7);
-    let held = st.get().await.unwrap().unwrap().lease;
-    assert_eq!((held.holder.as_str(), held.access_ends), ("two", 7));
-}
-
-#[tokio::test]
-async fn ended_access_reaches_the_lease_at_once_and_not_at_the_next_renewal() {
-    let st = Arc::new(Bucket::default());
-    let slow = Timing {
-        renew: Duration::from_secs(3600),
-        ..FAST
-    };
-    take(st.as_ref(), "one", slow).await.unwrap();
-    let mut puts = st.puts.subscribe();
-    let kept = st.clone();
-    let keeping = tokio::spawn(async move {
-        let never = AtomicBool::new(false);
-        keep(kept.as_ref(), "one", slow, &never).await
-    });
-    puts.wait_for(|n| *n >= 2).await.unwrap();
-    st.ends().note(9);
-    tokio::time::timeout(Duration::from_secs(5), puts.wait_for(|n| *n >= 3))
-        .await
-        .expect("the lease waited for its next renewal")
-        .unwrap();
-    assert_eq!(st.get().await.unwrap().unwrap().lease.access_ends, 9);
-    keeping.abort();
 }

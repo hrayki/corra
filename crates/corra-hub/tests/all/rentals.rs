@@ -37,12 +37,20 @@ async fn desk(hub: &HubRef, dir: &std::path::Path) -> Desk {
     let p = hub
         .create_project(NewProject {
             name: "demo".into(),
+            trusted: true,
             provider: Some(EXISTING_PROVIDER.into()),
             machine: Some(machine.id),
             ..Default::default()
         })
         .await
         .unwrap();
+    hub.create_project(NewProject {
+        name: "site".into(),
+        machine: Some(machine.id),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
     hub.attach_runner(machine.id, tx, Default::default()).await;
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
@@ -104,8 +112,7 @@ async fn an_agent_rents_a_server_runs_threads_on_it_and_it_ends_by_itself() {
     assert_eq!(rented["price"], "$0.071 an hour");
     assert_eq!(rented["cost_at_most"], "$0.71");
     assert_eq!(orders.lock().unwrap()[0]["size"], "s-4vcpu-8gb");
-    let start =
-        json!({ "prompt": "build it", "workspace": "fresh", "on": "swarm", "wake": "never" });
+    let start = json!({ "project": "site", "prompt": "build it", "workspace": "fresh", "on": "swarm", "wake": "never" });
     assert!(desk.call("threads.start", start.clone()).await.is_err());
 
     let code = code_in(orders.lock().unwrap()[0]["user_data"].as_str().unwrap());

@@ -101,6 +101,11 @@ fn pack_events(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+fn access_cards_become_notices(tx: &Transaction) -> Result<()> {
+    corra_core::cards::access_cards_become_notices(tx)?;
+    Ok(())
+}
+
 type Migration = fn(&Transaction) -> Result<()>;
 const MIGRATIONS: &[Migration] = &[
     add_queued_sends,
@@ -109,6 +114,7 @@ const MIGRATIONS: &[Migration] = &[
     add_started_in,
     hear_everything_again,
     pack_events,
+    access_cards_become_notices,
 ];
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<bool> {

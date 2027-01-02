@@ -7,7 +7,8 @@ use corra_proto::*;
 use rusqlite::{Connection, Transaction, params};
 
 use super::Hub;
-use super::notes::{Note, When};
+use super::managers::is_home;
+use super::notes::Note;
 use crate::batch::wake::{Change, Outcome, WakeUp};
 use crate::batch::{Named, Stepped, change_of, message, step_in};
 use crate::db::project_by_id;
@@ -98,19 +99,111 @@ fn keep(tx: &Transaction, thread: ThreadId, news: News) -> rusqlite::Result<Vec<
     let mut notes = vec![];
     for (to, text) in told {
         let there = corra_core::threads::thread(tx, to)?.is_some_and(|t| t.hidden_at.is_none());
-        if there {
+        let hears = hears(tx, to, thread)?;
+        if there && hears != Hears::Never {
             let note = Note::that_reopens(to, text);
-            note.keep(tx, When::Now)?;
+            note.keep(tx)?;
             notes.push(note);
-        } else {
-            corra_core::threads::unfollow(tx, thread, to)?;
-            crate::batch::leave(tx, thread, to)?;
+        }
+        if !there || hears != Hears::Always {
+            stop_hearing(tx, to, thread)?;
         }
     }
     if let Some(seq) = news.seq {
         told_of(tx, thread, seq)?;
     }
     Ok(notes)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hears {
+    Always,
+    OnceMore,
+    Never,
+}
+
+fn hears(c: &Connection, listener: ThreadId, heard: ThreadId) -> rusqlite::Result<Hears> {
+    let (Some(listener), Some(heard)) = (
+        corra_core::threads::thread(c, listener)?,
+        corra_core::threads::thread(c, heard)?,
+    ) else {
+        return Ok(Hears::Never);
+    };
+    Ok(
+        if listener.project == heard.project || is_home(c, listener.project)? {
+            Hears::Always
+        } else if is_home(c, heard.project)? {
+            Hears::Never
+        } else {
+            Hears::OnceMore
+        },
+    )
+}
+
+fn stop_hearing(c: &Transaction, listener: ThreadId, heard: ThreadId) -> rusqlite::Result<()> {
+    corra_core::threads::unfollow(c, heard, listener)?;
+    crate::batch::leave(c, heard, listener).map(drop)
+}
+
+fn listened_to(c: &Connection, listener: ThreadId) -> rusqlite::Result<Vec<Thread>> {
+    let ids: Vec<ThreadId> = c
+        .prepare(
+            "SELECT id FROM threads WHERE follower = ?1 UNION SELECT thread FROM waits WHERE waiter = ?1",
+        )?
+        .query_map([listener.to_string()], |r| Ok(uuid(r.get(0)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let threads = ids.into_iter().map(|id| corra_core::threads::thread(c, id));
+    threads.filter_map(Result::transpose).collect()
+}
+
+pub(super) fn out_of_reach(tx: &Transaction, moved: ThreadId) -> rusqlite::Result<Vec<Note>> {
+    let Some(t) = corra_core::threads::thread(tx, moved)? else {
+        return Ok(vec![]);
+    };
+    let mut lost: Vec<(ThreadId, String)> = vec![];
+    if let Some(waiter) = crate::batch::waiter(tx, moved)?
+        && hears(tx, waiter, moved)? != Hears::Always
+    {
+        let away = Step::to(Change::Finished(Outcome::Away));
+        if let Some(s) = away.take(tx, moved)?
+            && let Some(wake) = s.step.wake
+            && let Some(text) = wake_text(tx, wake, moved, &s)?
+        {
+            lost.push((waiter, text));
+        }
+        stop_hearing(tx, waiter, moved)?;
+    }
+    if let Some(follower) = corra_core::threads::follower(tx, moved)?
+        && hears(tx, follower, moved)? != Hears::Always
+    {
+        stop_hearing(tx, follower, moved)?;
+        lost.push((follower, no_longer_heard(&[t.title])));
+    }
+    let mut titles = vec![];
+    for heard in listened_to(tx, moved)? {
+        if hears(tx, moved, heard.id)? != Hears::Always {
+            stop_hearing(tx, moved, heard.id)?;
+            titles.push(heard.title);
+        }
+    }
+    if !titles.is_empty() {
+        lost.push((moved, no_longer_heard(&titles)));
+    }
+    let mut notes = vec![];
+    for (to, text) in lost {
+        let note = Note::if_open(to, text);
+        note.keep(tx)?;
+        notes.push(note);
+    }
+    Ok(notes)
+}
+
+fn no_longer_heard(titles: &[String]) -> String {
+    let named: Vec<String> = titles.iter().map(|t| format!("\"{t}\"")).collect();
+    format!(
+        "[corra] The user moved a thread, so you no longer hear from {}.",
+        named.join(", ")
+    )
 }
 
 pub(super) fn told_of(c: &Connection, thread: ThreadId, seq: i64) -> rusqlite::Result<()> {
@@ -162,6 +255,10 @@ impl Hub {
                 return;
             }
         };
+        self.send_news(notes);
+    }
+
+    pub(super) fn send_news(&self, notes: Vec<Note>) {
         let Some(hub) = self.me().filter(|_| !notes.is_empty()) else {
             return;
         };
@@ -169,7 +266,7 @@ impl Hub {
             for note in notes {
                 let to = note.thread;
                 if let Err(e) = hub.send_kept(&note).await {
-                    tracing::warn!(%thread, follower = %to, "couldn't tell the follower: {e:#}");
+                    tracing::warn!(follower = %to, "couldn't tell a thread about another: {e:#}");
                 }
             }
         });

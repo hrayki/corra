@@ -169,7 +169,6 @@ impl Runner {
             Ok(ws) => ws,
             Err(e) if e.is::<Refused>() => {
                 tracing::warn!("{e}");
-                crate::access::keep_only(&crate::access::dir(), &[]);
                 return Served::Refused;
             }
             Err(e) => {
@@ -313,13 +312,12 @@ impl Runner {
         };
         match serde_json::from_str::<HubMsg>(&text) {
             Ok(msg @ HubMsg::Welcome { .. }) => {
-                if let HubMsg::Welcome { github, access, .. } = &msg {
-                    if let Some(files) = access {
-                        crate::access::keep_only(&crate::access::dir(), files);
-                    }
-                    if let Some(sign_in) = github {
-                        apply_gh(sign_in);
-                    }
+                if let HubMsg::Welcome {
+                    github: Some(sign_in),
+                    ..
+                } = &msg
+                {
+                    apply_gh(sign_in);
                 }
                 self.on_welcome(msg, out);
                 Frame::Welcomed
@@ -720,15 +718,6 @@ impl Runner {
                 let r = self.terms.scrollback(&term);
                 let r = r.map(|data| TermScreen { data });
                 reply(out, id, r.map_err(|e| format!("{e:#}")));
-            }
-            RunnerRequest::GiveAccess { file, env, left_ms } => {
-                let now = crate::access::Uptime::now();
-                let given = crate::access::give(&crate::access::dir(), &file, &env, left_ms, &now);
-                reply(out, id, given.map_err(|e| format!("{e:#}")));
-            }
-            RunnerRequest::EndAccess { file } => {
-                crate::access::end(&crate::access::dir(), &file);
-                reply(out, id, Ok(serde_json::json!({})));
             }
             RunnerRequest::BringSession {
                 thread,

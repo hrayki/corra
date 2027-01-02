@@ -171,6 +171,15 @@ const MACHINES = [
     seen: 2 * HOUR,
     sleep: true,
   },
+  {
+    n: 10,
+    name: "corra-manager-4c1e",
+    provider: "modal",
+    kind: "vm",
+    size: "4x8",
+    status: "connected",
+    seen: 0,
+  },
 ];
 
 const PROJECTS = [
@@ -180,7 +189,6 @@ const PROJECTS = [
     repos: ["website", "design-system"],
     machine: 1,
     settings: { model: "opus", effort: "high" },
-    trusted: true,
   },
   { n: 2, name: "api", repos: ["api"], machine: 2 },
   { n: 3, name: "docs", repos: ["docs"], machine: 3 },
@@ -190,6 +198,7 @@ const PROJECTS = [
   { n: 7, name: "playground", repos: ["playground"], machine: null },
   { n: 8, name: "laptop", repos: [], machine: 7, paired: true, path: "~" },
   { n: 9, name: "search", repos: ["search"], machine: 9 },
+  { n: 10, name: "manager", repos: [], machine: 10, trusted: true },
 ];
 
 const QUESTIONS = [
@@ -976,6 +985,23 @@ const THREADS = [
             "src/search/rank.rs:12:pub fn rank(",
           ),
           { text: "Ranking lives in `src/search/rank.rs`." },
+        ],
+      },
+    ],
+  },
+  {
+    n: 24,
+    project: 10,
+    title: "Look after my projects",
+    status: "idle",
+    ago: 9 * MIN,
+    turns: [
+      {
+        text: "See what is left of the release and hand it out.",
+        items: [
+          {
+            text: "Two things are left. I started a thread in website for the changelog and one in api for the version bump.",
+          },
         ],
       },
     ],

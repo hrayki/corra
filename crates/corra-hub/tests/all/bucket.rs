@@ -853,7 +853,6 @@ async fn a_lease_ages_by_the_buckets_clock_not_by_each_hubs_own() {
         holder: "one".into(),
         at: now_ms() - 600_000,
         released: false,
-        access_ends: 0,
     };
     assert_eq!(st.put(&slow_clock, Cond::Absent).await.unwrap(), Put::Done);
     let age = st.get().await.unwrap().unwrap().age_ms;

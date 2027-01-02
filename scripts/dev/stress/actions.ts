@@ -16,8 +16,6 @@ export type Act = (
   step: string,
 ) => Promise<string>;
 
-export const ACCESS = "access.request";
-
 const open = (t: Thread) => !t.settled_at && !t.hidden_at;
 
 export function some(
@@ -300,7 +298,6 @@ export async function answerAll(
 ): Promise<number> {
   let n = 0;
   for (const [request, asked] of openRequests(events)) {
-    if (asked.type === "hub_action" && asked.action === ACCESS) continue;
     await app.call({
       op: "respond",
       thread,

@@ -48,7 +48,7 @@ pub(super) async fn answer(
                     .map(String::from)
             })
         }
-        RequestResponse::Answers { .. } | RequestResponse::Cancelled { .. } => None,
+        RequestResponse::Answers { .. } | RequestResponse::Cancelled => None,
     };
     let outcome = match chosen {
         Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),

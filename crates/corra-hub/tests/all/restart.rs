@@ -47,7 +47,7 @@ async fn cancelled(hub: &HubRef, thread: ThreadId) -> Vec<String> {
         .filter_map(|e| match e.event {
             Event::RequestResolved {
                 id,
-                response: RequestResponse::CANCELLED,
+                response: RequestResponse::Cancelled,
             } => Some(id),
             _ => None,
         })

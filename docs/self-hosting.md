@@ -141,8 +141,8 @@ it, and an awake machine applies a change at once. Its page also takes an icon, 
 shown wherever the project is.
 
 You rarely need to write any of that. Every agent can see its own project's settings, change and run its setup script,
-and save an env var for it from a file, so a key you type into a card once is there for the next thread too. A manager
-can change everything else as well.
+and save an env var for it from a file, so a key you type into a card once is there for the next thread too. A manager,
+a thread that can do everything in Corra, can change the rest as well.
 
 Deleting a project deletes its settings and its cloud machine, with anything that wasn't pushed. Its threads stay in
 Settled; move one to another project to carry on with it.

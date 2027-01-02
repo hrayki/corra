@@ -1283,7 +1283,7 @@ async fn interrupt_command(
     drop_held(ctx, st);
     st.injected.stop();
     for id in st.asks.ids() {
-        answer(ctx, acp, st, &id, RequestResponse::CANCELLED).await?;
+        answer(ctx, acp, st, &id, RequestResponse::Cancelled).await?;
     }
     if st.prompts.is_empty() && st.turns.is_open() {
         finish_turn(ctx, st, TurnOutcome::Interrupted, None);

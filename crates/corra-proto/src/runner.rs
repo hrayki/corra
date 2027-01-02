@@ -329,8 +329,8 @@ pub enum HubMsg {
         api: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         github: Option<GhSignIn>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        access: Option<Vec<String>>,
+        #[serde(default)]
+        access: Vec<String>,
     },
     Shared {
         shared: SharedSession,
@@ -532,14 +532,6 @@ pub enum RunnerRequest {
         thread: ThreadId,
         name: String,
         value: String,
-    },
-    GiveAccess {
-        file: String,
-        env: Vec<(String, String)>,
-        left_ms: u64,
-    },
-    EndAccess {
-        file: String,
     },
     Phone {
         action: crate::PhoneOp,
@@ -796,7 +788,6 @@ impl RunnerRequest {
             RunnerRequest::CheckAgents
             | RunnerRequest::UpdateAgent { .. }
             | RunnerRequest::AgentModels { .. } => 6,
-            RunnerRequest::GiveAccess { .. } | RunnerRequest::EndAccess { .. } => 7,
             RunnerRequest::AgentSessions { .. }
             | RunnerRequest::BringSession { .. }
             | RunnerRequest::WorktreeClean { .. } => 9,

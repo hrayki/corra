@@ -492,7 +492,10 @@ async fn send_via(hub: &HubRef, thread: ThreadId, s: &str, queue: bool, through:
                 .queued
         }
         Through::ThreadsSend => {
-            hub.send_checked(thread, text(s), queue, None)
+            let mut from = hub.db().thread(thread).await.unwrap().unwrap();
+            from.id = new_id();
+            hub.db().insert_thread(&from).await.unwrap();
+            hub.send_from(from.id, thread, text(s), queue)
                 .await
                 .unwrap();
             !hub.queued(thread).await.is_empty()

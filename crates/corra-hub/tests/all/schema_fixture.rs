@@ -95,7 +95,6 @@ async fn fixture_project(hub: &HubRef) -> Project {
             script: "cargo fetch\n".into(),
             env: vec!["FOO".into()],
             permission_mode: Some("acceptEdits".into()),
-            trusted: true,
             ..Default::default()
         })
         .await
@@ -231,26 +230,21 @@ async fn fixture_thread_records(hub: &HubRef, lead: &Thread, worker: &Thread) {
     corra_hub::schedule::note_cache_use(hub, lead.id, 150_000, 1_764_000_003_000).await;
 }
 
-async fn fixture_access(hub: &HubRef, project: ProjectId, machine: MachineId) {
-    let asker = thread(hub, project, Some(machine), "asks for access").await;
-    let ask = |label: &str, var: &str| corra_proto::AccessAsk {
-        project: "fixture".into(),
-        things: vec![corra_proto::AccessThing::Env {
-            key: var.into(),
-            label: label.into(),
-            var: var.into(),
-        }],
-        why: "deploy the fixture".into(),
-        hours: 2,
-        always: true,
-    };
-    for (label, var) in [("Allowed", "ALLOWED"), ("Waiting", "WAITING")] {
-        let asked = corra_hub::hub::access::Asked {
-            ask: ask(label, var),
-            hours_given: true,
-        };
-        hub.ask_access(asker.id, "t1", asked).await.unwrap();
-    }
+async fn fixture_manager(hub: &HubRef, worker: ThreadId) {
+    let home = hub
+        .create_project(NewProject {
+            name: "manager".into(),
+            provider: Some("modal".into()),
+            trusted: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let manager = thread(hub, home.id, None, "runs the fixture").await;
+    let ask = vec![InputPart::Text {
+        text: "how far are you?".into(),
+    }];
+    hub.send_from(manager.id, worker, ask, true).await.unwrap();
 }
 
 async fn fixture_machine_records(hub: &HubRef, p: &Project, laptop: &Machine, lead: &Thread) {
@@ -584,7 +578,7 @@ async fn make_the_schema_fixture() {
     let from_lead = vec![InputPart::Text {
         text: "and then tell me".into(),
     }];
-    hub.send_checked(away.id, from_lead, false, None)
+    hub.send_from(lead.id, away.id, from_lead, false)
         .await
         .unwrap();
     fixture_machine_records(&hub, &p, &laptop, &lead).await;
@@ -611,7 +605,7 @@ async fn make_the_schema_fixture() {
         hub.change_setting(change).await.unwrap();
     }
 
-    fixture_access(&hub, p.id, laptop.id).await;
+    fixture_manager(&hub, away.id).await;
     fixture_disk(&hub).await;
     fixture_modes(&hub, p.id).await;
 
@@ -635,26 +629,11 @@ async fn make_the_schema_fixture() {
         [laptop.id.to_string()],
     )
     .unwrap();
-    c.execute(
-        "INSERT INTO access_grants (request, thread, ask, always, at, until)
-           SELECT id, thread, input, 0, 1764000000000, 4102444800000 FROM approvals
-            WHERE action = 'access.request' AND json_extract(input, '$.things[0].label') = 'Allowed'",
-        [],
-    )
-    .unwrap();
-    c.execute(
-        "DELETE FROM approvals WHERE id IN (SELECT request FROM access_grants)",
-        [],
-    )
-    .unwrap();
     c.execute_batch(
-        "INSERT INTO access_refusals (project, thread, thing, nth) SELECT t.project, t.id, 'env:REFUSED', 1 FROM access_grants g JOIN threads t ON t.id = g.thread;
-         INSERT INTO access_wrote (thread, nth) SELECT thread, 2 FROM access_grants;
-         INSERT INTO access_threads (thread, request) SELECT thread, request FROM access_grants;
-         INSERT INTO hub_notes (id, thread, text, at, needs_grant, reopens, state)
-           SELECT 'note-fixture', thread, '[corra] a note', 1764000000000, 0, 0, 'held' FROM access_grants;
+        "INSERT INTO hub_notes (id, thread, text, at, reopens, state)
+           SELECT 'note-fixture', id, '[corra] a note', 1764000000000, 0, 'held' FROM threads WHERE title = 'runs the fixture';
          INSERT INTO given_back (id, stop, thread, input, at, nth, kept_at)
-           SELECT 'given-back-fixture', 'stop-fixture', thread, '[{\"type\":\"text\",\"text\":\"taken back\"}]', 1764000000000, 0, 1764000000000 FROM access_grants;
+           SELECT 'given-back-fixture', 'stop-fixture', id, '[{\"type\":\"text\",\"text\":\"taken back\"}]', 1764000000000, 0, 1764000000000 FROM threads WHERE title = 'runs the fixture';
          INSERT INTO untold (thread, seq) SELECT thread, MAX(seq) FROM events WHERE kind = 'turn_completed' GROUP BY thread LIMIT 1;",
     )
     .unwrap();
@@ -803,14 +782,12 @@ async fn everything_the_current_fixture_stores_still_opens() {
     assert_eq!(offered.len(), 1);
     assert_eq!(offered[0].messages[0].id, "given-back-fixture");
 
-    let asker = titled("asks for access").id;
-    hub.restore_requests().await.unwrap();
-    let live = hub.live_access(asker).await.unwrap();
-    assert_eq!(live.len(), 1);
-    assert_eq!(live[0].ask.things[0].named(), "Allowed");
-    let cards = hub.asking_access().await;
-    assert_eq!(cards.len(), 1);
-    assert!(format!("{:?}", cards[0]).contains(&asker.to_string()));
+    assert!(hub.is_manager(titled("runs the fixture")).await.unwrap());
+    let sent = crate::db_file(dir.path());
+    let sent = sent.query_row("SELECT SUM(sent) FROM exchanges", [], |r| {
+        r.get::<_, i64>(0)
+    });
+    assert_eq!(sent.unwrap(), 2);
 }
 
 async fn fixture_modes(hub: &HubRef, project: ProjectId) {

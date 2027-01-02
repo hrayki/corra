@@ -1101,7 +1101,6 @@ impl Runner {
                 | HubToApp::TakenBack { .. }
                 | HubToApp::Usage { .. }
                 | HubToApp::Sent { .. }
-                | HubToApp::AsksAccess { .. }
                 | HubToApp::Working { .. }
                 | HubToApp::Doing { .. }
                 | HubToApp::HubUpdate { .. }

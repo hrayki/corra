@@ -474,7 +474,8 @@ fn landing(projects: &[Project], machine: MachineId, s: &FoundSession) -> Option
 }
 
 async fn bring_one(hub: &HubRef, machine: MachineId, s: FoundSession) -> Result<()> {
-    let projects = hub.db().projects().await?;
+    let mut projects = hub.db().projects().await?;
+    projects.retain(|p| !p.trusted);
     let p = match landing(&projects, machine, &s) {
         Some(p) => p,
         None => hub.computer_project(machine).await?,

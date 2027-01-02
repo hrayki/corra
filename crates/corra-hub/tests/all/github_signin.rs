@@ -766,7 +766,7 @@ async fn every_machine_gets_the_github_sign_in_and_hears_when_it_changes() {
     store(&hub, &fake, 60_000, 86_400_000).await;
     let (tx, mut cloud) = tokio::sync::mpsc::unbounded_channel();
     let m = machine(&hub, "cloud", "modal", None).await;
-    hub.runner_hello(m, 1, &tx, super::access::hello())
+    hub.runner_hello(m, 1, &tx, super::rig::hello())
         .await
         .unwrap();
     let welcome = github_sent(&mut cloud);

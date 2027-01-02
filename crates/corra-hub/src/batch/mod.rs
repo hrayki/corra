@@ -148,6 +148,7 @@ fn ended(outcome: Option<Outcome>, error: Option<&str>) -> String {
         (Some(Outcome::Failed), Some(e)) => format!("stopped with an error: {e}"),
         (Some(Outcome::Failed), None) => "stopped with an error".into(),
         (Some(Outcome::Deleted), _) => "was deleted".into(),
+        (Some(Outcome::Away), _) => "was moved out of your reach".into(),
         (None, _) => "is still working".into(),
     }
 }

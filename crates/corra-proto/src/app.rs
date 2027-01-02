@@ -94,9 +94,6 @@ pub enum AppCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         permission_mode: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        trusted: Option<bool>,
     },
     AddRepo {
         project: ProjectId,
@@ -320,6 +317,23 @@ pub enum AppCall {
         #[cfg_attr(feature = "ts", ts(optional))]
         client_id: Option<String>,
     },
+    CreateManager {
+        place: ManagerPlace,
+        agent: AgentKind,
+        settings: AgentSettings,
+        input: Vec<InputPart>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        client_id: Option<String>,
+    },
+    MakeManager {
+        thread: ThreadId,
+        place: ManagerPlace,
+    },
+    EndManager {
+        thread: ThreadId,
+        project: ProjectId,
+    },
     Send {
         thread: ThreadId,
         input: Vec<InputPart>,
@@ -377,18 +391,11 @@ pub enum AppCall {
         thread: ThreadId,
         request: String,
         response: RequestResponse,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        shown: Option<crate::AccessAsk>,
     },
     AnswerSecret {
         thread: ThreadId,
         request: String,
         value: String,
-    },
-    EndAccess {
-        thread: ThreadId,
-        request: String,
     },
     UpdateThread {
         thread: ThreadId,
@@ -504,9 +511,6 @@ pub enum AppCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         settings: Option<AgentSettings>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        trusted: Option<bool>,
     },
     ListDir {
         thread: ThreadId,
@@ -599,6 +603,36 @@ pub enum AppCall {
         #[cfg_attr(feature = "ts", ts(optional))]
         repo: Option<String>,
         args: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "on", rename_all = "snake_case")]
+#[cfg_attr(feature = "ts", ts(export))]
+pub enum ManagerPlace {
+    New {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        provider: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        size: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        disk_gb: Option<u32>,
+    },
+    Shared {
+        project: ProjectId,
+    },
+    Computer {
+        machine: MachineId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        path: Option<String>,
     },
 }
 
@@ -1432,10 +1466,6 @@ pub enum HubToApp {
     Sent {
         thread: ThreadId,
         at: i64,
-    },
-    AsksAccess {
-        thread: ThreadId,
-        asks: bool,
     },
     Working {
         thread: ThreadId,

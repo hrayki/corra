@@ -717,19 +717,7 @@ pub enum RequestResponse {
     Answers {
         answers: Vec<Vec<String>>,
     },
-    Cancelled {
-        #[serde(
-            default,
-            deserialize_with = "crate::access::known_end",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        why: Option<crate::AccessEnd>,
-    },
-}
-
-impl RequestResponse {
-    pub const CANCELLED: Self = RequestResponse::Cancelled { why: None };
+    Cancelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

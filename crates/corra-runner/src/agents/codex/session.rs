@@ -667,7 +667,7 @@ async fn on_send(
         decide_plan(ctx, rpc, st, driver, &request, KEEP_PLANNING).await?;
     }
     for request in wondered(st) {
-        hear(ctx, rpc, st, driver, &request, RequestResponse::CANCELLED).await?;
+        hear(ctx, rpc, st, driver, &request, RequestResponse::Cancelled).await?;
     }
     if !st.turns.is_open() {
         if st.asks.is_empty() && driver.held.is_empty() && !driver.steering() {
@@ -714,7 +714,7 @@ async fn on_interrupt(
     }
     let ids: Vec<String> = st.asks.ids();
     for id in ids {
-        answer(ctx, rpc, st, &id, RequestResponse::CANCELLED).await?;
+        answer(ctx, rpc, st, &id, RequestResponse::Cancelled).await?;
     }
     for (child, turn) in driver.kids.stop_all() {
         interrupt(rpc, st, driver, child, turn).await?;
@@ -984,7 +984,7 @@ async fn answer(
         }
         (_, RequestResponse::Deny { .. }) => json!({ "decision": "decline" }),
         (_, RequestResponse::Answers { .. }) => json!({ "answers": {} }),
-        (_, RequestResponse::Cancelled { .. }) => {
+        (_, RequestResponse::Cancelled) => {
             json!({ "decision": "cancel" })
         }
     };
@@ -1554,7 +1554,7 @@ async fn turn_completed(
         }
     }
     for request in unanswered {
-        answer(ctx, rpc, st, &request, RequestResponse::CANCELLED).await?;
+        answer(ctx, rpc, st, &request, RequestResponse::Cancelled).await?;
     }
     let resets_at = if limited && outcome == TurnOutcome::Failed {
         limit_reset(ctx, rpc, st).await?
@@ -1605,7 +1605,7 @@ async fn on_notification(
             st.asks.resolved(
                 &ctx.out,
                 &id,
-                RequestResponse::CANCELLED,
+                RequestResponse::Cancelled,
                 st.turns.is_open(),
             );
             asks_moved(ctx, rpc, st, driver).await?;

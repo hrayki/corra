@@ -28,14 +28,14 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
     vec![
         tool(
             "servers.list",
-            "List the servers agents rented for this project: what each has and costs, when it's deleted, and the open threads on it.",
+            "List the servers agents rented: what each has and costs, when it's deleted, and the open threads on it.",
             json!({}),
             &[],
         ),
         tool(
             "servers.rent",
             &format!(
-                "Rent a server by the hour for this project's heavy work, without asking the user. It costs the same busy or idle, so rent one when many threads or long builds and tests keep its CPUs busy for hours on end; for less, a fresh machine is cheaper. Corra picks the cheapest that fits, for at most {limit} dollars or euros in all, and wakes you when it's ready, usually in a few minutes; end your turn meanwhile. If the order fails, Corra orders nothing else: it tells you why and what the others charge, and you decide. Then start threads on it with threads.start: on its name, workspace fresh. It's deleted with everything on it when its hours are over, or an hour after the last open thread on it is settled, so have work pushed and settle threads that are done."
+                "Rent a server by the hour for heavy work, without asking the user. It costs the same busy or idle, so rent one when many threads or long builds and tests keep its CPUs busy for hours on end; for less, a fresh machine is cheaper. Corra picks the cheapest that fits, for at most {limit} dollars or euros in all, and wakes you when it's ready, usually in a few minutes; end your turn meanwhile. If the order fails, Corra orders nothing else: it tells you why and what the others charge, and you decide. Then start threads on it with threads.start: on its name, workspace fresh. It's deleted with everything on it when its hours are over, or an hour after the last open thread on it is settled, so have work pushed and settle threads that are done."
             ),
             json!({
                 "name": { "type": "string", "description": "A short name for it, like swarm." },
@@ -68,20 +68,18 @@ fn whole(input: &Value, key: &str, most: u32) -> Result<u32> {
         .ok_or_else(|| anyhow!("{key} must be a whole number from 1 to {most}"))
 }
 
-pub async fn find(hub: &HubRef, p: &Project, name: &str) -> Result<(Rental, Server)> {
+pub async fn find(hub: &HubRef, name: &str) -> Result<(Rental, Server)> {
     let name = name.trim();
     let servers = hub.servers().await;
     for r in hub.rentals().await? {
         let named = servers
             .iter()
             .find(|s| s.id == r.server && s.name.eq_ignore_ascii_case(name));
-        if let Some(s) = named
-            && (p.trusted || r.wanted.project == p.id)
-        {
+        if let Some(s) = named {
             return Ok((r, s.clone()));
         }
     }
-    bail!("this project has no rented server named {name}; servers.list shows them")
+    bail!("no rented server is named {name}; servers.list shows them")
 }
 
 async fn shown(hub: &HubRef, r: &Rental, s: &Server) -> Result<Value> {
@@ -118,21 +116,13 @@ async fn shown(hub: &HubRef, r: &Rental, s: &Server) -> Result<Value> {
     Ok(v)
 }
 
-pub async fn run(
-    hub: &HubRef,
-    caller: &Thread,
-    p: &Project,
-    action: &str,
-    input: &Value,
-) -> Result<Value> {
+pub async fn run(hub: &HubRef, caller: &Thread, action: &str, input: &Value) -> Result<Value> {
     match action {
         "servers.list" => {
             let servers = hub.servers().await;
             let mut out = vec![];
             for r in hub.rentals().await? {
-                if let Some(s) = servers.iter().find(|s| s.id == r.server)
-                    && (p.trusted || r.wanted.project == p.id)
-                {
+                if let Some(s) = servers.iter().find(|s| s.id == r.server) {
                     out.push(shown(hub, &r, s).await?);
                 }
             }
@@ -155,7 +145,7 @@ pub async fn run(
                     memory_gb,
                     disk_gb,
                 },
-                project: p.id,
+                project: caller.project,
                 thread: Some(caller.id),
                 ends_at: now_ms() + i64::from(hours) * HOUR_MS,
             };
@@ -165,7 +155,7 @@ pub async fn run(
                 None => None,
             };
             let s = hub.rent_for_agent(wanted, from, name).await?;
-            let (r, s) = find(hub, p, &s.name).await?;
+            let (r, s) = find(hub, &s.name).await?;
             let mut v = shown(hub, &r, &s).await?;
             v["next"] = json!(
                 "You're woken when it's ready, or when it couldn't be rented. End your turn, or go on with other work."
@@ -174,7 +164,7 @@ pub async fn run(
         }
         "servers.change" => {
             let name = input["server"].as_str().unwrap_or_default();
-            let (_, s) = find(hub, p, name).await?;
+            let (_, s) = find(hub, name).await?;
             if input["end"].as_bool().unwrap_or(false) {
                 let on_it = caller.machine.is_some()
                     && hub
@@ -193,7 +183,7 @@ pub async fn run(
             }
             hub.change_rental(s.id, whole(input, "hours", MOST_HOURS)?)
                 .await?;
-            let (r, s) = find(hub, p, name).await?;
+            let (r, s) = find(hub, name).await?;
             shown(hub, &r, &s).await
         }
         _ => bail!("unknown tool {action}"),

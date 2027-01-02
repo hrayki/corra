@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use super::{Reach, deleted_names, drop_nulls, find_project, find_thread_scoped, readable, when};
+use super::{Reach, deleted_names, drop_nulls, find_project, find_thread, readable, when};
 use crate::hub::{Hub, HubRef};
 
 const THREADS_PER_PAGE: usize = 30;
@@ -66,14 +66,10 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     };
     let starter = match input["started_by"].as_str() {
         Some("me") => Some(caller.id),
-        Some(key) => Some(
-            find_thread_scoped(hub, key, from, Reach::Read(caller))
-                .await?
-                .id,
-        ),
+        Some(key) => Some(find_thread(hub, key, caller, from, Reach::Read).await?.id),
         None => None,
     };
-    let mut all = readable(hub, caller, from).await?;
+    let mut all = readable(hub, from).await?;
     all.retain(|t| t.hidden_at.is_none());
     let (kids, nested) = under(&all);
     let none = vec![];
@@ -138,6 +134,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
             ("this_thread", t.id == caller.id),
             ("following", hub.follower(t.id).await == Some(caller.id)),
             ("sub_thread", nested.contains(&t.id)),
+            ("manager", project.is_some_and(|p| p.trusted)),
         ];
         for (key, on) in flags {
             if on {
@@ -149,5 +146,21 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         }
         list.push(v);
     }
-    Ok(json!({ "threads": list, "total": total, "page": page, "pages": pages }))
+    let mut out = json!({ "threads": list, "total": total, "page": page, "pages": pages });
+    if !from.trusted {
+        out["managers"] = named_managers(hub).await?;
+    }
+    Ok(out)
+}
+
+async fn named_managers(hub: &HubRef) -> Result<Value> {
+    let homes = hub.homes().await?;
+    let mut managers = hub.db().threads().await?;
+    managers
+        .retain(|t| homes.contains(&t.project) && t.settled_at.is_none() && t.hidden_at.is_none());
+    managers.sort_by_key(|t| t.id);
+    let named = managers
+        .iter()
+        .map(|t| json!({ "id": t.id, "title": t.title }));
+    Ok(named.collect())
 }

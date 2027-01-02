@@ -1418,10 +1418,6 @@ async fn a_hub_that_loses_its_network_during_a_wake_keeps_the_machine() {
     starting.await.unwrap().unwrap_err();
     let row = hub.db().machine(m).await.unwrap().unwrap();
     assert_eq!(row.status, MachineStatus::Failed);
-    assert!(
-        matches!(hub.approve(Some(m), &p).await.unwrap().machines[..], [only] if only == m),
-        "its threads would leave a machine that is still there"
-    );
 
     corra_hub::lifecycle::sweep(&hub).await.unwrap();
     assert_eq!(status(&hub, m).await, MachineStatus::Failed);

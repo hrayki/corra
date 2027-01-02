@@ -567,7 +567,7 @@ async fn an_old_kind_machine_stays_while_a_session_is_only_there_and_goes_once_i
     let spare = old_machine(&hub, p.id, "spare").await;
     let old = old_machine(&hub, p.id, "old").await;
     let t = open_thread(&hub, p.id, old).await;
-    let p = to_small(&hub, p.id).await;
+    to_small(&hub, p.id).await;
 
     while status_of(&hub, spare).await != MachineStatus::Destroyed {
         tokio::time::timeout(std::time::Duration::from_secs(3), apps.recv())
@@ -576,8 +576,6 @@ async fn an_old_kind_machine_stays_while_a_session_is_only_there_and_goes_once_i
             .unwrap();
     }
     assert_eq!(status_of(&hub, old).await, MachineStatus::Asleep);
-    assert_eq!(hub.approve(Some(old), &p).await.unwrap().machines, [old]);
-    assert!(!hub.approve(None, &p).await.unwrap().machines.contains(&old));
 
     hub.send(
         t.id,

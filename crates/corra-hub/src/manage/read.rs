@@ -3,7 +3,7 @@ use corra_proto::app::Speaker;
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use super::{Reach, find_thread_scoped, start};
+use super::{Reach, find_thread, start};
 use crate::hub::HubRef;
 
 pub const STEPS_PER_PAGE: i64 = 40;
@@ -201,7 +201,7 @@ async fn final_message(hub: &HubRef, t: &Thread, input: &Value) -> Result<Value>
 
 pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -> Result<Value> {
     let key = super::text(input, "thread")?;
-    let t = find_thread_scoped(hub, &key, from, Reach::Read(caller)).await?;
+    let t = find_thread(hub, &key, caller, from, Reach::Read).await?;
     hub.thread_ready(t.id).await?;
     if input["final"].as_bool().unwrap_or(false) {
         return final_message(hub, &t, input).await;

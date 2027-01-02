@@ -8,43 +8,31 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::{Hub, ThreadId};
 use corra_core::{Readable, uuid};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum When {
-    Now,
-    NextTurn,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct Note {
     pub(super) id: String,
     pub(super) thread: ThreadId,
     pub(super) text: String,
-    pub(super) request: Option<String>,
-    pub(super) needs_grant: bool,
     pub(super) reopens: bool,
 }
 
-const NOTE: &str = "SELECT id, thread, text, request, needs_grant, reopens FROM hub_notes";
+const NOTE: &str = "SELECT id, thread, text, reopens FROM hub_notes";
 
 fn row_note(r: &rusqlite::Row) -> rusqlite::Result<Note> {
     Ok(Note {
         id: r.get(0)?,
         thread: uuid(r.get(1)?),
         text: r.get(2)?,
-        request: r.get(3)?,
-        needs_grant: r.get(4)?,
-        reopens: r.get(5)?,
+        reopens: r.get(3)?,
     })
 }
 
 impl Note {
-    pub(super) fn about_access(thread: ThreadId, text: String) -> Self {
+    pub(super) fn if_open(thread: ThreadId, text: String) -> Self {
         Note {
             id: new_id().to_string(),
             thread,
             text,
-            request: None,
-            needs_grant: false,
             reopens: false,
         }
     }
@@ -52,25 +40,19 @@ impl Note {
     pub(super) fn that_reopens(thread: ThreadId, text: String) -> Self {
         Note {
             reopens: true,
-            ..Note::about_access(thread, text)
+            ..Note::if_open(thread, text)
         }
     }
 
-    pub(super) fn keep(&self, c: &Connection, when: When) -> rusqlite::Result<()> {
+    pub(super) fn keep(&self, c: &Connection) -> rusqlite::Result<()> {
         c.execute(
-            "INSERT INTO hub_notes (id, thread, text, at, request, needs_grant, reopens, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO hub_notes (id, thread, text, at, reopens, state) VALUES (?1, ?2, ?3, ?4, ?5, 'due')",
             params![
                 self.id,
                 self.thread.to_string(),
                 self.text,
                 now_ms(),
-                self.request,
-                self.needs_grant,
-                self.reopens,
-                match when {
-                    When::Now => "due",
-                    When::NextTurn => "held",
-                }
+                self.reopens
             ],
         )
         .map(drop)
@@ -148,7 +130,7 @@ impl Hub {
     pub async fn say(self: &Arc<Self>, thread: ThreadId, text: String, queue: bool) -> Result<()> {
         let note = Note::that_reopens(thread, text);
         let kept = note.clone();
-        self.db.write(move |c| kept.keep(c, When::Now)).await?;
+        self.db.write(move |c| kept.keep(c)).await?;
         self.send_or_drop(&note, queue).await
     }
 
@@ -157,9 +139,9 @@ impl Hub {
         if t.is_none_or(|t| t.settled_at.is_some() || t.hidden_at.is_some()) {
             return Ok(());
         }
-        let note = Note::about_access(thread, text);
+        let note = Note::if_open(thread, text);
         let kept = note.clone();
-        self.db.write(move |c| kept.keep(c, When::Now)).await?;
+        self.db.write(move |c| kept.keep(c)).await?;
         self.send_or_hold(&note).await
     }
 
@@ -173,13 +155,6 @@ impl Hub {
             self.drop_note(&note.id).await?;
         }
         sent
-    }
-
-    pub(super) async fn note_stands(&self, note: &Note) -> Result<bool> {
-        match &note.request {
-            Some(request) if note.needs_grant => self.access_holds(request).await,
-            Some(_) | None => Ok(true),
-        }
     }
 
     pub(super) async fn send_due_notes(self: &Arc<Self>, thread: ThreadId) {
@@ -205,9 +180,6 @@ impl Hub {
     }
 
     async fn send_or_hold(self: &Arc<Self>, note: &Note) -> Result<()> {
-        if !self.note_stands(note).await? {
-            return self.drop_note(&note.id).await;
-        }
         let compacting = self.compacting.lock().unwrap().contains(&note.thread);
         let sent = self.send_note(note, compacting).await;
         if sent.is_err() {
@@ -264,7 +236,7 @@ impl Hub {
             .await
     }
 
-    pub(super) async fn send_all_due_notes(self: &Arc<Self>) -> Result<()> {
+    pub(crate) async fn send_all_due_notes(self: &Arc<Self>) -> Result<()> {
         let threads: BTreeSet<ThreadId> = self
             .db
             .read(|c| {

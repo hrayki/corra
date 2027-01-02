@@ -633,12 +633,11 @@ impl Db {
             c.execute(
                 "UPDATE projects SET deleted_at = ?2, repos = '[]', default_machine = NULL, settings = '{}',
                         path = NULL, rules = '', env = '[]', script = '', script_by_agent = 0,
-                        trusted = 0, computer = NULL
+                        computer = NULL
                   WHERE id = ?1",
                 params![id, now],
             )?;
             c.execute("DELETE FROM setups WHERE project = ?1", [&id])?;
-            c.execute("DELETE FROM access_refusals WHERE project = ?1", [&id])?;
             forget_empty_projects(c)?;
             changes::note(c, ChangeKind::Project, &id)?;
             c.query_row(

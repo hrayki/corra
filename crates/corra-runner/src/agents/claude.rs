@@ -744,7 +744,7 @@ async fn converse(
                             st.interrupting = true;
                             proc.control(json!({ "subtype": "interrupt", "cancel_queued": true })).await?;
                             for id in st.permissions.ids() {
-                                resolve_permission(ctx, st, proc, &id, RequestResponse::CANCELLED).await?;
+                                resolve_permission(ctx, st, proc, &id, RequestResponse::Cancelled).await?;
                             }
                         }
                     }
@@ -821,7 +821,7 @@ async fn on_message(ctx: &SessionCtx, st: &mut State, proc: &mut Proc, msg: Valu
             {
                 ctx.out.event(Event::RequestResolved {
                     id: id.to_string(),
-                    response: RequestResponse::CANCELLED,
+                    response: RequestResponse::Cancelled,
                 });
             }
         }

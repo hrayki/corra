@@ -101,7 +101,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     }
     let projects = hub.db().projects().await?;
     let deleted = super::deleted_names(hub).await?;
-    let mut among = readable(hub, caller, from).await?;
+    let mut among = readable(hub, from).await?;
     let ids: Vec<_> = among.iter().map(|t| t.id).collect();
     if let Some(name) = input["project"].as_str() {
         let only = find_project(hub, name).await?.id;
@@ -111,7 +111,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         None => None,
         Some("me") => Some(caller.id),
         Some(key) => Some(
-            super::find_thread_scoped(hub, key, from, super::Reach::Read(caller))
+            super::find_thread(hub, key, caller, from, super::Reach::Read)
                 .await?
                 .id,
         ),

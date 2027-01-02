@@ -9,7 +9,7 @@ use corra_hub::hub::HubRef;
 use corra_proto::runner::{HubMsg, RunnerMsg};
 use corra_proto::*;
 
-use super::access::machine;
+use super::rig::machine;
 
 const LOGIN: &str = "ghu_hubs-login";
 
@@ -95,7 +95,7 @@ async fn git(at: &Path, token: &str, args: &[&str]) -> Result<String, String> {
 
 async fn welcomed_with(hub: &HubRef, machine: MachineId, api: u32) -> Option<String> {
     let (tx, mut heard) = tokio::sync::mpsc::unbounded_channel();
-    let mut hello = super::access::hello();
+    let mut hello = super::rig::hello();
     if let RunnerMsg::Hello { info, .. } = &mut hello {
         info.runner_api = Some(api);
     }

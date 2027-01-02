@@ -26,10 +26,6 @@ pub struct Approval {
     pub call: Option<u64>,
 }
 
-pub(super) fn holds_up_its_turn(action: &str) -> bool {
-    action != ACCESS_REQUEST
-}
-
 fn row_approval(r: &rusqlite::Row) -> rusqlite::Result<(String, Approval)> {
     Ok((
         r.get(0)?,
@@ -216,7 +212,7 @@ impl Hub {
             now_ms(),
             Event::RequestResolved {
                 id: wire,
-                response: RequestResponse::CANCELLED,
+                response: RequestResponse::Cancelled,
             },
         ))
         .await?;
@@ -239,25 +235,21 @@ impl Hub {
         thread: ThreadId,
         request: uuid::Uuid,
         response: RequestResponse,
-        shown: Option<AccessAsk>,
     ) -> Result<()> {
         let wire = RequestId::Hub(request).to_string();
-        if let Some(a) = self.approval(&wire).await {
-            if a.thread != thread {
-                bail!("That request is no longer waiting.");
-            }
-            if !holds_up_its_turn(&a.action)
-                && let Some(hub) = self.me()
-            {
-                return Box::pin(hub.answer_access(thread, request, response, shown)).await;
-            }
+        if self
+            .approval(&wire)
+            .await
+            .is_some_and(|a| a.thread != thread)
+        {
+            bail!("That request is no longer waiting.");
         }
         let Some(answer) = self.requests.take(request) else {
             return self.not_waiting(thread, &wire).await;
         };
         self.forget_approval(&wire).await;
         let response = match response {
-            RequestResponse::Allow { .. } => RequestResponse::CANCELLED,
+            RequestResponse::Allow { .. } => RequestResponse::Cancelled,
             other => other,
         };
         self.append(
@@ -303,6 +295,16 @@ impl Hub {
         Ok(())
     }
 
+    pub(super) async fn cancel_requests_left_open(&self, thread: ThreadId) -> Result<()> {
+        for id in self.open_request_ids(thread).await? {
+            let waits = self.approval(&id).await.is_some_and(|a| a.thread == thread);
+            if let Some(hub_id) = RequestId::hub_id(&id).filter(|_| !waits) {
+                self.cancel_hub_request(thread, hub_id).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn not_waiting(&self, thread: ThreadId, request: &str) -> Result<()> {
         if self.approval(request).await.is_some() && self.request_open(thread, request).await? {
             bail!("{NOT_BACK}");
@@ -315,11 +317,7 @@ impl Hub {
             return;
         };
         self.requests
-            .until_waiting(id, || async move {
-                self.approval(request)
-                    .await
-                    .is_none_or(|a| !holds_up_its_turn(&a.action))
-            })
+            .until_waiting(id, || async move { self.approval(request).await.is_none() })
             .await;
     }
 
@@ -336,16 +334,12 @@ impl Hub {
                 continue;
             };
             let a = self.approval(&wire).await.filter(|a| a.thread == thread);
-            if let Some(a) = &a {
-                if !holds_up_its_turn(&a.action) {
-                    continue;
-                }
-                if a.call.is_some()
-                    && a.machine.is_some()
-                    && a.machine == self.machine_of(thread).await
-                {
-                    continue;
-                }
+            if let Some(a) = &a
+                && a.call.is_some()
+                && a.machine.is_some()
+                && a.machine == self.machine_of(thread).await
+            {
+                continue;
             }
             self.cancel_hub_request(thread, id).await?;
             self.hub_notice(thread, NoticeLevel::Warning, RESTARTED)
@@ -381,7 +375,6 @@ impl Hub {
         }
         for (id, a) in self.approvals().await? {
             if a.machine == Some(machine)
-                && holds_up_its_turn(&a.action)
                 && !declared.contains(&id)
                 && self.request_open(a.thread, &id).await?
                 && let Some(u) = RequestId::hub_id(&id)

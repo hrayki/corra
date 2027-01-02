@@ -142,8 +142,7 @@ asks, waits until nothing moves, and checks (`checks.ts`):
 - no thread works, waits or starts with nothing behind it, and every machine is what the hub says it is;
 - every app, a fresh app and the computer's copy show the same threads and events as the database;
 - a message taken back while its app was without the hub never reaches an agent;
-- an answer to an access card shows once in its thread and its agent hears it once, and no machine that is up holds a key
-  file its thread may no longer read, or lacks one it may (`access.ts`);
+- every note the hub owes an agent was read;
 - the database is sound, usage matches the turns, and every waiting thread and reminder was heard;
 - no panic or error line, and memory, open files and temporary files don't grow from round to round.
 
@@ -248,7 +247,7 @@ must match the hub's newest tables; `copy_schema.rs` fails until it does. A sche
 `cargo test -p corra-hub --test all make_the_schema_fixture -- --ignored`, after adding rows for what the new version
 stores.
 
-What a thread keeps (its events, files, queue, messages on their way, reminders, approvals and access) references the
+What a thread keeps (its events, files, queue, messages on their way, reminders and approvals) references the
 thread's row with `ON DELETE CASCADE`, so deleting the row deletes all of it; a new table of per-thread records does the
 same, as a push subscription does with its sign-in. Each kind of hub state has its own table with typed columns; there
 is no key-value table. Migrations run with foreign keys off, and the hub checks every reference before it commits them.

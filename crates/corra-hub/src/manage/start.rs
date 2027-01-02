@@ -9,7 +9,7 @@ use corra_proto::*;
 use serde_json::{Value, json};
 
 use crate::hub::rentals::Stage;
-use crate::hub::{Approved, Cwd, Fresh, HubRef, Landing, NewThread};
+use crate::hub::{Cwd, Fresh, HubRef, Landing, NewThread};
 use args::{Wake, Workspace};
 
 fn short(id: ThreadId) -> String {
@@ -39,7 +39,10 @@ async fn named(hub: &HubRef, name: &str) -> Result<MachineId> {
 }
 
 async fn rented(hub: &HubRef, from: &Project, name: &str) -> Result<ServerId> {
-    let (rental, server) = crate::renting::find(hub, from, name).await.map_err(|e| {
+    if !from.trusted {
+        bail!("a fresh thread gets its own machine, so leave on out");
+    }
+    let (rental, server) = crate::renting::find(hub, name).await.map_err(|e| {
         anyhow!("{e:#}. A fresh thread gets its own machine, so leave on out for one in the cloud")
     })?;
     if rental.stage == Stage::Ordered || !server.connected {
@@ -91,15 +94,23 @@ struct Placed {
     on: Option<MachineId>,
     server: Option<ServerId>,
     shares_folder: bool,
-    approved: Option<Approved>,
-    access: Option<String>,
 }
 
 async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start) -> Result<Placed> {
     let p = match &req.project {
         Some(name) => super::find_project(hub, name).await?,
+        None if from.trusted => bail!("say which project the thread works in"),
         None => from.clone(),
     };
+    if p.trusted {
+        bail!(
+            "{} is where managers run, and only the user can make a manager; pick another project",
+            p.name
+        );
+    }
+    if !from.trusted && p.id != from.id {
+        bail!("only a manager can start threads in another project; ask one with threads.send");
+    }
     let fresh = req.workspace == Workspace::Fresh;
     let server = match &req.on {
         Some(name) if fresh => Some(rented(hub, from, name).await?),
@@ -112,16 +123,9 @@ async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start)
         None => None,
     };
     let target = on.or(p.default_machine);
-    let mut approved = match req.workspace {
-        Workspace::Fresh => Approved {
-            machines: vec![],
-            new: true,
-            at: now_ms(),
-            access: None,
-        },
-        Workspace::Folder | Workspace::Worktree => hub.approve(target, &p).await?,
-    };
-    approved.access = super::may_start(hub, caller, from, &p, &approved.machines).await?;
+    if !fresh {
+        super::within(hub, caller, from, target).await?;
+    }
     if req.under_me && caller.nested {
         bail!(
             "this thread is nested under another, so it can't nest threads under itself; start them without under_me"
@@ -137,8 +141,6 @@ async fn place(hub: &HubRef, caller: &Thread, from: &Project, req: &args::Start)
         project: p,
         on,
         server,
-        access: approved.access.clone(),
-        approved: (!from.trusted).then_some(approved),
     })
 }
 
@@ -174,7 +176,6 @@ struct StartBatch<'a> {
     server: Option<ServerId>,
     shares_folder: bool,
     locked: bool,
-    access: Option<&'a str>,
     started_in: String,
 }
 
@@ -190,7 +191,6 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
         server: placed.server,
         shares_folder: placed.shares_folder,
         locked,
-        access: placed.access.as_deref(),
         started_in: hub
             .db()
             .latest_turn(caller.id)
@@ -217,16 +217,8 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     }
     let threads: Vec<Thread> = ready.iter().map(|(t, _)| t.clone()).collect();
     arrange_wake(hub, caller, req.wake, &threads).await?;
-    if let Some(request) = &placed.access
-        && !hub.access_holds(request).await?
-    {
-        for t in &threads {
-            hub.delete_with_nested(t).await?;
-        }
-        bail!("this thread's access to that computer has just ended");
-    }
     for (t, input) in ready {
-        hub.start_thread(&t, input, placed.approved.clone()).await?;
+        hub.start_thread(&t, input).await?;
     }
     Ok(json!({
         "threads": out,
@@ -283,18 +275,7 @@ async fn start_one(
     one: &args::One,
 ) -> Result<(Thread, Vec<InputPart>, Vec<String>)> {
     let agent = one.agent.unwrap_or(caller.agent);
-    let (mut settings, mut carried) = settings_for(hub, caller, one, agent).await?;
-    if batch.access.is_some() {
-        let harness = HarnessInfo::of(agent);
-        let Some(mode) = harness.asking_mode() else {
-            bail!(
-                "{} has no mode that asks first, so you can't start it on a computer the user only lent; pick another agent",
-                harness.name
-            );
-        };
-        settings.permission_mode = Some(mode.to_string());
-        carried.retain(|c| !matches!(c, settings::Change::Mode { .. }));
-    }
+    let (settings, carried) = settings_for(hub, caller, one, agent).await?;
     let mut n = NewThread {
         settings,
         carried,
@@ -312,9 +293,7 @@ async fn start_one(
         }
         Workspace::Folder => {
             n.machine = batch.on;
-            if batch.access.is_some() {
-                n.cwd = Cwd::Picked(format!("{VISITS_DIR}/{}", n.id));
-            } else if batch.shares_folder {
+            if batch.shares_folder {
                 n.cwd = Cwd::Picked(caller.cwd.clone());
             }
         }
@@ -352,12 +331,6 @@ async fn start_one(
     };
     match hub.add_thread_with(n, &input, batch.locked).await {
         Ok((t, mut adjusted)) => {
-            if let Some(request) = batch.access
-                && let Err(e) = hub.note_started_under(t.id, request).await
-            {
-                hub.delete_with_nested(&t).await?;
-                return Err(e);
-            }
             adjusted.extend(unlisted);
             Ok((t, input, adjusted))
         }

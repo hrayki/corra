@@ -53,8 +53,8 @@ pub async fn spawn(hub: Arc<Hub>) {
         Duration::from_secs(10),
         |hub| async move {
             fire_reminders(&hub).await;
-            if let Err(e) = hub.end_due_access(now_ms()).await {
-                tracing::warn!("ending access whose time is up failed: {e:#}");
+            if let Err(e) = hub.send_all_due_notes().await {
+                tracing::warn!("sending the hub's notes failed: {e:#}");
             }
         },
     );
@@ -1068,7 +1068,7 @@ pub async fn retire_thread_ephemeral(hub: &Arc<Hub>, thread: ThreadId) {
     }
 }
 
-pub(crate) const REMOVAL_WAIT: Duration = Duration::from_secs(10);
+const REMOVAL_WAIT: Duration = Duration::from_secs(10);
 
 pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
     let m = hub
@@ -1091,11 +1091,10 @@ pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
     }
     let cleared = async {
         let stopping = tokio::time::timeout(REMOVAL_WAIT, stop_sessions(hub, machine));
-        let (gone, stopped) = tokio::join!(hub.computer_gone(machine), stopping);
-        if stopped.is_err() {
+        if stopping.await.is_err() {
             tracing::warn!(machine = %m.name, "a removed computer didn't say its agents stopped");
         }
-        gone
+        Ok(())
     };
     retire_once(
         hub,
@@ -1104,7 +1103,6 @@ pub async fn remove_paired(hub: &Arc<Hub>, machine: MachineId) -> Result<()> {
         cleared,
     )
     .await?;
-    hub.computer_gone(machine).await?;
     tracing::info!(machine = %m.name, "removed a paired machine");
     Ok(())
 }

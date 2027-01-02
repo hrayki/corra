@@ -228,7 +228,7 @@ mod tests {
             json!({ "action": "accept", "content": { "city": "Oslo", "guests": 4, "when": "pm", "pets": false } })
         );
         assert_eq!(
-            form.reply(&RequestResponse::CANCELLED),
+            form.reply(&RequestResponse::Cancelled),
             json!({ "action": "cancel" })
         );
     }

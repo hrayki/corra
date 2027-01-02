@@ -131,7 +131,7 @@ pub(super) fn on_replied(ctx: &SessionCtx, st: &mut State, data: &Value) {
         return;
     }
     let response = if data["reply"] == "reject" {
-        RequestResponse::CANCELLED
+        RequestResponse::Cancelled
     } else {
         RequestResponse::Allow { always: false }
     };
@@ -174,7 +174,7 @@ pub(super) async fn answer(
                     let said = said.unwrap_or_else(|| "The user declined this.".into());
                     json!({ "decision": "reject", "message": said })
                 }
-                RequestResponse::Answers { .. } | RequestResponse::Cancelled { .. } => {
+                RequestResponse::Answers { .. } | RequestResponse::Cancelled => {
                     json!({ "decision": "reject", "message": "The request was cancelled." })
                 }
             };
@@ -194,7 +194,7 @@ pub(super) async fn answer(
                 }
                 RequestResponse::Allow { .. }
                 | RequestResponse::Deny { .. }
-                | RequestResponse::Cancelled { .. } => server.delete(&path, &[]).await,
+                | RequestResponse::Cancelled => server.delete(&path, &[]).await,
             };
             if let Err(e) = said {
                 let text = format!("{NAME} didn't take the answer: {e}");
@@ -217,7 +217,7 @@ pub(super) async fn cancel_all(ctx: &SessionCtx, st: &mut State) {
         st.asks.resolved(
             &ctx.out,
             &id,
-            RequestResponse::CANCELLED,
+            RequestResponse::Cancelled,
             st.turns.is_open(),
         );
     }
@@ -286,7 +286,7 @@ pub(super) fn on_form_over(ctx: &SessionCtx, st: &mut State, data: &Value) {
     if let Some(id) = data["id"].as_str()
         && st.asks.take(id).is_some()
     {
-        resolved(ctx, st, id, RequestResponse::CANCELLED);
+        resolved(ctx, st, id, RequestResponse::Cancelled);
     }
 }
 

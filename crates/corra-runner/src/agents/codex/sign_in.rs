@@ -122,12 +122,12 @@ pub async fn in_the_thread(
                     NoticeLevel::Warning,
                     format!("Nobody signed in to {label} in time. Send your message again for a new code."),
                 );
-                Ended::Given(RequestResponse::CANCELLED)
+                Ended::Given(RequestResponse::Cancelled)
             }
         };
         let response = match &ended {
             Ended::SignedIn => RequestResponse::Allow { always: false },
-            Ended::Failed(_) => RequestResponse::CANCELLED,
+            Ended::Failed(_) => RequestResponse::Cancelled,
             Ended::Given(response) => response.clone(),
         };
         ctx.out.event(Event::RequestResolved {
@@ -190,7 +190,7 @@ async fn waited(
         };
         match cmd {
             None | Some(SessionCmd::Interrupt | SessionCmd::Stop) => {
-                return Ok(Ended::Given(RequestResponse::CANCELLED));
+                return Ok(Ended::Given(RequestResponse::Cancelled));
             }
             Some(SessionCmd::Respond {
                 request: r,

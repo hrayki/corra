@@ -26,7 +26,7 @@ mod titles;
 mod window;
 
 pub(crate) use landing::Landing;
-pub use landing::{Approved, UploadTarget};
+pub use landing::UploadTarget;
 use messages::Accepted;
 pub use messages::Delivery;
 pub use stopping::Press;
@@ -210,7 +210,7 @@ impl Hub {
         let found = self
             .db
             .read(move |c| {
-                c.prepare("SELECT id, thread, input, at, approved FROM deliveries ORDER BY rowid")?
+                c.prepare("SELECT id, thread, input, at FROM deliveries ORDER BY rowid")?
                     .query_map([], |r| {
                         Ok((
                             r.get(0)?,
@@ -218,10 +218,6 @@ impl Hub {
                                 thread: uuid(r.get(1)?),
                                 input: from_json(2, r.get(2)?)?,
                                 at: r.get(3)?,
-                                approved: r
-                                    .get::<_, Option<String>>(4)?
-                                    .map(|s| from_json(4, s))
-                                    .transpose()?,
                             },
                         ))
                     })?
@@ -573,7 +569,6 @@ impl Hub {
         let initial = Delivery {
             thread: t.id,
             input,
-            approved: None,
             at: t.created_at,
         };
         let t = self.admit_with(t, fresh, Some(initial), key, false).await?;
@@ -608,6 +603,9 @@ impl Hub {
             .project(n.project)
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
+        if p.trusted && n.started_by.is_some() {
+            bail!("only the user can make a manager");
+        }
         let cwd = match n.cwd {
             Cwd::Picked(c) if !c.trim().is_empty() => c.trim().to_string(),
             Cwd::Picked(_) | Cwd::Project => Self::project_cwd(&p),
@@ -694,7 +692,7 @@ impl Hub {
             None => {
                 t.machine = t.machine.or(p.default_machine);
                 if let Some(m) = t.machine {
-                    self.keep_apart(p.id, p.trusted, m).await?;
+                    self.keep_apart(p.trusted, m).await?;
                 }
                 Ok(None)
             }
@@ -736,7 +734,6 @@ impl Hub {
                 initial
                     .filter(|d| !d.input.is_empty())
                     .map(|d| {
-                        super::access::note_user_wrote(tx, d.thread)?;
                         let id = d.thread.to_string();
                         d.accept(tx, Some(id), false, waits_for.is_some(), waits_for, true)
                     })
@@ -775,19 +772,13 @@ impl Hub {
         Ok(t)
     }
 
-    pub async fn start_thread(
-        self: &Arc<Self>,
-        t: &Thread,
-        input: Vec<InputPart>,
-        approved: Option<Approved>,
-    ) -> Result<()> {
+    pub async fn start_thread(self: &Arc<Self>, t: &Thread, input: Vec<InputPart>) -> Result<()> {
         let thread = t.id;
         let _guard = lock_of(&self.sends, thread).await;
         let waits_for = self.offline_computer(thread).await?.map(|m| m.id);
         let d = Delivery {
             thread,
             input,
-            approved,
             at: now_ms(),
         };
         let saved = self
@@ -1051,14 +1042,14 @@ impl Hub {
             .map(|_| ())
     }
 
-    pub async fn send_checked(
+    pub async fn send_from(
         self: &Arc<Self>,
+        from: ThreadId,
         thread: ThreadId,
         input: Vec<InputPart>,
         queue: bool,
-        approved: Option<Approved>,
     ) -> Result<()> {
-        self.send_inner(thread, input, None, queue, None, By::Thread(approved))
+        self.send_inner(thread, input, None, queue, None, By::Thread(from))
             .await
             .map(|_| ())
     }
@@ -1083,10 +1074,7 @@ impl Hub {
         client_id: Option<String>,
         by: By,
     ) -> futures_util::future::BoxFuture<'_, Result<bool>> {
-        let (by_thread, approved) = match &by {
-            By::User | By::Hub { .. } | By::Reminder(..) => (false, None),
-            By::Thread(approved) => (true, approved.clone()),
-        };
+        let by_thread = matches!(by, By::Thread(_));
         let by_hub = matches!(by, By::Hub { .. } | By::Reminder(..));
         Box::pin(async move {
             let _guard = lock_of(&self.sends, thread).await;
@@ -1118,22 +1106,25 @@ impl Hub {
                 thread,
                 input,
                 at: now_ms(),
-                approved,
             };
             let saved = self
                 .db
-                .write(move |tx| -> rusqlite::Result<_> {
+                .write(move |tx| -> Result<_> {
+                    if let By::Thread(from) = by {
+                        super::exchanges::count(tx, from, thread)?;
+                    }
                     if let By::Reminder(id, note) = &by {
                         if !crate::reminders::take(tx, id)? {
                             return Ok(None);
                         }
-                        note.keep(tx, super::notes::When::Now)?;
+                        note.keep(tx)?;
                     }
                     if let Some(id) = client_id.as_ref().filter(|_| by_hub) {
                         super::notes::sent(tx, id)?;
                     }
-                    d.accept(tx, client_id, by_thread, hold, waits_for, for_this_turn)
-                        .map(Some)
+                    let saved =
+                        d.accept(tx, client_id, by_thread, hold, waits_for, for_this_turn)?;
+                    Ok(Some(saved))
                 })
                 .await?;
             let catch_up = matches!(&saved, Some(Accepted::Queued))
@@ -1380,9 +1371,7 @@ impl Hub {
 
     async fn deliver_claimed(self: &Arc<Self>, id: String, d: Delivery) -> Result<bool> {
         let thread = d.thread;
-        let r = self
-            .deliver_now(thread, d.input, id.clone(), d.approved)
-            .await;
+        let r = self.deliver_now(thread, d.input, id.clone()).await;
         if let Err(e) = &r
             && self.waits_for_its_machine(thread, e).await
             && self.pending_delivery(&id).await?
@@ -1538,10 +1527,9 @@ impl Hub {
     fn machine_for_delivery(
         self: Arc<Self>,
         mut t: Thread,
-        approved: Option<Approved>,
     ) -> tokio::task::JoinHandle<Result<(Thread, MachineId)>> {
         tokio::spawn(async move {
-            let machine = self.ensure_machine(&mut t, approved.as_ref()).await?;
+            let machine = self.ensure_machine(&mut t).await?;
             self.current_runner(machine, t.project, Some(t.agent))
                 .await?;
             Ok((t, machine))
@@ -1553,7 +1541,6 @@ impl Hub {
         thread: ThreadId,
         input: Vec<InputPart>,
         delivery: String,
-        approved: Option<Approved>,
     ) -> Result<bool> {
         let guard = lock_of(&self.sends, thread).await;
         if !self.still_delivering(thread, &delivery).await?
@@ -1597,7 +1584,7 @@ impl Hub {
             self.set_thread_status(thread, ThreadStatus::Starting)
                 .await?;
         }
-        let ready = self.clone().machine_for_delivery(t, approved);
+        let ready = self.clone().machine_for_delivery(t);
         let Some(ready) = self.unless_taken_back(thread, &delivery, ready).await? else {
             return Ok(false);
         };
@@ -1608,11 +1595,6 @@ impl Hub {
             return Ok(false);
         };
         let input = input?;
-        let note = self.note(&delivery).await?;
-        let input = match self.place_access(thread, machine, note.as_ref()).await? {
-            Some(text) => vec![InputPart::Text { text }],
-            None => input,
-        };
         if left_open.is_some()
             && self.session_on(machine, thread) == Session::Gone
             && self.db.open_turn(thread).await? == left_open
@@ -1710,14 +1692,10 @@ impl Hub {
             .thread(thread)
             .await?
             .is_some_and(|t| t.settled_at.is_none() && t.hidden_at.is_none());
-        if self.note_stands(&note).await? && (note.reopens || open) {
+        if note.reopens || open {
             return Ok(true);
         }
-        if open {
-            self.drop_note(&note.id).await?;
-        } else {
-            self.hold_note(&note.id).await?;
-        }
+        self.hold_note(&note.id).await?;
         let id = delivery.to_string();
         self.db
             .write(move |c| c.execute("DELETE FROM deliveries WHERE id = ?1", [id]))
@@ -1871,11 +1849,6 @@ impl Hub {
         self.publish_thread(t.id).await;
         let settled = changed("settled") && c.settled == Some(true);
         let trashed = changed("hidden") && c.hidden == Some(true);
-        if (settled || trashed)
-            && let Err(e) = self.drop_access(thread).await
-        {
-            tracing::warn!(%thread, "couldn't end the thread's access: {e:#}");
-        }
         if settled {
             self.close_term(t);
             let hub = self.clone();
@@ -2005,7 +1978,7 @@ impl Hub {
         {
             self.wait_for_sleep(m).await;
         }
-        let m = self.ensure_machine(&mut t, None).await?;
+        let m = self.ensure_machine(&mut t).await?;
         self.touch_machine(m);
         Ok(m)
     }
@@ -2084,7 +2057,7 @@ impl Hub {
         if gone.iter().any(|n| n.worktree.is_some()) {
             crate::worktrees::tidy_soon(self, now);
         }
-        Ok(())
+        self.drop_empty_home(t.project).await
     }
 
     pub(crate) async fn remove_worktree(
@@ -2110,7 +2083,6 @@ impl Hub {
 
     async fn discard_thread_at(self: &Arc<Self>, t: &Thread, at: Option<Hlc>) -> Result<()> {
         crate::reminders::clear_thread(self, t.id).await;
-        self.drop_access(t.id).await?;
         self.stop_live(t);
         self.close_term(t);
         crate::lifecycle::retire_thread_ephemeral(self, t.id).await;
@@ -2137,8 +2109,10 @@ impl Hub {
             .filter(|t| t.nested && t.settled_at.is_none() && t.hidden_at.is_none())
             .filter_map(|t| t.started_by)
             .collect();
+        let homes = self.homes().await?;
         for t in all {
-            if t.hidden_at.is_some()
+            if homes.contains(&t.project)
+                || t.hidden_at.is_some()
                 || t.settled_at.is_some()
                 || t.pinned_at.is_some()
                 || t.status != ThreadStatus::Idle
@@ -2165,9 +2139,6 @@ impl Hub {
             {
                 self.close_term(&t);
                 self.publish_thread(t.id).await;
-                if let Some(hub) = self.me() {
-                    hub.drop_access(t.id).await?;
-                }
                 n += 1;
             }
         }
@@ -2298,9 +2269,8 @@ impl Hub {
             anchor,
             since,
         } = from;
-        self.keep_visit_limits(thread, fork).await?;
         self.db.copy_events(thread, fork, seq).await?;
-        self.leave_access_behind(fork).await?;
+        self.cancel_requests_left_open(fork).await?;
         self.db.write(move |c| -> rusqlite::Result<()> {
             let changed = c.execute(
                 "UPDATE threads SET fork_session = ?2, fork_message = ?3, fork_thread = ?4 WHERE id = ?1",
@@ -2369,7 +2339,7 @@ impl Hub {
         let mut t = t;
         let machine = match t.machine {
             Some(m) if self.runner_connected(m) => m,
-            _ => self.ensure_machine(&mut t, None).await?,
+            _ => self.ensure_machine(&mut t).await?,
         };
         let guard = lock_of(&self.sends, thread).await;
         self.refuse_while_busy(thread).await?;
@@ -2399,7 +2369,7 @@ impl Hub {
             }
         }
         drop(guard);
-        self.rewound_access(thread).await?;
+        self.cancel_requests_left_open(thread).await?;
         self.publish_thread(thread).await;
         self.forget_context(thread).await;
         self.publish(Outbound::All(HubToApp::Reset { thread }));

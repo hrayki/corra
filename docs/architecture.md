@@ -242,9 +242,9 @@ click's note took the place of, is in the corner, above what stands at the botto
 sidebar's last rows say where they are with `ref={atBottom}` (`bottom.ts`). One with an Undo stays 8 seconds and also
 answers to Ctrl+Z.
 
-A thread in the trash can be read, forked, renamed and restored, and its agent stopped, but takes no messages or answers.
-The hub ends its access at once, and lets go of its reminders, terminal and temporary machine 15 seconds later
-(`let_go_of_trashed`), so an Undo finds them there.
+A thread in the trash can be read, forked, renamed and restored, and its agent stopped, but takes no messages or
+answers. The hub lets go of its reminders, terminal and temporary machine 15 seconds later (`let_go_of_trashed`), so an
+Undo finds them there.
 
 ## Machines
 
@@ -629,10 +629,9 @@ Updates below describes.
 ## Keys and permissions
 
 Machines aren't trusted: their agents run whatever a model decides, on code and pages from anywhere. So the hub keeps
-the keys, and a machine holds only the keys its agents need, its project's env vars, what the user allowed one of its
-threads for a while, and its own hub token. That token reaches only its own threads, its project's repos and any repo
-the user allowed one of its threads. Whoever has the access key has the hub.
-Settings lists every signed-in device, and signing one out ends it at once.
+the keys, and a machine holds only the keys its agents need, its project's env vars and its own hub token. That token
+reaches only its own threads. Whoever has the access key has the hub. Settings lists every signed-in device, and signing
+one out ends it at once.
 
 An env var is saved once in Settings with a label, the variable it sets and a value that's never read back, then
 attached to the projects that use it. Every open app gets the new list when one is saved or removed, whether in Settings
@@ -689,15 +688,15 @@ turn. `older_git.rs` can go once no machine runs such a runner.
 Hub, runner and launcher TLS connections prefer post-quantum key exchange (`X25519MLKEM768`) with `X25519` fallback.
 
 Beside the harness's own tools, agents get Corra's over MCP: `github.checks`, which can wake the thread once CI is done,
-`github.repo.create`, which adds the new repo to the thread's project at once, `secret.request`, `access.request`,
-`files.download`, `files.show`, the thread tools, one-shot reminders (`reminders.set`, `reminders.list`,
-`reminders.cancel`), `usage.limits`, which reads the same limit windows as the sidebar's usage popover for the thread's
-agent or every agent, and Exa web search tools when `exa.api_key` is saved in Settings. The hub asks Exa for its list of
-tools hourly, beside the messages that need it, and keeps the last one while Exa doesn't answer, so a slow Exa holds up
-only the first message after a start or a new key. A requested secret goes straight to the machine, which keeps it a day
-in the asking thread's folder in `~/.corra/secrets/`; the hub never stores it. The hub checks each call against the
-tool's own schema (`tool_input.rs`): it refuses a field the tool doesn't have, a wrong type or a value that isn't on
-offer, and reads a number or `true` sent as text as what it is.
+`github.repo.create`, which adds the new repo to the thread's project at once, `secret.request`, `files.download`,
+`files.show`, the thread tools, one-shot reminders (`reminders.set`, `reminders.list`, `reminders.cancel`),
+`usage.limits`, which reads the same limit windows as the sidebar's usage popover for the thread's agent or every agent,
+and Exa web search tools when `exa.api_key` is saved in Settings. The hub asks Exa for its list of tools hourly, beside
+the messages that need it, and keeps the last one while Exa doesn't answer, so a slow Exa holds up only the first
+message after a start or a new key. A requested secret goes straight to the machine, which keeps it a day in the asking
+thread's folder in `~/.corra/secrets/`; the hub never stores it. The hub checks each call against the tool's own schema
+(`tool_input.rs`): it refuses a field the tool doesn't have, a wrong type or a value that isn't on offer, and reads a
+number or `true` sent as text as what it is.
 
 OpenCode asks which service may search the web before its first search on a machine, apart from its permissions. The
 runner answers "any" for it, and a service named in the user's own OpenCode config isn't asked about.
@@ -728,6 +727,20 @@ same command, files or tool until the session ends, since OpenCode's own "always
 agents that speak ACP never get it: their "always" means remember, not this session. **Allow once** never picks that
 option, and neither does an approval that a bypass mode answers.
 
+A press that grants something counts only once the card has been in view and still for a second before the press began,
+by pointer or by key: `RequestCard` in `web/src/ui/Requests.tsx` has it from `web/src/lib/still.ts`. Until then that
+button is pale. Deny works at once. While a waiting card is in view, the thread doesn't follow its newest line, so the
+card stays where it is while the agent writes.
+
+A machine can't speak for the hub. The hub drops a request or an answer from a machine that carries one of the hub's ids
+or one of its actions, and takes only what a machine can know from its status messages. It passes a thread's status on
+at most four times a second, the newest last.
+
+What the hub tells an agent is a note (`hub/notes.rs`), saved in `hub_notes` in the same transaction as what it tells
+of, so after a crash either both hold or neither, and a note that wasn't sent is sent then. Stopping a thread or
+removing its computer doesn't hand the hub's notes back as the user's text: the next turn hears them. A note read in a
+turn that was cut short is kept until the next turn starts, since the agent may still say it never saw it.
+
 A thread shows the permission mode its agent is really in. Claude Code answers each change of mode with the one now on
 and says when its mode changes by itself, as when a plan is approved, and the runner passes that on. When it refuses a
 mode, the thread goes back to the one it's in, with a notice that says why. Claude Code takes Bypass permissions in a
@@ -753,103 +766,6 @@ All a page can tell the app is its height, capped at 640 px, and that Escape was
 while you type elsewhere is stopped. A copy on a computer whose runner is older than `RUNNER_API` 8 holds a download
 card instead.
 
-### Access for a while
-
-An agent that lacks something calls `access.request`: a saved env var or a paired computer, up to 5 on one card, for 1
-to 24 hours (2 unless it says). The user allows it for that long, always for the project, or not at all. Every thread
-has the tool but a manager's. The code is `crates/corra-hub/src/access.rs` (the tool and its words), `hub/access.rs`
-(who may use what) and `hub/notes.rs` (what the agent is told).
-
-The card is about what no project the agent can reach has. It isn't a wall between projects: an agent in an ordinary
-project can start threads in other ordinary projects without asking, and those threads have their projects' env vars. To
-keep a key from an agent, attach it to no ordinary project.
-
-**Asking.** The hub looks every name up before it asks. A wrong one is refused with at most three close names of the
-same kind. The request waits in `approvals` and holds nothing up: the thread keeps its real status, takes messages and
-turns, settles and compacts as if there were no card, and shows Asks for access only while it is idle. The card outlives
-its turn, a restart and a lost runner. A thread has at most 5 waiting. Asking again for something waiting, or allowed
-for about as long as asked (a quarter of the hours less, at most half an hour), returns that request; asking for longer
-opens a new card, and allowing it ends the shorter one. A settled or trashed thread can't ask, and its cards are
-cancelled.
-
-**A no holds.** Refusing a card refuses each thing on it, and End now counts as a no. It belongs to the project, and to
-the family of the thread that asked: the one that started it, the ones it started, and so on up and down, in whatever
-project. In all of them the hub cancels every waiting card that holds one of those things and refuses to ask for them
-again. Writing in the thread the user said no in lifts it for all; writing in another thread, or starting one with a
-message, lifts it there. Notes and messages from other threads lift nothing, and the no outlives its thread. Access that
-was already allowed to another thread stays until it ends.
-
-**What the card shows is what the hub does.**
-
-- Only an app answers, and with its answer it sends back all the card showed. The hub compares that with the stored
-  request and refuses any difference, so an app that can't show the card can't answer it.
-- A press that grants something counts only once the card has been in view and still for a second before the press
-  began, and every name it asks for has been on screen for half a second. This goes for every card that asks for a yes,
-  by pointer or by key: `RequestCard` in `web/src/ui/Requests.tsx` has it from `web/src/lib/still.ts`. Until then that
-  button is pale, and pressing it scrolls to the first name not seen yet. When the list doesn't fit in the view with the
-  buttons, a line above them names it again. What grants nothing works at once: No, Back, End now, and Always, which
-  asks once more and names what is attached to which project.
-- While a waiting card is in view, the thread doesn't follow its newest line, so the card stays where it is while the
-  agent writes.
-- A machine can't draw on it. The hub drops a request or an answer from a machine that carries one of the hub's ids or
-  one of its actions, takes only what a machine can know from its status messages, and builds the list of cards from its
-  own database. It passes a thread's status on at most four times a second, the newest last.
-- When an env var's label or variable, or a computer's name, changed since the thread asked, the card is cancelled.
-- The agent's reason is one line of letters, digits, spaces and everyday punctuation, with an apostrophe only inside a
-  word. Anything else becomes a space, so nothing in it can pass for the quotation marks the card puts around it.
-
-**What is allowed** is a row in `access_grants`, tied to the thread that asked. The hub reads that row, its end and
-whether the thread is settled at every use. Forks and threads the thread starts don't have it.
-
-| | The thread can | It can't |
-| --- | --- | --- |
-| Env var | read it from `~/.corra/access/<id>.env`, mode `0600`, with `( . FILE && command )` | |
-| Computer | start threads there, and message, stop and read the ones it started there under this access | message or stop any other thread there, start one in a manager project, follow, settle, or touch files |
-
-The hub sends values to the runner before each message to the thread, so a running turn gets them without a restart, and
-they are never in the thread or a log. The agent hears of a file only once it is there; when it can't be placed, because
-the runner is too old or the disk is full, the message says so and another follows when it is. Asking again places it
-again before the hub names it.
-
-A thread started on a lent computer runs in its agent's mode that asks first, whatever the asking thread's mode, and an
-agent without one is refused. Such a mode still reads without asking: the agent can read every file the user can and
-tell the asking thread, and the card says so. It starts in an empty folder of its own, `~/.corra/visits/<thread>`. For
-Corra's tools it counts as a visitor there: it can't start, message or stop threads on that computer, nor touch their
-files. While the access lasts only the asking thread can read it with `threads.read`, `threads.search` and
-`threads.list`; other threads can't, except those that live on that computer and managers' threads. When the access ends
-the thread stays, but it reaches no other thread anywhere, and the asking thread neither hears from it nor can read it.
-A fork of it has the same limits.
-
-**It ends** when its time is up; when the user presses End now, on the card or behind the key under the message box;
-when the env var is removed or gets another label, variable or value, before the new one is saved; when the computer is
-removed, or the one the thread runs on; and when the thread is settled, trashed, deleted or rewound. The hub refuses
-from then on and tells the runner to delete the file, also when it was being placed at that moment or the thread has
-moved to another machine. A computer is removed once it has deleted its files and stopped its agents, or after 10
-seconds. A machine that was away gets the list of files that still hold when it reconnects, and deletes the others
-before it takes a message; one the hub no longer knows deletes them all. The runner also deletes a file by itself: it
-gets the time left, not a clock time, and counts it on a clock that runs on during sleep and that nobody can set. After
-a reboot it deletes them all.
-
-**Always for this project** attaches the env vars as the project page does. A running turn gets them in a file until it
-ends, or until the project loses one of them. It isn't offered for a computer, or when the project has another env var
-for the variable.
-
-**Telling the agent.** An answer or an end, what it changes, the event in the thread and the note to the agent are one
-transaction, so after a crash or a failed write either all of it holds or none, and a note that wasn't sent is sent
-then. An answer wakes an idle thread. That access ended is told in the running turn, or else in the next one, and never
-by a compaction. Stopping a thread or removing its computer doesn't hand the hub's notes back as the user's text: the
-next turn hears them. None of these notes reopens a settled thread, and "allowed" is dropped when the access is over
-before it was told. A note read in a turn that was cut short is kept until the next turn starts, since the agent may
-still say it never saw it, before or after that turn's end.
-
-**Restoring a backup** could bring ended access back. With a bucket, the lease counts how often access has ended and is
-renewed at once when it does, and a hub whose database counted fewer ends all of it when it starts. With a volume the
-hub can't tell: after restoring one, end what is still allowed. No access lasts over 24 hours.
-
-**What this doesn't stop.** It guards against accidents, not against a hijacked agent. An agent can copy a key while it
-has it. On one machine every thread runs as the same user, so any of them, a fork too, can read the file. Replace a key
-you no longer trust an agent with.
-
 ### Env vars an agent saves
 
 A normal agent keeps an env var for its own project with `env.set`: a name and a file on its machine, such as the one
@@ -862,43 +778,81 @@ so a name that decides which programs start, what they load or where they connec
 anything else that starts with `ANTHROPIC_`, `CODEX_` or `CORRA_`, since it could change the account every agent in the
 project uses.
 
-### Manager projects
+### Managers
 
-A manager project is trusted with nearly everything the hub holds: its threads get the tools that manage Corra (projects
-and their setup, machines, env vars, the shared agent settings, and threads in every project). Its cloud machine gets
-the agent logins like any other project's, but never a cloud key or the Exa key. Its `env.*` tools never show a value
-and take a new one only from a file on the machine, so no key is written in a thread. A session gets the values of the
-env vars attached to its project, so a manager can read any saved env var by attaching it to a project. Threads of other
-projects don't get these tools. Only the app can turn it on. Its `machines.sleep` and `machines.wake` call the hub
-functions behind Sleep now and Wake on the project page, and `machines.list` adds what the hub saw of each machine in
-the last hour: when its runner connected, how often the connection dropped and the last error, which the hub keeps in
-memory only. `machines.list` and `projects.list` also report the temporary-machine limits and how many temporary
-machines are in use, per project and in total.
+A manager is a thread that can do everything in Corra, in every project: the tools that manage it (projects and their
+setup, machines, env vars, the shared agent settings, renting servers), every thread, and files on any machine. There
+can be many. Only an app makes one (`create_manager`), turns a thread into one (`make_manager`) or turns one back
+(`end_manager`); no tool can, and a thread started by any thread is a normal one.
 
-The boundary is the machine: every agent on a machine runs as the same Unix user, so any process there can read what
-another can, including each session's MCP socket in `~/.corra/mcp/`. A thread is open while it is neither settled nor in
-the trash, or while a turn of it still runs. On any machine but a paired computer, manager threads and other projects'
-threads never run together: the hub refuses to start, resume, reopen or place a thread on a machine that has an open
-thread of the other kind, and to flip a project's manager switch while that would put both kinds on one machine. Paired
-computers run as the user, with the user's own logins. So a thread of a project that isn't a manager can't start,
-message, stop, follow, settle or reopen a manager project's thread, or a thread that runs on a paired computer or on a
-manager project's machine, and can't start a thread that lands on one, unless that machine is its own or a computer the
-user allowed it. One rule in `crates/corra-hub/src/hub/threads/landing.rs` says where work lands, and both this check
-and the delivery use it: a thread's machine while it exists (a fresh one only until its time runs out), otherwise its
-project's machine. A project's own machine is checked together with the project's others, since a message that finds it
-dead goes on to them. A message or start from another thread carries the machines its check approved, kept with it while
-it's queued or on its way, and the hub refuses it rather than run it anywhere else, such as when a fresh machine runs
-out of time in between; the user's messages and a thread's own turns follow the thread as above. It can still list and
-read every thread.
+**A manager's home.** A thread is a manager when its project is a *home*: a row in `projects` with `trusted` set, made
+with the first manager that runs there and deleted, with its machine, when the last one leaves
+(`crates/corra-hub/src/hub/managers.rs`). The home gives managers what a project gives its threads, by the same code: a
+machine with its size and sleep, env vars, rules, a setup script and usage. Managers on one machine share one home, so
+they share those too. `ManagerPlace` says where a manager goes: `new` makes a home with its own cloud machine, `shared`
+joins a home that's there, and `computer` makes one on a paired computer. An app changes a home with `update_project`,
+and a manager with `projects.save`. Apps get homes in the list of projects, marked `trusted`. Everything else that takes
+a project refuses a home: starting or moving a thread there, deleting it, and bringing sessions in.
+
+**What a normal thread reaches.** One function answers it for every thread tool, `check_reach` in `manage.rs`:
+
+| | Its own project's threads | Other projects' threads | Managers |
+| --- | --- | --- | --- |
+| List, read, search | yes | yes | no; `threads.list` gives their names and ids |
+| Message | yes | no | yes |
+| Stop, follow, settle, rename, pin, files | yes | no | no |
+
+It can start threads in its own project, and can't move one to another. A thread of its project that runs on a machine
+that isn't the project's, nor its own, such as a paired computer, is out of its reach as well (`within`), so a cloud
+machine never leads to the user's computer. `readable` lists the threads for `threads.list`, `threads.read` and
+`threads.search`, and a search looks at nothing else, so no other thread shows in its results, order or page count.
+
+**The machine is the boundary.** Every agent on a machine runs as the same Unix user, so any process there can read what
+another can, including each session's MCP socket in `~/.corra/mcp/`. So no normal thread ever runs on a home's cloud
+machine, and no manager on another: `keep_apart` checks who owns the machine when a thread starts, is forked, reopens,
+moves or gets a new machine, and when a project is pointed at one. A paired computer is the exception. It runs as the
+user, and a manager there shares it with whatever else runs there.
+
+**Becoming a manager and back.** The thread moves to its home as it would to another project, and keeps its history. It
+stops being nested, and the threads under it stay where they are. In the same transaction the hub cuts every follow and
+wait that the new rules don't allow, and tells the threads that lose one (`out_of_reach` in `hub/news.rs`). What the
+thread said before stays on the disk of its old machine, in the agent's own session files. Once it's a normal thread
+again, every thread can read all of it.
+
+**Messages.** A message to a manager does what it does for any thread: an idle one starts a turn, a sleeping machine
+wakes first, a working one reads it at its next step (after its turn with `queue`), one on a computer that's offline
+gets it when that's back, and a settled one reopens. It names the thread that sent it, so the manager can answer with
+`threads.send`. A note about a followed or awaited thread of another project carries its status only, so nothing said in
+one project reaches a manager unasked.
+
+**Two agents can't wake each other for ever.** A thread can't follow in a circle, so every loop has a message in it.
+`exchanges` counts the messages two threads sent each other, in both directions, since the user last wrote to either. At
+100 the hub refuses the next one and tells the agent to say where things stand and end its turn (`hub/exchanges.rs`).
+
+An idle manager never settles by itself. Its cloud machine gets the agent logins like any other, but never a cloud key
+or the Exa key. Its `env.*` tools never show a value and take a new one only from a file on the machine, so no key is
+written in a thread. A session gets the values of the env vars of its project, so a manager can read any saved env var
+by attaching it. Its `machines.sleep` and `machines.wake` call the hub functions behind Sleep now and Wake on the
+project page, and `machines.list` adds what the hub saw of each machine in the last hour: when its runner connected, how
+often the connection dropped and the last error, which the hub keeps in memory only. `machines.list` and `projects.list`
+also report the temporary-machine limits and how many temporary machines are in use, per project and in total.
+
+One rule in `crates/corra-hub/src/hub/threads/landing.rs` says where work lands, for the check and the delivery: a
+thread's machine while it exists (a fresh one only until its time runs out), otherwise its project's machine.
+
+Until database version 91 the switch was on a project, and a thread could ask the user to lend it an env var or a
+computer. The migration turned every such project into an ordinary one and ended what was lent; the old cards are
+notices in their threads now (`crates/corra-core/src/cards.rs`, for the hub and a computer's copy).
 
 Each thread's agent gets a few lines added to its system prompt. The runner says where it works: the project folder and
-any extra folders. The hub's `StartSpec.context` follows: whether its project is a manager project, whether `gh` and git
-have the hub's GitHub sign-in, the names of the env vars Corra sets, never their values, which machine it's on and
-whether that is the user's own computer, sleeps when idle or is deleted at a set time, and the project's repos when it
-has more than one. The shared rules from Settings › Agents come next, then the project's rules; Corra writes no
-`AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code gets them with `--append-system-prompt`, Antigravity
-through `_meta.antigravity.systemPrompt.append`, Grok Build through `_meta.rules` and, for a session it reopens, in that session's own files, Codex through `developerInstructions`, and OpenCode through an
-`instructions` file passed in `OPENCODE_CONFIG_CONTENT`, which joins the user's own config. A change to any of them
+any extra folders. The hub's `StartSpec.context` follows: its project, or that it's a manager, and what it may do,
+whether `gh` and git have the hub's GitHub sign-in, the names of the env vars Corra sets, never their values, which
+machine it's on and whether that is the user's own computer, sleeps when idle or is deleted at a set time, and the
+project's repos when it has more than one. The shared rules from Settings › Agents come next, then the project's rules;
+Corra writes no `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code gets them with
+`--append-system-prompt`, Antigravity through `_meta.antigravity.systemPrompt.append`, Grok Build through `_meta.rules`
+and, for a session it reopens, in that session's own files, Codex through `developerInstructions`, and OpenCode through
+an `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, which joins the user's own config. A change to any of them
 restarts an idle thread's agent on the same session at its next message. Claude Code would go on with the prompt it
 recorded at the session's first request until it compacts, also in a fork, so the runner starts it with
 `--system-prompt-snapshot off`, which needs Claude Code 2.1.257 or later. The prompt stays the same between turns and
@@ -1301,12 +1255,12 @@ is gone. A session last used longer ago than the auto-settle setting arrives set
 Claude Code sessions a program started (`entrypoint` starting with `sdk`), stay out. A history too big for one message
 loses its long outputs, then its oldest turns; the agent's own session keeps them.
 
-A thread can move to another project (`hub/threads/rehome.rs`), and its sub-threads go along. From its next message it runs
-where that project runs, in the project's folder, with its session restored from the hub; files that weren't pushed stay
-where they were. The hub refuses while it works or while its last turn isn't saved to the hub yet, and ends the access it
-was given. It closes an agent still open on the old machine and waits up to 12 seconds for its last save before the
-thread leaves, since a machine can't save a thread that isn't its own. `brought_from` keeps the repo of each thread
-brought in from a computer, so the others from it can move at the same time.
+A thread can move to another project (`hub/threads/rehome.rs`), and its sub-threads in the same project go along. From
+its next message it runs where that project runs, in the project's folder, with its session restored from the hub; files
+that weren't pushed stay where they were. The hub refuses while it works or while its last turn isn't saved to the hub
+yet. It closes an agent still open on the old machine and waits up to 12 seconds for its last save before the thread
+leaves, since a machine can't save a thread that isn't its own. `brought_from` keeps the repo of each thread brought in
+from a computer, so the others from it can move at the same time.
 
 Deleting a project deletes its settings and its cloud machine, never a thread. The hub stops what works, settles every
 thread of the project and what's nested under it, and saves their sessions before the machine goes, as with Delete
@@ -1527,12 +1481,13 @@ compact once a model call used that many; OpenCode 1 ignores the size. An agent 
 Settings are one typed row (`HubSettings` in `crates/corra-proto/src/app.rs`), cached in the hub and changed one field
 at a time.
 
-A thread can follow another in the same or another project: when the followed thread finishes, fails or waits, the
-follower gets a short message. Cross-project follow notes carry status only, without reply text. Each thread has one
-follower, and following can't go in a circle. A thread that loses one it followed to another is told, unless it's settled. A turn that ends with subagents still running is reported once they
-finish, even across a hub restart. `threads.change` settles, reopens, moves, renames or pins up to 200 threads in one
-call, like the app does: settling deletes a thread's fresh machine, and the caller stops hearing from it. It changes what
-it can and names each thread it couldn't change with the reason; a call for one thread fails with that reason instead.
+A thread can follow another in its project, and a manager can follow any: when the followed thread finishes, fails or
+waits, the follower gets a short message. Cross-project follow notes carry status only, without reply text. Each thread
+has one follower, and following can't go in a circle. A thread that loses one it followed to another is told, unless
+it's settled. A turn that ends with subagents still running is reported once they finish, even across a hub restart.
+`threads.change` settles, reopens, moves, renames or pins up to 200 threads in one call, like the app does: settling
+deletes a thread's fresh machine, and the caller stops hearing from it. It changes what it can and names each thread it
+couldn't change with the reason; a call for one thread fails with that reason instead.
 
 A note that a thread finished carries its last message up to 8,000 characters; a longer one ends with a line saying
 where it was cut and how to read the rest. A turn that ran the agent's compact command sends no note. `threads.read`
@@ -1543,23 +1498,20 @@ meanwhile, and tool calls without their output. The last steps come by themselve
 one is still running. A turn that never recorded its end, because its machine stopped mid-turn, reads as unfinished
 once the thread is idle.
 
-The thread tools reach every project: any thread can list and read any thread, and start, message, stop, follow or
-change threads in other projects, within the limits on manager projects and machines above. `threads.list` lists open
-threads, or settled ones on request, latest activity first and 30 to a page. A nested thread isn't listed: the thread
-that started it carries how many it has and how many work, wait or failed, and `started_by` lists them. `projects.list`
-names each project and where it runs, and gives all its settings when asked for one. Every form of `threads.start`
-passes the same two checks, `manage::may_start` for who may start where and the hub's `admit_thread`, which keeps
-manager threads and other projects' threads apart, before the hub keeps a new thread; an imported session and a fork
-pass `admit_thread` too. `threads.search` finds what was said in any thread the caller may read. It answers with one
-short line for each match, two for a thread, since long excerpts cost an agent more than opening the thread it wants.
-An id whose last six characters match another readable thread's is given in full.
-`said_by` keeps to what the user, agents or other threads said, and `thread` searches one thread, `me` for what a
-compaction dropped. `readable` in `manage.rs` lists those threads for both `threads.read` and `threads.search`, and a
-search looks at nothing else, so no other thread shows in its results, order or page count.
+Which threads each tool reaches is under Managers above. `threads.list` lists open threads, or settled ones on request,
+latest activity first and 30 to a page. A nested thread isn't listed: the thread that started it carries how many it has
+and how many work, wait or failed, and `started_by` lists them. `projects.list` names each project and where it runs,
+and gives all its settings when asked for one. Every form of `threads.start` passes the same two checks, `place` in
+`manage/start.rs` for who may start where and the hub's `admit_thread`, which keeps managers and other threads apart,
+before the hub keeps a new thread; an imported session and a fork pass `admit_thread` too. `threads.search` finds what
+was said in any thread the caller may read. It answers with one short line for each match, two for a thread, since long
+excerpts cost an agent more than opening the thread it wants. An id whose last six characters match another readable
+thread's is given in full. `said_by` keeps to what the user, agents or other threads said, and `thread` searches one
+thread, `me` for what a compaction dropped.
 
-`files.list` and `files.fetch` reach the machine of any thread the caller may control, under the same rules as
-`threads.send`. They call the hub functions the app's Files panel and download button call: `list_dir` lists a folder,
-of which `files.list`, which wakes the machine first, shows the first 500 entries and counts the rest, and `files.fetch` starts a download as the app's
+`files.list` and `files.fetch` reach the machine of any thread the caller may stop or change. They call the hub
+functions the app's Files panel and download button call: `list_dir` lists a folder, of which `files.list`, which wakes
+the machine first, shows the first 500 entries and counts the rest, and `files.fetch` starts a download as the app's
 button does and streams the file, or a folder as a zip, from that machine through the hub into the caller's
 `~/.corra/uploads/<thread>/`, never holding it whole. A download wakes the thread's machine if it sleeps, or waits for
 it while it starts, and waits until the machine starts sending before the app gets its one-time link, so a missing file
@@ -1570,26 +1522,26 @@ does any other. Claude's stream records it in the tool call's result; for ACP ag
 runner adds it to the tool call's event when the call completes, so the hub counts it either way.
 
 `threads.start` starts one thread, or up to 12 at once that work in parallel, each with any agent, model and effort. A
-new thread works in the caller's folder when it runs on the caller's machine in the caller's project, and otherwise in
-its project's folder on that project's machine; it can instead get its own git worktree of each repo in the caller's
-folder, on the branch `corra/<id>` under `~/.corra/worktrees/` on the caller's machine, so the caller's working copy
-stays as it was, or run on a fresh temporary machine. A worktree starts from the upstream commit the repo last fetched
-when the caller's branch is only behind it, and from the caller's last commit otherwise. By default a new thread is an
-ordinary thread in the sidebar. Started with `under_me`, it nests under the thread that started it and stays there
-whichever of them is settled. Settling a thread settles what's nested under it, stopping what still works: the app asks
-first, and `threads.change` refuses. A thread nested under another can't nest threads under itself. The caller hears
-from what it started in one of three ways: from each thread as it finishes a turn or waits, by following it (the default
-for one thread); once, when every thread started in the call has ended its turn, or early when one fails (the default
-for several); or not at all. A thread started with others that starts a new turn after they all reported is reported on
-its own. The hub keeps who waits on which threads in its database, so a wait survives a restart. The end of a turn is
-saved in one transaction with a mark that nobody was told of it yet (`untold`), and what the waiting thread hears is
-saved as one of the hub's notes in one transaction with taking that mark away (`hub/news.rs`), so a hub that dies in
-between tells it once when it is back. A thread deleted before it ends counts as ended, and one the caller stops counts
-as stopped only once the stop reaches it. The hub's own compaction of an idle thread doesn't count as a turn, and a
-thread another thread follows or waits on doesn't notify you; the one that waits does. `threads.read` of a thread the
-caller started with its own worktree or fresh machine also shows its commits and the files it changed. Deleting a thread
-deletes the threads nested under it: the hub stops them and deletes their fresh machines, and removes each worktree that
-has no uncommitted changes, keeping its branch.
+new thread works in the caller's folder when it runs on the caller's machine in the caller's project, and otherwise, as
+for every thread a manager starts, in its project's folder on that project's machine; it can instead get its own git
+worktree of each repo in the caller's folder, on the branch `corra/<id>` under `~/.corra/worktrees/` on the caller's
+machine, so the caller's working copy stays as it was, or run on a fresh temporary machine. A worktree starts from the
+upstream commit the repo last fetched when the caller's branch is only behind it, and from the caller's last commit
+otherwise. By default a new thread is an ordinary thread in the sidebar. Started with `under_me`, it nests under the
+thread that started it and stays there whichever of them is settled. Settling a thread settles what's nested under it,
+stopping what still works: the app asks first, and `threads.change` refuses. A thread nested under another can't nest
+threads under itself. The caller hears from what it started in one of three ways: from each thread as it finishes a turn
+or waits, by following it (the default for one thread); once, when every thread started in the call has ended its turn,
+or early when one fails (the default for several); or not at all. A thread started with others that starts a new turn
+after they all reported is reported on its own. The hub keeps who waits on which threads in its database, so a wait
+survives a restart. The end of a turn is saved in one transaction with a mark that nobody was told of it yet (`untold`),
+and what the waiting thread hears is saved as one of the hub's notes in one transaction with taking that mark away
+(`hub/news.rs`), so a hub that dies in between tells it once when it is back. A thread deleted before it ends counts as
+ended, and one the caller stops counts as stopped only once the stop reaches it. The hub's own compaction of an idle
+thread doesn't count as a turn, and a thread another thread follows or waits on doesn't notify you; the one that waits
+does. `threads.read` of a thread the caller started with its own worktree or fresh machine also shows its commits and
+the files it changed. Deleting a thread deletes the threads nested under it: the hub stops them and deletes their fresh
+machines, and removes each worktree that has no uncommitted changes, keeping its branch.
 
 What's left of a worktree is cleaned up by a job per worktree in `worktree_chores` (`worktrees.rs`), which the hub does
 once its machine is connected, so a sleeping or offline machine is cleaned when it's back. Nothing waits for one: a round
@@ -1630,14 +1582,14 @@ sends; a thread with none counts from when it started.
 Closed, the sidebar is a strip with one tile per project, in the same order. A tile shows the most urgent state among
 its project's threads and opens a menu of them.
 
-The message box holds everything about the next message: files, permissions, borrowed access, how full the context is,
-the model and effort. Its context button opens the exact numbers with the thread's cost. The text has its own row above
-the buttons. Branch, line changes and pull request are in the thread's card.
-Resting the pointer on a thread in the sidebar opens a card with every detail and action. Its facts load first, so
-nothing in it moves, and asking for them never wakes a machine. With the sidebar closed or the thread in its own window,
-the chat's top left corner names the project, the thread and a machine that isn't awake, and the name opens the card.
-Where the chat is too narrow to leave its corners empty, its first lines fade behind them. A phone has a bar with the
-way back and the name instead. The side panel's button sits on the same spot whether the panel is open or closed.
+The message box holds everything about the next message: files, permissions, how full the context is, the model and
+effort. Its context button opens the exact numbers with the thread's cost. The text has its own row above the buttons.
+Branch, line changes and pull request are in the thread's card. Resting the pointer on a thread in the sidebar opens a
+card with every detail and action. Its facts load first, so nothing in it moves, and asking for them never wakes a
+machine. With the sidebar closed or the thread in its own window, the chat's top left corner names the project, the
+thread and a machine that isn't awake, and the name opens the card. Where the chat is too narrow to leave its corners
+empty, its first lines fade behind them. A phone has a bar with the way back and the name instead. The side panel's
+button sits on the same spot whether the panel is open or closed.
 
 Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
 
@@ -1658,8 +1610,8 @@ the index, imports and forks are read in the background, in short steps with a r
 that's done results say how far it is. Deleting a thread takes it out of every result at once; within about ten minutes
 the hub rewrites the index without its words.
 
-An idle unpinned thread settles after 3 days, and a message unsettles it. A thread in the trash is deleted after 30 days
-unless it's pinned. Settings changes both or turns them off.
+An idle unpinned thread, unless it's a manager, settles after 3 days, and a message unsettles it. A thread in the trash
+is deleted after 30 days unless it's pinned. Settings changes both or turns them off.
 
 ## Not built
 

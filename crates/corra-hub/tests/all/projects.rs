@@ -305,7 +305,7 @@ async fn a_deleted_projects_threads_stay_and_carry_on_in_another() {
     assert!(now(running).await.settled_at.is_some());
 
     hub.move_thread(running, again.id, false).await.unwrap();
-    assert_eq!(now(elsewhere).await.project, again.id);
+    assert_eq!(now(elsewhere).await.project, beta.id);
     change(running, reopen).await.unwrap();
     hub.move_thread(under_beta, again.id, false).await.unwrap();
     assert_eq!(hub.db().deleted_projects().await.unwrap().len(), 1);

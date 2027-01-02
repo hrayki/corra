@@ -77,7 +77,7 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
         agy.id,
         "turn",
         "threads.start",
-        json!({ "project": "p-claude", "agent": "claude", "model": "opus", "prompt": "do the work" }),
+        json!({ "agent": "claude", "model": "opus", "prompt": "do the work" }),
     )
     .await
     .unwrap();
@@ -103,7 +103,7 @@ async fn antigravity_thread_can_spawn_a_claude_thread_without_inheriting_its_mod
         agy.id,
         "turn",
         "threads.start",
-        json!({ "project": "p-claude", "agent": "claude", "prompt": "default model" }),
+        json!({ "agent": "claude", "prompt": "default model" }),
     )
     .await
     .unwrap();

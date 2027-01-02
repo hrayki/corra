@@ -199,42 +199,6 @@ async fn a_thread_settles_a_peer_it_follows_retires_its_fresh_machine_and_reopen
 }
 
 #[tokio::test]
-async fn a_thread_settles_threads_in_other_projects_but_not_a_managers() {
-    let (_dir, hub, _cloud) = test_hub().await;
-    let alpha = project(&hub, "alpha", false).await;
-    let beta = project(&hub, "beta", false).await;
-    let boss = project(&hub, "boss", true).await;
-    let m_alpha = machine(&hub, "m-alpha", alpha.id, None).await;
-    let m_beta = machine(&hub, "m-beta", beta.id, None).await;
-    let m_boss = machine(&hub, "m-boss", boss.id, None).await;
-    let outsider = thread(&hub, alpha.id, m_alpha, "outsider").await;
-    let foreign = thread(&hub, beta.id, m_beta, "foreign").await;
-    let watcher = thread(&hub, beta.id, m_beta, "watcher").await;
-    let manager = thread(&hub, boss.id, m_boss, "manager").await;
-    let helper = thread(&hub, boss.id, m_boss, "helper").await;
-    hub.set_follower(foreign.id, Some(watcher.id)).await;
-
-    settle(&hub, m_alpha, outsider.id, foreign.id, true)
-        .await
-        .unwrap();
-    assert!(settled_at(&hub, foreign.id).await.is_some());
-    assert_eq!(hub.follower(foreign.id).await, Some(watcher.id));
-
-    let refused = settle(&hub, m_alpha, outsider.id, helper.id, true).await;
-    assert!(refused.is_err());
-    assert!(settled_at(&hub, helper.id).await.is_none());
-
-    settle(&hub, m_boss, manager.id, helper.id, true)
-        .await
-        .unwrap();
-    assert!(settled_at(&hub, helper.id).await.is_some());
-    settle(&hub, m_boss, manager.id, foreign.id, false)
-        .await
-        .unwrap();
-    assert!(settled_at(&hub, foreign.id).await.is_none());
-}
-
-#[tokio::test]
 async fn one_call_changes_many_threads_and_says_which_it_couldnt() {
     let (_dir, hub, _cloud) = test_hub().await;
     let alpha = project(&hub, "alpha", false).await;
@@ -242,14 +206,14 @@ async fn one_call_changes_many_threads_and_says_which_it_couldnt() {
     let boss = project(&hub, "boss", true).await;
     let m = machine(&hub, "m-alpha", alpha.id, None).await;
     let m_boss = machine(&hub, "m-boss", boss.id, None).await;
-    let caller = thread(&hub, alpha.id, m, "caller").await;
+    let caller = thread(&hub, boss.id, m_boss, "caller").await;
     let one = thread(&hub, alpha.id, m, "one").await;
     let two = thread(&hub, alpha.id, m, "two").await;
     let secret = thread(&hub, boss.id, m_boss, "secret").await;
     let ids = [one.id, two.id, secret.id].map(|id| id.to_string());
 
     let done = json!({ "threads": ids, "project": "beta", "settled": true });
-    let done = change(&hub, m, caller.id, done).await.unwrap();
+    let done = change(&hub, m_boss, caller.id, done).await.unwrap();
     assert_eq!(done["changed"], 2);
     assert_eq!(done["failed"][0]["thread"], json!(secret.id.to_string()));
     for t in [one.id, two.id] {
@@ -259,11 +223,11 @@ async fn one_call_changes_many_threads_and_says_which_it_couldnt() {
     assert!(settled_at(&hub, secret.id).await.is_none());
 
     let into_boss = json!({ "threads": [ids[0]], "project": "boss" });
-    assert!(change(&hub, m, caller.id, into_boss).await.is_err());
+    assert!(change(&hub, m_boss, caller.id, into_boss).await.is_err());
     let both = json!({ "threads": [ids[0], ids[1]], "title": "Same" });
-    assert!(change(&hub, m, caller.id, both).await.is_err());
+    assert!(change(&hub, m_boss, caller.id, both).await.is_err());
     let name = json!({ "threads": [ids[0]], "title": "Better name", "pinned": true });
-    change(&hub, m, caller.id, name).await.unwrap();
+    change(&hub, m_boss, caller.id, name).await.unwrap();
     let t = hub.db().thread(one.id).await.unwrap().unwrap();
     assert_eq!(
         (t.title.as_str(), t.pinned_at.is_some()),

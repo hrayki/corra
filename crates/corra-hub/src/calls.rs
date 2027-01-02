@@ -256,6 +256,17 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         call @ AppCall::UpdateProject { .. } => to(update_project(hub, call), |r| r.update_project),
         c @ AppCall::ThreadPr { .. } => to(thread_pr(hub, c), |r| r.thread_pr),
         call @ AppCall::CreateThread { .. } => to(create_thread(hub, call), |r| r.create_thread),
+        call @ AppCall::CreateManager { .. } => to(create_manager(hub, call), |r| r.create_manager),
+        AppCall::MakeManager { thread, place } => {
+            to(async move { hub.make_manager(thread, place).await }, |r| {
+                r.make_manager
+            })
+        }
+        AppCall::EndManager { thread, project } => {
+            to(async move { hub.end_manager(thread, project).await }, |r| {
+                r.end_manager
+            })
+        }
         c @ AppCall::Send { .. } => to(send_call(hub, c), |r| r.send),
         call @ AppCall::DeleteThread { .. } => to(delete_thread(hub, call), |r| r.delete_thread),
         c @ AppCall::Unqueue { .. } => to(unqueue(hub, c), |r| r.unqueue),
@@ -268,7 +279,6 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::StopAgent { .. } => to(stop_agent(hub, c), |r| r.stop_agent),
         c @ AppCall::Respond { .. } => to(respond(hub, c), |r| r.respond),
         call @ AppCall::AnswerSecret { .. } => to(answer_secret(hub, call), |r| r.answer_secret),
-        c @ AppCall::EndAccess { .. } => to(end_access(hub, c), |r| r.end_access),
         call @ AppCall::UpdateThread { .. } => to(update_thread(hub, call), |r| r.update_thread),
         c @ AppCall::ForkThread { .. } => to(fork_thread(hub, c), |r| r.fork_thread),
         call @ AppCall::RewindThread { .. } => to(rewind_thread(hub, call), |r| r.rewind_thread),
@@ -550,7 +560,6 @@ async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         script,
         env,
         permission_mode,
-        trusted,
     } = call
     else {
         return Err(misrouted());
@@ -569,7 +578,7 @@ async fn create_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         script,
         env,
         permission_mode,
-        trusted: trusted.unwrap_or(false),
+        trusted: false,
     })
     .await
 }
@@ -594,6 +603,11 @@ async fn delete_project(hub: &HubRef, call: AppCall) -> Result<()> {
     let AppCall::DeleteProject { project } = call else {
         return Err(misrouted());
     };
+    if hub.homes().await?.contains(&project) {
+        bail!(
+            "managers run there; it goes when the last of them is deleted or made a normal thread"
+        );
+    }
     hub.delete_project(project).await?;
     Ok(())
 }
@@ -665,7 +679,6 @@ async fn update_project(hub: &HubRef, call: AppCall) -> Result<Project> {
         rules,
         script,
         env,
-        trusted,
     } = call
     else {
         return Err(misrouted());
@@ -685,7 +698,6 @@ async fn update_project(hub: &HubRef, call: AppCall) -> Result<Project> {
             script,
             env: env.map(crate::hub::EnvChange::Keys),
             by_agent_on: None,
-            trusted,
         },
     )
     .await
@@ -726,6 +738,9 @@ async fn create_thread(hub: &HubRef, call: AppCall) -> Result<Thread> {
     else {
         return Err(misrouted());
     };
+    if hub.homes().await?.contains(&project) {
+        bail!("only managers run there; make a manager instead");
+    }
     hub.create_thread_once(
         crate::hub::NewThread {
             machine,
@@ -741,6 +756,21 @@ async fn create_thread(hub: &HubRef, call: AppCall) -> Result<Thread> {
         client_id,
     )
     .await
+}
+
+async fn create_manager(hub: &HubRef, call: AppCall) -> Result<Thread> {
+    let AppCall::CreateManager {
+        place,
+        agent,
+        settings,
+        input,
+        client_id,
+    } = call
+    else {
+        return Err(misrouted());
+    };
+    hub.create_manager(place, agent, settings, input, client_id)
+        .await
 }
 
 async fn send_call(hub: &HubRef, call: AppCall) -> Result<Sent> {
@@ -837,15 +867,12 @@ async fn respond(hub: &HubRef, call: AppCall) -> Result<()> {
         thread,
         request,
         response,
-        shown,
     } = call
     else {
         return Err(misrouted());
     };
     hub.until_attached(&request).await;
-    hub.respond_to_shown(thread, request, response, shown)
-        .await?;
-    Ok(())
+    hub.respond(thread, request, response).await
 }
 
 async fn answer_secret(hub: &HubRef, call: AppCall) -> Result<()> {
@@ -860,13 +887,6 @@ async fn answer_secret(hub: &HubRef, call: AppCall) -> Result<()> {
     hub.until_attached(&request).await;
     hub.answer_secret(thread, request, value).await?;
     Ok(())
-}
-
-async fn end_access(hub: &HubRef, call: AppCall) -> Result<()> {
-    let AppCall::EndAccess { thread, request } = call else {
-        return Err(misrouted());
-    };
-    hub.end_access(thread, &request).await
 }
 
 async fn update_thread(hub: &HubRef, call: AppCall) -> Result<()> {

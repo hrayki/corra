@@ -149,9 +149,6 @@ fn asks(request: &AgentRequest) -> String {
                 input["name"].as_str().unwrap_or("unnamed")
             )
         }
-        AgentRequest::HubAction { action, input } if action == ACCESS_REQUEST => {
-            format!("Asks for access to {}", crate::access::names_of(input))
-        }
         AgentRequest::HubAction { action, input } if action == "agent.sign_in" => {
             format!(
                 "Needs you to sign in to {}",

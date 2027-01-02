@@ -50,7 +50,7 @@ impl Hub {
             }))
     }
 
-    async fn moving_thread(&self, thread: ThreadId) -> Result<Thread> {
+    pub(in crate::hub) async fn moving_thread(&self, thread: ThreadId) -> Result<Thread> {
         self.db
             .thread(thread)
             .await?
@@ -69,6 +69,11 @@ impl Hub {
             .await?
             .ok_or_else(|| anyhow!("no such project"))?;
         let t = self.moving_thread(thread).await?;
+        if to.trusted || self.is_manager(&t).await? {
+            bail!(
+                "only the user makes a thread a manager or a manager a normal thread, in the app"
+            );
+        }
         let others = if with_alike {
             let t = t.clone();
             let found = self.db.read(move |c| alike(c, &t)).await?;
@@ -98,14 +103,38 @@ impl Hub {
         Ok(done)
     }
 
-    async fn move_family(self: &Arc<Self>, t: Thread, to: &Project) -> Result<()> {
-        if t.nested && self.project_of(&t).await.is_ok() {
-            bail!("a sub-thread moves with the thread that started it");
-        }
-        if t.project == to.id {
+    async fn starter_in_its_project(&self, t: &Thread) -> Result<bool> {
+        Ok(match t.started_by.filter(|_| t.nested) {
+            Some(by) => self
+                .db
+                .thread(by)
+                .await?
+                .is_some_and(|by| by.project == t.project),
+            None => false,
+        })
+    }
+
+    pub(in crate::hub) async fn move_family(
+        self: &Arc<Self>,
+        t: Thread,
+        to: &Project,
+    ) -> Result<()> {
+        let from = t.project;
+        if from == to.id {
             bail!("{} is already in {}", t.title, to.name);
         }
-        let mut family = self.db.nested_threads(t.id).await?;
+        if !to.trusted
+            && self.starter_in_its_project(&t).await?
+            && self.project_of(&t).await.is_ok()
+        {
+            bail!("a sub-thread moves with the thread that started it");
+        }
+        let mut family = if to.trusted {
+            vec![]
+        } else {
+            self.db.nested_threads(t.id).await?
+        };
+        family.retain(|n| n.project == from);
         family.push(t);
         family.sort_by_key(|t| t.id);
         let mut held = vec![];
@@ -118,34 +147,41 @@ impl Hub {
         if let Some(machine) = to.default_machine
             && family.iter().any(Thread::is_open)
         {
-            self.keep_apart(to.id, to.trusted, machine).await?;
+            self.keep_apart(to.trusted, machine).await?;
         }
         for t in &family {
-            self.drop_access(t.id).await?;
             self.close_term(t);
         }
         join_all(family.iter().map(|t| self.stop_and_save(t))).await;
         let ids: Vec<String> = family.iter().map(|t| t.id.to_string()).collect();
         let (project, machine) = (to.id.to_string(), to.default_machine.map(|m| m.to_string()));
         let cwd = Hub::project_cwd(to);
+        let (moved, makes_manager) = (family.iter().map(|t| t.id).collect::<Vec<_>>(), to.trusted);
         let now = now_ms();
-        self.db
-            .write(move |tx| -> rusqlite::Result<()> {
+        let notes = self
+            .db
+            .write(move |tx| -> rusqlite::Result<_> {
                 for id in &ids {
                     crate::worktrees::clean_later(tx, id, now)?;
                     tx.execute(
                         "UPDATE threads SET project = ?2, machine = ?3, cwd = ?4, worktree = NULL, branch = NULL,
-                           cache_tokens = NULL
+                           cache_tokens = NULL, nested = nested AND NOT ?5
                           WHERE id = ?1",
-                        params![id, project, machine, cwd],
+                        params![id, project, machine, cwd, makes_manager],
                     )?;
                     changes::note(tx, ChangeKind::Thread, id)?;
                 }
                 crate::db::forget_empty_projects(tx)?;
-                Ok(())
+                let mut notes = vec![];
+                for id in moved {
+                    notes.extend(crate::hub::news::out_of_reach(tx, id)?);
+                }
+                Ok(notes)
             })
             .await?;
         drop(held);
+        self.send_news(notes);
+        self.drop_empty_home(from).await?;
         for t in &family {
             crate::lifecycle::retire_thread_ephemeral(self, t.id).await;
             self.publish_thread(t.id).await;

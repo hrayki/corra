@@ -24,7 +24,6 @@ pub struct Storage {
     bucket: Bucket,
     creds: Credentials,
     http: reqwest::Client,
-    ends: AccessEnds,
 }
 
 pub struct BlobUpload {
@@ -65,8 +64,6 @@ pub struct Lease {
     pub holder: String,
     pub at: i64,
     pub released: bool,
-    #[serde(default)]
-    pub access_ends: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -90,7 +87,6 @@ pub struct Held {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Taken {
-    pub access_ends: i64,
     pub from: Option<String>,
 }
 
@@ -98,7 +94,6 @@ pub struct Taken {
 pub trait LeaseStore: Send + Sync {
     async fn get(&self) -> Result<Option<Held>>;
     async fn put(&self, lease: &Lease, cond: Cond) -> Result<Put>;
-    fn ends(&self) -> &AccessEnds;
 }
 
 #[derive(Clone, Copy)]
@@ -122,31 +117,6 @@ pub const TIMING: Timing = Timing {
 pub enum Lost {
     TakenBy(String),
     Unreachable,
-}
-
-const SEEN_ENDS: &str = "CORRA_LEASE_ACCESS_ENDS";
-
-#[derive(Default)]
-pub struct AccessEnds {
-    count: std::sync::atomic::AtomicI64,
-    grew: tokio::sync::Notify,
-}
-
-impl AccessEnds {
-    pub fn note(&self, n: i64) {
-        if self.count.fetch_max(n, std::sync::atomic::Ordering::SeqCst) < n {
-            self.grew.notify_one();
-        }
-    }
-
-    fn after(&self, l: &Lease) -> i64 {
-        l.access_ends
-            .max(self.count.load(std::sync::atomic::Ordering::SeqCst))
-    }
-}
-
-pub fn access_ends_seen() -> Option<i64> {
-    std::env::var(SEEN_ENDS).ok()?.parse().ok()
 }
 
 enum Turn {
@@ -179,14 +149,12 @@ async fn try_take(
         Some(_) => return Ok(Turn::Theirs),
     };
     let taken = Taken {
-        access_ends: last.as_ref().map_or(0, |h| h.lease.access_ends),
         from: last.map(|h| h.lease.holder).filter(|h| !h.is_empty()),
     };
     let lease = Lease {
         holder: holder.to_string(),
         at: now_ms(),
         released: false,
-        access_ends: taken.access_ends,
     };
     *asked = Some(taken);
     Ok(match st.put(&lease, cond).await? {
@@ -231,7 +199,6 @@ async fn renew(st: &dyn LeaseStore, holder: &str) -> Result<std::result::Result<
         holder: holder.to_string(),
         at: now_ms(),
         released: false,
-        access_ends: st.ends().after(&l),
     };
     match st.put(&lease, Cond::Match(tag)).await? {
         Put::Done => Ok(Ok(())),
@@ -269,10 +236,7 @@ pub async fn keep(
             return Some(Lost::Unreachable);
         }
         let next = (tokio::time::Instant::now() + wait).min(last_ok + t.give_up);
-        tokio::select! {
-            () = tokio::time::sleep_until(next) => {}
-            () = st.ends().grew.notified() => {}
-        }
+        tokio::time::sleep_until(next).await;
     }
 }
 
@@ -304,7 +268,6 @@ pub async fn release(st: &dyn LeaseStore, holder: &str) -> Result<()> {
         holder: holder.to_string(),
         at: now_ms(),
         released: true,
-        access_ends: st.ends().after(&l),
     };
     match st.put(&lease, Cond::Match(tag)).await? {
         Put::Done => Ok(()),
@@ -366,7 +329,6 @@ impl Storage {
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(5))
                 .build()?,
-            ends: AccessEnds::default(),
         }))
     }
 
@@ -586,10 +548,6 @@ impl Storage {
 
 #[async_trait::async_trait]
 impl LeaseStore for Storage {
-    fn ends(&self) -> &AccessEnds {
-        &self.ends
-    }
-
     async fn get(&self) -> Result<Option<Held>> {
         let url = self
             .bucket
@@ -616,7 +574,6 @@ impl LeaseStore for Storage {
                 holder: String::new(),
                 at: 0,
                 released: true,
-                access_ends: 0,
             }
         });
         let age_ms = written_ago.unwrap_or_else(|| now_ms() - lease.at);
@@ -694,7 +651,6 @@ pub async fn run_under_litestream(
         .envs(told)
         .env(CHILD, "1")
         .env(HOLDER, &holder)
-        .env(SEEN_ENDS, taken.access_ends.to_string())
         .exec();
     Err(anyhow!("couldn't start litestream: {err}"))
 }

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 const SKILL_FOLDERS: [&str; 5] = [
     ".claude/skills",
@@ -57,7 +57,13 @@ fn record(state: &Path) {
 
 fn old_git(corra: &Path, removed: &mut Vec<String>) -> Vec<String> {
     let mut failed = vec![];
-    for left in ["gh/bin", "gh/withheld", "opencode/bin", "opencode/sessions"] {
+    for left in [
+        "access",
+        "gh/bin",
+        "gh/withheld",
+        "opencode/bin",
+        "opencode/sessions",
+    ] {
         let path = corra.join(left);
         let gone = if path.is_dir() {
             std::fs::remove_dir_all(&path)

@@ -1,4 +1,3 @@
-pub mod access;
 mod accounts;
 mod approvals;
 mod blobs;
@@ -6,7 +5,9 @@ pub mod browse;
 mod choices;
 mod doing;
 mod env;
+mod exchanges;
 pub mod machine_log;
+mod managers;
 mod moving;
 mod news;
 pub(crate) mod notes;
@@ -49,7 +50,7 @@ pub use runner::LocalThreadSync;
 pub(crate) use runner::tell;
 pub(crate) use runner::{KNOCK_ANSWERED_WITHIN, Knock};
 pub(crate) use threads::Landing;
-pub use threads::{Approved, Cwd, Delivery, Fresh, NewThread, Press};
+pub use threads::{Cwd, Delivery, Fresh, NewThread, Press};
 
 use crate::db::{Db, MachineAuth};
 use crate::providers::Providers;
@@ -239,7 +240,6 @@ pub struct ProjectChange {
     pub script: Option<String>,
     pub env: Option<EnvChange>,
     pub by_agent_on: Option<MachineId>,
-    pub trusted: Option<bool>,
 }
 
 fn plan_auth(
@@ -1403,11 +1403,6 @@ impl Hub {
             .cloned()
             .unwrap_or_default();
         status.entry("context").or_insert(Value::Null);
-        let access = self.access_cards(thread).await.unwrap_or_else(|e| {
-            tracing::warn!(%thread, "couldn't read the thread's access: {e:#}");
-            vec![]
-        });
-        status.insert("access".into(), serde_json::json!(access));
         let since = self.epoch(thread).await.map_or(0, |e| e.since);
         status.insert("agent_since".into(), since.into());
         let continues = crate::schedule::planned_continue(self, thread).await;
@@ -2102,7 +2097,7 @@ pub(crate) mod tests {
     fn resolved() -> Event {
         Event::RequestResolved {
             id: "r".into(),
-            response: RequestResponse::CANCELLED,
+            response: RequestResponse::Cancelled,
         }
     }
 

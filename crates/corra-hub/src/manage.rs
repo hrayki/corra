@@ -6,7 +6,7 @@ use corra_proto::runner::RunnerRequest;
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use crate::hub::{Approved, EnvChange, HubRef, ProjectChange};
+use crate::hub::{EnvChange, HubRef, ProjectChange};
 
 mod change;
 pub mod files;
@@ -111,7 +111,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
     let all = vec![
         tool(
             "projects.list",
-            "List projects with where they run and their repos. With project, one project's settings in full: rules, setup script, env vars and temporary machines.",
+            "List projects with where they run and their repos. With project, one project's settings in full: rules, setup script, env vars and temporary machines. The ones marked manager are where managers run, you too: you can change their settings, but start threads only in the others.",
             json!({ "project": { "type": "string", "description": "Only this project, with all its settings." } }),
             &[],
         ),
@@ -275,11 +275,11 @@ pub fn is_manage(action: &str) -> bool {
     MANAGE_ACTIONS.contains(&action)
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum Reach<'a> {
-    Read(&'a Thread),
-    Control(&'a Thread),
-    ControlOrLent(&'a Thread),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Read,
+    Message,
+    Control,
 }
 
 async fn deleted_names(hub: &HubRef) -> Result<HashMap<ProjectId, String>> {
@@ -290,123 +290,94 @@ async fn deleted_names(hub: &HubRef) -> Result<HashMap<ProjectId, String>> {
         .collect())
 }
 
-pub(crate) async fn readable(hub: &HubRef, reader: &Thread, from: &Project) -> Result<Vec<Thread>> {
+pub(crate) async fn readable(hub: &HubRef, from: &Project) -> Result<Vec<Thread>> {
     let mut threads = hub.db().threads().await?;
     if !from.trusted {
-        let closed = hub.closed_to(reader).await?;
-        threads.retain(|t| !closed.contains(&t.id));
+        let homes = hub.homes().await?;
+        threads.retain(|t| !homes.contains(&t.project));
     }
     Ok(threads)
 }
 
-pub async fn find_thread_scoped(
+pub async fn find_thread(
     hub: &HubRef,
     key: &str,
+    caller: &Thread,
     from: &Project,
-    reach: Reach<'_>,
+    reach: Reach,
 ) -> Result<Thread> {
-    Ok(find_checked(hub, key, from, reach).await?.0)
-}
-
-async fn find_checked(
-    hub: &HubRef,
-    key: &str,
-    from: &Project,
-    reach: Reach<'_>,
-) -> Result<(Thread, Option<Approved>)> {
     let threads = hub.db().threads().await?;
-    let t = crate::follow::pick(&threads, key)
-        .cloned()
-        .map_err(|e| anyhow!(e))?;
-    check_reach(hub, t, from, reach).await
+    find_among(hub, &threads, key, caller, from, reach).await
 }
 
 pub(crate) async fn find_among(
     hub: &HubRef,
     threads: &[Thread],
     key: &str,
+    caller: &Thread,
     from: &Project,
-    reach: Reach<'_>,
+    reach: Reach,
 ) -> Result<Thread> {
     let id = crate::follow::pick(threads, key)
         .map_err(|e| anyhow!(e))?
         .id;
     let t = hub.db().thread(id).await?;
     let t = t.ok_or_else(|| anyhow!("{key} was just deleted"))?;
-    Ok(check_reach(hub, t, from, reach).await?.0)
+    check_reach(hub, &t, caller, from, reach).await?;
+    Ok(t)
 }
 
 async fn check_reach(
     hub: &HubRef,
-    t: Thread,
+    t: &Thread,
+    caller: &Thread,
     from: &Project,
-    reach: Reach<'_>,
-) -> Result<(Thread, Option<Approved>)> {
-    let (caller, lent) = match reach {
-        Reach::Read(reader) => {
-            if !from.trusted && hub.closed_to(reader).await?.contains(&t.id) {
-                bail!(
-                    "{} was started on a computer the user lent for a while, so only the thread it was lent to can read it, and only until that ends",
-                    t.title
-                );
-            }
-            return Ok((t, None));
-        }
-        Reach::Control(caller) => (caller, false),
-        Reach::ControlOrLent(caller) => (caller, true),
-    };
+    reach: Reach,
+) -> Result<()> {
     if from.trusted {
-        return Ok((t, None));
+        return Ok(());
     }
-    let p = hub.project_of(&t).await?;
-    if p.trusted {
+    if hub.is_manager(t).await? {
+        if reach == Reach::Message {
+            return Ok(());
+        }
         bail!(
-            "{} is a manager project's thread, which only manager threads can control",
+            "{} is a manager, so all you can do is message it with threads.send; its answer comes as a message",
             t.title
         );
     }
-    let mut approved = hub.approve(t.machine, &p).await?;
-    let own = own_machine(hub, caller).await?;
-    for m in approved.machines.clone() {
-        if Some(m) != own
-            && let Some(why) = hub.guarded_machine(m).await?
-        {
-            if lent && let Some(request) = hub.lends_thread(caller.id, &t).await? {
-                approved.access = Some(request);
-                continue;
-            }
-            if lent && hub.lends_computer(caller.id, m).await?.is_some() {
-                bail!(
-                    "{} isn't a thread you started there, and only manager threads can control the others: {why}",
-                    t.title
-                );
-            }
-            bail!(
-                "{} runs where only manager threads can control it from another machine: {why}",
-                t.title
-            );
-        }
+    if reach == Reach::Read {
+        return Ok(());
     }
-    if approved.access.is_none() {
-        still_lent(hub, caller).await?;
-    }
-    Ok((t, Some(approved)))
-}
-
-async fn own_machine(hub: &HubRef, caller: &Thread) -> Result<Option<MachineId>> {
-    let lent = hub.started_under(caller.id).await?.is_some();
-    Ok(caller.machine.filter(|_| !lent))
-}
-
-async fn still_lent(hub: &HubRef, caller: &Thread) -> Result<()> {
-    if let Some(request) = hub.started_under(caller.id).await?
-        && !hub.access_holds(&request).await?
-    {
+    if t.project != from.id {
         bail!(
-            "this thread was started with access to its computer that has ended, so it can't reach other threads"
+            "{} is in another project. You can read it, but only a manager can message, stop, follow or change it; ask one with threads.send",
+            t.title
         );
     }
-    Ok(())
+    within(hub, caller, from, t.machine).await
+}
+
+pub(crate) async fn within(
+    hub: &HubRef,
+    caller: &Thread,
+    from: &Project,
+    machine: Option<MachineId>,
+) -> Result<()> {
+    if from.trusted || machine == caller.machine || machine == from.default_machine {
+        return Ok(());
+    }
+    let Some(machine) = machine else {
+        return Ok(());
+    };
+    match hub.db().machine(machine).await? {
+        Some(m) if m.project != Some(from.id) && !hub.machine_gone(&m).await? => bail!(
+            "{} isn't one of {}'s machines, so only a manager can work there; ask one with threads.send",
+            m.name,
+            from.name
+        ),
+        _ => Ok(()),
+    }
 }
 
 fn shared_agents(hub: &HubRef) -> Value {
@@ -531,7 +502,7 @@ async fn follow_thread(
     key: &str,
     follow: bool,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, from, Reach::Control(caller)).await?;
+    let t = find_thread(hub, key, caller, from, Reach::Control).await?;
     if t.id == caller.id {
         bail!("that's this thread");
     }
@@ -564,16 +535,16 @@ async fn send_thread(
     message: String,
     queue: bool,
 ) -> Result<Value> {
-    let (t, approved) = find_checked(hub, key, from, Reach::ControlOrLent(caller)).await?;
+    let t = find_thread(hub, key, caller, from, Reach::Message).await?;
     if t.id == caller.id {
         bail!("that's this thread");
     }
     let away = hub.offline_computer(t.id).await?;
-    hub.send_checked(
+    hub.send_from(
+        caller.id,
         t.id,
         sender::parts(caller, from, &message)?,
         queue,
-        approved,
     )
     .await?;
     Ok(match away {
@@ -583,7 +554,7 @@ async fn send_thread(
 }
 
 async fn stop_thread(hub: &HubRef, caller: &Thread, from: &Project, key: &str) -> Result<Value> {
-    let t = find_thread_scoped(hub, key, from, Reach::ControlOrLent(caller)).await?;
+    let t = find_thread(hub, key, caller, from, Reach::Control).await?;
     let busy = hub.busy(t.id).await;
     let quiet = busy && hub.follower(t.id).await == Some(caller.id);
     let marked = if t.status == ThreadStatus::Starting {
@@ -765,41 +736,6 @@ pub(crate) fn drop_nulls(v: &mut Value) {
     if let Some(fields) = v.as_object_mut() {
         fields.retain(|_, x| !x.is_null());
     }
-}
-
-pub(crate) async fn may_start(
-    hub: &HubRef,
-    caller: &Thread,
-    from: &Project,
-    target: &Project,
-    lands_on: &[MachineId],
-) -> Result<Option<String>> {
-    if from.trusted {
-        return Ok(None);
-    }
-    if target.trusted {
-        bail!(
-            "{} is a manager project, which only manager threads can start threads in",
-            target.name
-        );
-    }
-    let own = own_machine(hub, caller).await?;
-    let mut access = None;
-    for &m in lands_on {
-        if Some(m) != own
-            && let Some(why) = hub.guarded_machine(m).await?
-        {
-            if let Some(request) = hub.lends_computer(caller.id, m).await? {
-                access = Some(request);
-                continue;
-            }
-            bail!("{why}, so only manager threads can start threads there from another machine");
-        }
-    }
-    if access.is_none() {
-        still_lent(hub, caller).await?;
-    }
-    Ok(access)
 }
 
 async fn list_projects(hub: &HubRef, input: &Value) -> Result<Value> {

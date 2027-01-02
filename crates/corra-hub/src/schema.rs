@@ -205,6 +205,7 @@ const MIGRATIONS: &[Migration] = &[
     github_without_asking,
     session_packs,
     packed_events,
+    managers_are_threads,
 ];
 pub const SCHEMA_VERSION: i64 = FIRST_VERSION + MIGRATIONS.len() as i64;
 
@@ -2834,6 +2835,81 @@ fn session_packs(tx: &Transaction) -> Result<()> {
         "ALTER TABLE session_chunks ADD COLUMN sha TEXT;
          ALTER TABLE session_chunks ADD COLUMN at INTEGER;
          CREATE INDEX session_chunks_by_sha ON session_chunks(sha) WHERE sha IS NOT NULL;",
+    )?;
+    Ok(())
+}
+
+fn access_ends(tx: &Transaction) -> Result<()> {
+    let lost: Vec<(String, String)> = tx
+        .prepare(
+            "SELECT a.thread, (SELECT group_concat(COALESCE(x.value ->> 'label', x.value ->> 'name'), ' and ')
+                                 FROM json_each(a.ask, '$.things') x)
+               FROM (SELECT thread, ask FROM access_grants WHERE always = 0
+                     UNION ALL SELECT thread, input FROM approvals WHERE action = 'access.request') a",
+        )?
+        .query_map([], |r| {
+            let names: Option<String> = r.get(1)?;
+            Ok((r.get(0)?, names.unwrap_or_default()))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    tx.execute_batch(
+        "DELETE FROM deliveries WHERE id IN (SELECT id FROM hub_notes WHERE needs_grant = 1 OR request IS NOT NULL);
+         DELETE FROM queue WHERE id IN (SELECT id FROM hub_notes WHERE needs_grant = 1 OR request IS NOT NULL);
+         DELETE FROM hub_notes WHERE needs_grant = 1 OR request IS NOT NULL;
+         ALTER TABLE hub_notes DROP COLUMN request;
+         ALTER TABLE hub_notes DROP COLUMN needs_grant;
+         DELETE FROM approvals WHERE action = 'access.request';
+         DROP TABLE access_grants;
+         DROP TABLE access_refusals;
+         DROP TABLE access_wrote;
+         DROP TABLE access_threads;
+         ALTER TABLE hub DROP COLUMN access_ends;",
+    )?;
+    for (thread, names) in lost {
+        tx.execute(
+            "INSERT INTO hub_notes (id, thread, text, at, reopens, state) VALUES (?1, ?2, ?3, ?4, 0, 'held')",
+            params![
+                uuid::Uuid::now_v7().to_string(),
+                thread,
+                format!(
+                    "[corra] You don't have access to {names}: Corra no longer lends env vars or computers to a thread. Ask the user for what you still need, or a manager if threads.list names one."
+                ),
+                jiff::Timestamp::now().as_millisecond()
+            ],
+        )?;
+    }
+    corra_core::cards::access_cards_become_notices(tx)?;
+    tx.execute(
+        "DELETE FROM untold WHERE EXISTS (SELECT 1 FROM events e
+           WHERE e.thread = untold.thread AND e.seq = untold.seq AND e.kind = 'notice')",
+        [],
+    )?;
+    Ok(())
+}
+
+fn managers_are_threads(tx: &Transaction) -> Result<()> {
+    access_ends(tx)?;
+    let were_managers: Vec<String> = tx
+        .prepare("UPDATE projects SET trusted = 0 WHERE trusted = 1 RETURNING id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in were_managers {
+        tx.execute(
+            "INSERT INTO changes(kind, id, n) VALUES ('project', ?1, (SELECT COALESCE(MAX(n), 0) + 1 FROM changes))
+             ON CONFLICT(kind, id) DO UPDATE SET n = excluded.n",
+            [&id],
+        )?;
+    }
+    tx.execute_batch(
+        "ALTER TABLE queue DROP COLUMN approved;
+         ALTER TABLE deliveries DROP COLUMN approved;
+         CREATE TABLE exchanges (
+             a TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+             b TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+             sent INTEGER NOT NULL,
+             PRIMARY KEY (a, b)
+         ) WITHOUT ROWID;
+         CREATE INDEX exchanges_by_b ON exchanges(b);",
     )?;
     Ok(())
 }

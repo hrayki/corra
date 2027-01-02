@@ -133,6 +133,15 @@ fn github_approvals(path: &Path) -> i64 {
     c.query_row(asked, [], |r| r.get(0)).unwrap()
 }
 
+fn lent_access(path: &Path) -> (i64, i64) {
+    let c = corra_core::packed::open(path).unwrap();
+    let count = |sql: &str| c.query_row(sql, [], |r| r.get(0)).unwrap();
+    (
+        count("SELECT count(*) FROM approvals WHERE action = 'access.request'"),
+        count("SELECT count(*) FROM access_grants WHERE always = 0"),
+    )
+}
+
 fn seeded_prices(path: &Path) -> i64 {
     corra_core::packed::open(path)
         .unwrap()
@@ -227,6 +236,19 @@ async fn every_old_database_migrates_to_the_current_schema_and_keeps_its_rows() 
         before.remove("default_branches");
         if let Some(approvals) = before.get_mut("approvals") {
             *approvals -= github_approvals(&path);
+        }
+        if before.contains_key("access_grants") {
+            let (asked, lent) = lent_access(&path);
+            *before.get_mut("approvals").unwrap() -= asked;
+            *before.get_mut("hub_notes").unwrap() += asked + lent;
+        }
+        for table in [
+            "access_grants",
+            "access_refusals",
+            "access_wrote",
+            "access_threads",
+        ] {
+            before.remove(table);
         }
         let workers = before.remove("swarm_workers");
         let seeds = match before.contains_key("model_prices") {
@@ -333,7 +355,10 @@ async fn a_database_made_at_v18_keeps_every_kind_of_row() {
     assert_eq!((p.kind.as_deref(), p.size.as_str()), (Some("vm"), "4x8"));
     assert_eq!(p.repos[0].github.as_deref(), Some("o/r"));
     assert_eq!(p.env, ["FOO"]);
-    assert!(p.trusted);
+    assert!(
+        !p.trusted,
+        "a project that could manage Corra is an ordinary one now"
+    );
     assert_eq!(p.settings.permission_mode.as_deref(), Some("acceptEdits"));
 
     let machines = hub.db().machines().await.unwrap();
@@ -1980,7 +2005,7 @@ async fn a_merge_asked_before_the_yes_covered_its_base_has_to_be_asked_again() {
 }
 
 #[tokio::test]
-async fn what_waited_on_a_yes_for_github_goes_and_other_access_stays() {
+async fn what_waited_on_a_yes_for_github_goes_and_a_secret_still_waits() {
     let dir = fixture_of("corra-v87.db");
     let path = dir.path().join("corra.db");
     let c = corra_core::packed::open(&path).unwrap();
@@ -2007,13 +2032,6 @@ async fn what_waited_on_a_yes_for_github_goes_and_other_access_stays() {
         )
         .unwrap();
     }
-    for (id, things) in [("both", vec![&env, &repo]), ("repo", vec![&repo])] {
-        c.execute(
-            "INSERT INTO access_grants (request, thread, ask, always, at, until) VALUES (?1, ?2, ?3, 0, 1, ?4)",
-            rusqlite::params![format!("mine-{id}"), thread, ask(&things).to_string(), i64::MAX],
-        )
-        .unwrap();
-    }
     let asked = json!({ "id": "x", "turn": "t", "request": { "type": "hub_action", "action": "access.request", "input": ask(&[&repo, &env]) } });
     c.execute(
         "INSERT INTO events (thread, seq, ts, kind, data) SELECT ?1, last_seq + 1, 1, 'request', ?2 FROM threads WHERE id = ?1",
@@ -2029,27 +2047,13 @@ async fn what_waited_on_a_yes_for_github_goes_and_other_access_stays() {
     };
     assert_eq!(
         strings("SELECT id FROM approvals WHERE id LIKE 'mine-%' ORDER BY id"),
-        ["mine-env", "mine-secret"]
-    );
-    assert_eq!(
-        strings("SELECT request FROM access_grants WHERE request LIKE 'mine-%'"),
-        ["mine-both"]
-    );
-    let kept = strings("SELECT ask ->> '$.things' FROM access_grants WHERE request = 'mine-both'");
-    assert_eq!(
-        serde_json::from_str::<Value>(&kept[0]).unwrap(),
-        json!([env])
+        ["mine-secret"]
     );
     let shown =
-        strings("SELECT data ->> '$.request.input' FROM events WHERE data ->> '$.id' = 'x'");
-    let shown: AccessAsk = serde_json::from_str(&shown[0]).unwrap();
-    assert_eq!(
-        shown
-            .things
-            .iter()
-            .map(AccessThing::named)
-            .collect::<Vec<_>>(),
-        ["o/r", "Stripe"]
+        strings("SELECT data ->> '$.text' FROM events WHERE kind = 'notice' ORDER BY ts LIMIT 1");
+    assert!(
+        shown[0].contains("o/r") && shown[0].contains("Stripe"),
+        "{shown:?}"
     );
 }
 
@@ -2219,4 +2223,80 @@ async fn threads_started_before_their_turn_was_kept_find_it_in_their_starters_hi
         .unwrap()
         .unwrap();
     assert_eq!(lead.started_in, None);
+}
+
+#[tokio::test]
+async fn managers_become_ordinary_projects_and_lent_access_ends_when_managers_become_threads() {
+    let dir = fixture_of("corra-v90.db");
+    let path = dir.path().join("corra.db");
+    let c = corra_core::packed::open(&path).unwrap();
+    let asker: String = c
+        .query_row(
+            "SELECT thread FROM access_grants WHERE always = 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let card: String = c
+        .query_row("SELECT request FROM access_grants", [], |r| r.get(0))
+        .unwrap();
+    let answers = [
+        json!({ "id": card, "response": { "type": "allow", "always": false } }),
+        json!({ "id": card, "response": { "type": "cancelled", "why": "time" } }),
+    ];
+    for answer in answers {
+        c.execute(
+            "INSERT INTO events (thread, seq, ts, kind, packed)
+               SELECT thread, MAX(seq) + 1, MAX(ts) + 1, 'request_resolved', ?2 FROM events WHERE thread = ?1",
+            [&asker, &answer.to_string()],
+        )
+        .unwrap();
+    }
+    c.execute(
+        "INSERT INTO hub_notes (id, thread, text, at, request, needs_grant, reopens, state)
+           VALUES ('allowed', ?1, 'The user allowed it', 1, ?2, 1, 0, 'due')",
+        [&asker, &card],
+    )
+    .unwrap();
+    let managing: i64 = c
+        .query_row("SELECT COUNT(*) FROM projects WHERE trusted", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(managing > 0);
+    let threads: i64 = c
+        .query_row("SELECT COUNT(*) FROM threads", [], |r| r.get(0))
+        .unwrap();
+    drop(c);
+
+    let hub = migrate(dir.path()).await;
+    assert!(hub.homes().await.unwrap().is_empty());
+    let asker: ThreadId = asker.parse().unwrap();
+    assert_eq!(hub.db().threads().await.unwrap().len() as i64, threads);
+    assert!(hub.db().open_requests(asker).await.unwrap().is_empty());
+    let events = hub.db().events_after(asker, 0, 1000).await.unwrap();
+    let said: Vec<String> = events
+        .into_iter()
+        .filter_map(|e| {
+            if let Event::Notice { text, .. } = e.event {
+                Some(text)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let about = |name: &str| said.iter().filter(|t| t.contains(name)).count();
+    assert_eq!((about("Allowed"), about("Waiting")), (3, 1), "{said:?}");
+
+    let c = corra_core::packed::open(&path).unwrap();
+    let notes: Vec<(String, String)> = c
+        .prepare("SELECT text, state FROM hub_notes WHERE thread = ?1 AND id != 'note-fixture' ORDER BY text")
+        .unwrap()
+        .query_map([asker.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].0.contains("Allowed") && notes[1].0.contains("Waiting"));
+    assert!(notes.iter().all(|(_, state)| state == "held"));
 }

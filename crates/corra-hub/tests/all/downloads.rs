@@ -269,20 +269,21 @@ fn take_file(
 async fn fetching_a_file_streams_it_from_one_machine_to_another_within_the_access_rules() {
     let (_dir, hub, base) = served().await;
     let worker = runner_with_thread(&hub, "worker", false).await;
-    let caller = runner_with_thread(&hub, "caller", false).await;
-    let (ops, ..) = runner_with_thread(&hub, "ops", true).await;
-    let (worker_id, caller_id, caller_m) = (worker.0.id, caller.0.id, caller.1);
+    let caller = runner_with_thread(&hub, "caller", true).await;
+    let (worker_id, worker_m) = (worker.0.id, worker.1);
+    let (caller_id, caller_m) = (caller.0.id, caller.1);
 
     let shot: Vec<u8> = (0..(3 << 20)).map(|i| (i % 253) as u8).collect();
     let source = send_file(&hub, &base, worker, shot.clone());
     let target = take_file(&hub, &base, caller);
-    let call = |action: &'static str, thread: ThreadId| {
+    let call = |(from, at): (ThreadId, MachineId), action: &'static str, thread: ThreadId| {
         let hub = hub.clone();
         let input = serde_json::json!({ "thread": thread.to_string(), "path": "shots/home.png" });
-        async move { corra_hub::tools::call(&hub, caller_m, caller_id, "t1", action, input).await }
+        async move { corra_hub::tools::call(&hub, at, from, "t1", action, input).await }
     };
+    let (manager, normal) = ((caller_id, caller_m), (worker_id, worker_m));
 
-    let fetched = call("files.fetch", worker_id).await.unwrap();
+    let fetched = call(manager, "files.fetch", worker_id).await.unwrap();
     source.await.unwrap();
     assert_eq!(target.await.unwrap(), shot);
     assert_eq!(fetched["path"], "/landed/home.png");
@@ -290,7 +291,8 @@ async fn fetching_a_file_streams_it_from_one_machine_to_another_within_the_acces
     assert_eq!(fetched["size"], shot.len());
 
     for action in ["files.fetch", "files.list"] {
-        assert!(call(action, ops.id).await.is_err(), "{action}");
+        let refused = call(normal, action, caller_id).await;
+        assert!(refused.is_err(), "{action}");
     }
 }
 

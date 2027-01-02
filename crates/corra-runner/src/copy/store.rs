@@ -666,7 +666,7 @@ impl Copy {
                 .into_iter()
                 .map(|id| Event::RequestResolved {
                     id,
-                    response: RequestResponse::CANCELLED,
+                    response: RequestResponse::Cancelled,
                 })
                 .collect();
             if let Some(turn) = turn {

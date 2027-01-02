@@ -34,14 +34,25 @@ fn tool(action: &str, description: &str, props: Value, required: &[&str]) -> Too
     }
 }
 
-fn all_defs(trusted: bool) -> Vec<ToolDef> {
+fn all_defs(manager: bool) -> Vec<ToolDef> {
+    let for_manager = |both: Value, more: Value| {
+        let mut props = both;
+        if let (true, Some(all), Value::Object(more)) = (manager, props.as_object_mut(), more) {
+            all.extend(more);
+        }
+        props
+    };
     let thread = json!({ "type": "string", "description": "A thread's id, or its last 6 or more characters." });
     let mut agent_or_all = crate::manage::agent_names();
     agent_or_all.push("all");
     vec![
         tool(
             "threads.list",
-            "List threads in every project, latest activity first. Sub-threads are counted in sub_threads of the thread that started them; started_by lists them. repo is where a thread brought in from a computer was working.",
+            if manager {
+                "List threads in every project, latest activity first, with the managers among them. Sub-threads are counted in sub_threads of the thread that started them; started_by lists them. repo is where a thread brought in from a computer was working."
+            } else {
+                "List threads in every project, latest activity first. Sub-threads are counted in sub_threads of the thread that started them; started_by lists them. repo is where a thread brought in from a computer was working. managers names the managers, which you can message but not read."
+            },
             json!({
                 "project": { "type": "string", "description": "Only this project's threads." },
                 "started_by": { "type": "string", "description": "Only the threads this one started, sub-threads included: a thread's id, or me. Open and settled, unless settled says." },
@@ -65,7 +76,10 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         ),
         tool(
             "threads.search",
-            "Search what was said in every thread, open, settled or in the trash: the user's messages and the agents' replies, not tool output. Word order, word endings and small typos don't matter. Lists the best threads with their two closest messages, one line each; open one with threads.read, giving the id and turn shown. To learn what the user wants or decided, ask for said_by user. After your conversation was compacted, search thread me for what it lost.",
+            &format!(
+                "Search what was said in every thread{}, open, settled or in the trash: the user's messages and the agents' replies, not tool output. Word order, word endings and small typos don't matter. Lists the best threads with their two closest messages, one line each; open one with threads.read, giving the id and turn shown. To learn what the user wants or decided, ask for said_by user. After your conversation was compacted, search thread me for what it lost.",
+                if manager { "" } else { " but the managers'" }
+            ),
             json!({
                 "query": { "type": "string", "description": "A few words you'd expect in the messages." },
                 "said_by": { "type": "string", "enum": ["user", "agent", "another thread"], "description": "Only what the user wrote, what agents replied, or what another thread's agent sent." },
@@ -81,43 +95,54 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
             "threads.start",
             &format!(
                 "Start a thread, or several in parallel, each with an agent working on a prompt, {}. It shows in the user's sidebar, or nested under this thread with under_me. Returns their ids.",
-                if trusted {
-                    "in any project"
+                if manager {
+                    "in any project. They're normal threads, so each can change only its own project; they can message you"
                 } else {
-                    "in any project but a manager one"
+                    "in this project"
                 }
             ),
-            json!({
-                "prompt": { "type": "string", "description": "The task. The new agent doesn't see this conversation, so say everything it needs, including whether to commit." },
-                "threads": {
-                    "type": "array",
-                    "description": "Instead of prompt: 1 to 12 threads, each with its own prompt and optional agent, model and effort; the other fields apply to all.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "prompt": { "type": "string" },
-                            "agent": { "type": "string" },
-                            "model": { "type": "string" },
-                            "effort": { "type": "string" }
-                        },
-                        "required": ["prompt"]
-                    }
-                },
-                "project": { "type": "string", "description": "The project's name. Defaults to this thread's project." },
-                "agent": { "type": "string", "enum": crate::manage::agent_names(), "description": "Which agent runs the new thread. Defaults to this thread's agent." },
-                "on": { "type": "string", "description": "A machine's name. Defaults to this machine in this project, else the project's usual machine. With workspace fresh, a rented server's name." },
-                "model": { "type": "string" },
-                "effort": { "type": "string", "enum": corra_proto::settings::EFFORTS },
-                "workspace": { "type": "string", "enum": ["folder", "worktree", "fresh"], "description": "folder (default): your folder on this machine in this project, else the project's folder. worktree: a git worktree of each repo in your folder on a new branch from the last commit, or from its upstream when your branch is only behind it, on this machine. fresh: a temporary cloud machine, deleted when the thread is settled or its time limit ends; with on, its own machine on that rented server." },
-                "max_hours": { "type": "integer", "description": "A fresh machine's time limit, 1 to 24. Defaults to 4, or on a rented server to that server's end." },
-                "under_me": { "type": "boolean", "description": "True to nest the new threads under this thread, collapsed." },
-                "wake": { "type": "string", "enum": ["each", "all", "never"], "description": "each (default for one): hear from each whenever it ends a turn, fails or waits on the user. all (default for several): hear once when all have ended, or early on an error. never." }
-            }),
-            &[],
+            for_manager(
+                json!({
+                    "prompt": { "type": "string", "description": "The task. The new agent doesn't see this conversation, so say everything it needs, including whether to commit." },
+                    "threads": {
+                        "type": "array",
+                        "description": "Instead of prompt: 1 to 12 threads, each with its own prompt and optional agent, model and effort; the other fields apply to all.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "prompt": { "type": "string" },
+                                "agent": { "type": "string" },
+                                "model": { "type": "string" },
+                                "effort": { "type": "string" }
+                            },
+                            "required": ["prompt"]
+                        }
+                    },
+                    "agent": { "type": "string", "enum": crate::manage::agent_names(), "description": "Which agent runs the new thread. Defaults to this thread's agent." },
+                    "on": { "type": "string", "description": "The name of one of this project's machines. Defaults to this machine." },
+                    "model": { "type": "string" },
+                    "effort": { "type": "string", "enum": corra_proto::settings::EFFORTS },
+                    "workspace": { "type": "string", "enum": ["folder", "worktree", "fresh"], "description": "folder (default): your folder on this machine, or the project's folder on another. worktree: a git worktree of each repo in your folder on a new branch from the last commit, or from its upstream when your branch is only behind it, on this machine. fresh: a temporary cloud machine, deleted when the thread is settled or its time limit ends." },
+                    "max_hours": { "type": "integer", "description": "A fresh machine's time limit, 1 to 24. Defaults to 4." },
+                    "under_me": { "type": "boolean", "description": "True to nest the new threads under this thread, collapsed." },
+                    "wake": { "type": "string", "enum": ["each", "all", "never"], "description": "each (default for one): hear from each whenever it ends a turn, fails or waits on the user. all (default for several): hear once when all have ended, or early on an error. never." }
+                }),
+                json!({
+                    "project": { "type": "string", "description": "The name of the project to work in." },
+                    "on": { "type": "string", "description": "A machine's name. Defaults to the project's usual machine. With workspace fresh, a rented server's name." },
+                    "workspace": { "type": "string", "enum": ["folder", "fresh"], "description": "folder (default): the project's folder. fresh: a temporary cloud machine, deleted when the thread is settled or its time limit ends; with on, its own machine on that rented server." },
+                    "max_hours": { "type": "integer", "description": "A fresh machine's time limit, 1 to 24. Defaults to 4, or on a rented server to that server's end." }
+                }),
+            ),
+            if manager { &["project"] } else { &[] },
         ),
         tool(
             "threads.send",
-            "Send a message to a thread. Mid-turn, its agent reads it at its next step.",
+            if manager {
+                "Send a message to a thread, which wakes it if it's idle or asleep. Mid-turn, its agent reads it at its next step."
+            } else {
+                "Send a message to a thread of this project or to a manager, which wakes it if it's idle or asleep. Mid-turn, its agent reads it at its next step. Ask a manager for what you can't do yourself, like something in another project; its answer comes as a message."
+            },
             json!({
                 "thread": thread,
                 "message": { "type": "string" },
@@ -142,14 +167,26 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         ),
         tool(
             "threads.change",
-            "Settle, move, rename or pin threads, up to 200 in one call. Settling is for work that's done: it stops following the thread and deletes its fresh machine, or the build folders in its worktree. A moved thread takes its sub-threads along and continues where the new project runs, with the code that was pushed; one that's working can't move.",
-            json!({
-                "threads": { "type": "array", "items": { "type": "string" }, "description": "Their ids, or the last 6 or more characters of each." },
-                "settled": { "type": "boolean", "description": "True to settle, false to reopen." },
-                "project": { "type": "string", "description": "The name of the project to move them to." },
-                "title": { "type": "string", "description": "A new name, with one thread only." },
-                "pinned": { "type": "boolean" }
-            }),
+            &format!(
+                "Settle, {}rename or pin threads, up to 200 in one call. Settling is for work that's done: it stops following the thread and deletes its fresh machine, or the build folders in its worktree.{}",
+                if manager { "move, " } else { "" },
+                if manager {
+                    " A moved thread takes its sub-threads along and continues where the new project runs, with the code that was pushed; one that's working can't move."
+                } else {
+                    ""
+                }
+            ),
+            for_manager(
+                json!({
+                    "threads": { "type": "array", "items": { "type": "string" }, "description": "Their ids, or the last 6 or more characters of each." },
+                    "settled": { "type": "boolean", "description": "True to settle, false to reopen." },
+                    "title": { "type": "string", "description": "A new name, with one thread only." },
+                    "pinned": { "type": "boolean" }
+                }),
+                json!({
+                    "project": { "type": "string", "description": "The name of the project to move them to." }
+                }),
+            ),
             &["threads"],
         ),
         tool(
@@ -241,7 +278,11 @@ fn all_defs(trusted: bool) -> Vec<ToolDef> {
         ),
         tool(
             "github.repo.create",
-            "Create a GitHub repo and add it to this project, ready to push to. An awake machine clones it into the project folder; the answer says where.",
+            if manager {
+                "Create a GitHub repo, ready to push to, and clone it into your folder; the answer says where. projects.save adds it to a project."
+            } else {
+                "Create a GitHub repo and add it to this project, ready to push to. An awake machine clones it into the project folder; the answer says where."
+            },
             json!({
                 "name": { "type": "string", "description": "Letters, digits, '-', '_' and '.'." },
                 "org": { "type": "string", "description": "Defaults to the hub's GitHub account." },
@@ -257,28 +298,35 @@ pub async fn defs_for(hub: &HubRef, project: &Project) -> Vec<ToolDef> {
     let mut defs: Vec<ToolDef> = all_defs(project.trusted);
     if project.trusted {
         defs.extend(crate::manage::defs(hub).await);
+        defs.extend(crate::renting::defs(hub).await);
     } else {
-        defs.push(crate::access::def());
         defs.extend(crate::own::defs());
     }
-    defs.extend(crate::renting::defs(hub).await);
     defs.extend(crate::phone::defs(hub));
     defs
 }
 
-async fn def_of(hub: &HubRef, project: &Project, action: &str) -> Option<ToolDef> {
+fn has_tool(manager: bool, action: &str) -> bool {
+    TOOL_ACTIONS.contains(&action)
+        || crate::phone::is_tool(action)
+        || if manager {
+            crate::manage::is_manage(action) || crate::renting::is_tool(action)
+        } else {
+            crate::own::is_tool(action)
+        }
+}
+
+async fn def_of(hub: &HubRef, manager: bool, action: &str) -> Option<ToolDef> {
     let defs = if crate::phone::is_tool(action) {
         crate::phone::defs(hub)
+    } else if TOOL_ACTIONS.contains(&action) {
+        all_defs(manager)
+    } else if !manager {
+        crate::own::defs()
     } else if crate::renting::is_tool(action) {
         crate::renting::defs(hub).await
-    } else if TOOL_ACTIONS.contains(&action) {
-        all_defs(project.trusted)
-    } else if project.trusted {
-        crate::manage::defs(hub).await
     } else {
-        let mut own = crate::own::defs();
-        own.push(crate::access::def());
-        own
+        crate::manage::defs(hub).await
     };
     defs.into_iter().find(|d| d.action == action)
 }
@@ -315,19 +363,14 @@ pub async fn call_routed(
         .await?
         .ok_or_else(|| anyhow!("no such thread"))?;
     let p = hub.project_of(&t).await?;
-    let input = match def_of(hub, &p, action).await {
+    let input = match def_of(hub, p.trusted, action).await {
         Some(d) => crate::tool_input::check(&d.mcp_name(), &d.input_schema, input)?,
         None => input,
     };
     if crate::phone::is_tool(action) {
         return crate::phone::run(hub, machine, thread, action, input).await;
     }
-    if !(TOOL_ACTIONS.contains(&action)
-        || action.starts_with("exa.")
-        || crate::renting::is_tool(action)
-        || p.trusted && crate::manage::is_manage(action)
-        || !p.trusted && (action == ACCESS_REQUEST || crate::own::is_tool(action)))
-    {
+    if !(action.starts_with("exa.") || has_tool(p.trusted, action)) {
         let now: Vec<String> = defs_for_async(hub, &p)
             .await
             .iter()
@@ -339,14 +382,14 @@ pub async fn call_routed(
             now.join(", ")
         );
     }
-    if crate::manage::is_manage(action) && p.trusted {
+    if p.trusted && crate::manage::is_manage(action) {
         return crate::manage::run(hub, &t, action, input).await;
     }
     if crate::own::is_tool(action) {
         return crate::own::run(hub, &t, machine, p, action, &input).await;
     }
     if crate::renting::is_tool(action) {
-        return crate::renting::run(hub, &t, &p, action, &input).await;
+        return crate::renting::run(hub, &t, action, &input).await;
     }
     if action.starts_with("threads.") {
         return crate::manage::run_thread_tool(hub, &t, &p, action, &input).await;
@@ -359,9 +402,6 @@ pub async fn call_routed(
     }
     if let Some(exa_tool) = action.strip_prefix("exa.") {
         return hub.exa_call_for(thread, t.project, exa_tool, input).await;
-    }
-    if action == ACCESS_REQUEST {
-        return crate::access::request(hub, &t, &p, turn, &input).await;
     }
     if action == "secret.request" {
         return secret_request(hub, machine, route, thread, turn, &input).await;

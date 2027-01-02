@@ -1,4 +1,3 @@
-pub mod access;
 pub mod app;
 pub mod event;
 pub mod files;
@@ -6,16 +5,13 @@ pub mod images;
 pub mod inline;
 pub mod launcher;
 pub mod newer;
-pub mod paths;
 pub mod reply;
 pub mod runner;
 pub mod server;
 pub mod settings;
 pub mod turn_error;
 
-pub use access::*;
 pub use event::*;
-pub use paths::{ACCESS_DIR, VISITS_DIR};
 pub use server::*;
 
 use serde::{Deserialize, Serialize};

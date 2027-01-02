@@ -399,7 +399,6 @@ impl Runner {
             thread,
             request,
             response,
-            shown,
         } = call
         else {
             return;
@@ -413,7 +412,6 @@ impl Runner {
                 thread,
                 request,
                 response,
-                shown,
             },
         );
     }
@@ -559,9 +557,10 @@ impl Runner {
         let Some(copy) = &self.copy else {
             return requested;
         };
-        let Ok(projects) = copy.projects() else {
+        let Ok(mut projects) = copy.projects() else {
             return requested;
         };
+        projects.retain(|p| !p.trusted);
         if projects.iter().any(|p| p.id == requested) {
             return requested;
         }

@@ -13,8 +13,6 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
-use super::access::is_access;
-use super::approvals::holds_up_its_turn;
 use super::choices::Listed;
 use super::requests::RequestId;
 use super::{Hub, Outbound};
@@ -195,12 +193,12 @@ impl Hub {
             let threads = self.db.threads_on_machine(machine).await?;
             Ok(threads.iter().any(|t| t.project == asked.id))
         };
-        if on_this_computer || (!asked.trusted && (anywhere || ran_here().await?)) {
+        if !asked.trusted && (on_this_computer || anywhere || ran_here().await?) {
             return Ok((asked, None));
         }
         let own = self.computer_project(machine).await?;
         let notice = format!(
-            "This thread was started offline in {}, which has never run on this computer, so it's in {} instead.",
+            "This thread was started offline in {}, which doesn't run on this computer, so it's in {} instead.",
             asked.name, own.name
         );
         Ok((own, Some(notice)))
@@ -426,13 +424,9 @@ impl Hub {
             let done = if let Event::TurnStarted { turn, .. } = event {
                 hub.notes_heard(thread, Some(turn)).await
             } else if let Event::TurnCompleted { outcome, .. } = event {
-                let heard = match outcome {
+                match outcome {
                     TurnOutcome::Completed => hub.notes_heard(thread, None).await,
                     TurnOutcome::Interrupted | TurnOutcome::Failed => Ok(()),
-                };
-                match heard {
-                    Ok(()) => Box::pin(hub.turn_ended_access(thread)).await,
-                    Err(e) => Err(e),
                 }
             } else if let Event::Unread { item } = event {
                 let id = item.strip_suffix(":input").unwrap_or(item);
@@ -513,7 +507,7 @@ impl Hub {
             let Event::Request {
                 id,
                 turn: of,
-                request: AgentRequest::HubAction { action, .. },
+                request: AgentRequest::HubAction { .. },
             } = e.event
             else {
                 continue;
@@ -521,7 +515,7 @@ impl Hub {
             let Some(id) = RequestId::hub_id(&id) else {
                 continue;
             };
-            if of != turn || !holds_up_its_turn(&action) || !self.hub_request_pending(id).await {
+            if of != turn || !self.hub_request_pending(id).await {
                 continue;
             }
             self.cancel_hub_request(thread, id).await?;
@@ -615,9 +609,6 @@ impl Hub {
     pub(super) async fn end_turn(&self, thread: ThreadId, with_hub_cards: bool) -> Result<bool> {
         let open = self.db.open_turn(thread).await?;
         for e in self.db.open_requests(thread).await? {
-            if is_access(&e.event) {
-                continue;
-            }
             let Event::Request { id, .. } = e.event else {
                 continue;
             };
@@ -631,7 +622,7 @@ impl Hub {
                         now_ms(),
                         Event::RequestResolved {
                             id,
-                            response: RequestResponse::CANCELLED,
+                            response: RequestResponse::Cancelled,
                         },
                     )
                     .await?;
@@ -692,10 +683,9 @@ impl Hub {
                 )
                 .await;
             }
-            if self.db.open_requests(thread).await?.iter().any(|e| {
-                matches!(&e.event, Event::Request { id, .. } if RequestId::parse(id).is_hubs())
-                    && !is_access(&e.event)
-            }) {
+            if self.db.open_requests(thread).await?.iter().any(
+                |e| matches!(&e.event, Event::Request { id, .. } if RequestId::parse(id).is_hubs()),
+            ) {
                 status = ThreadStatus::Waiting;
             }
         }
@@ -992,18 +982,8 @@ impl Hub {
         request: String,
         response: RequestResponse,
     ) -> Result<()> {
-        self.respond_to_shown(thread, request, response, None).await
-    }
-
-    pub async fn respond_to_shown(
-        &self,
-        thread: ThreadId,
-        request: String,
-        response: RequestResponse,
-        shown: Option<AccessAsk>,
-    ) -> Result<()> {
         if let Some(id) = RequestId::hub_id(&request) {
-            return self.answer_hub(thread, id, response, shown).await;
+            return self.answer_hub(thread, id, response).await;
         }
         let t = self
             .db
@@ -1562,7 +1542,7 @@ impl Hub {
             managed: self.makes_machine(machine).await,
             api: Some(RUNNER_API),
             github: Some(github.clone()),
-            access: Some(self.access_files(machine).await?),
+            access: vec![],
         })
         .map_err(|_| anyhow!("the runner went away before it was welcomed"))?;
         if let Some(c) = self
@@ -1592,12 +1572,6 @@ impl Hub {
 
     async fn welcomed(self: &Arc<Self>, machine: MachineId) {
         self.redeliver_if_current(machine).await;
-        let hub = self.clone();
-        tokio::spawn(async move {
-            if let Err(e) = hub.place_missed(machine).await {
-                tracing::warn!(%machine, "couldn't place what the user allowed: {e:#}");
-            }
-        });
         self.computer_back(machine).await;
         self.touch_welcomed_machine(machine).await;
         self.publish_machine(machine).await;
@@ -1956,13 +1930,9 @@ pub(super) fn follow_event(
     at: &corra_core::clock::Hlc,
 ) -> rusqlite::Result<Followed> {
     let event = &stored.event;
-    let settled = if let Event::RequestResolved { id, .. } = event
-        && !super::access::asked_access(tx, thread, id)?
-    {
-        Some(settled_status(tx, thread)?)
-    } else {
-        None
-    };
+    let settled = matches!(event, Event::RequestResolved { .. })
+        .then(|| settled_status(tx, thread))
+        .transpose()?;
     if replied {
         corra_core::threads::note_reply(tx, thread, stored.seq)?;
     }
@@ -2004,7 +1974,7 @@ fn settled_status(
 ) -> rusqlite::Result<(ThreadStatus, Option<TurnOutcome>)> {
     let outcome = corra_core::events::last_outcome(c, thread)?;
     let open = corra_core::events::open_requests(c, thread)?;
-    let status = if open.iter().any(|e| !is_access(&e.event)) {
+    let status = if !open.is_empty() {
         ThreadStatus::Waiting
     } else if corra_core::events::open_turn(c, thread)?.is_some() {
         ThreadStatus::Running
@@ -2028,7 +1998,7 @@ pub(crate) fn status_after(
 ) -> Option<NextStatus> {
     let status = if matches!(event, Event::TurnStarted { .. }) {
         ThreadStatus::Running
-    } else if matches!(event, Event::Request { .. }) && !is_access(event) {
+    } else if matches!(event, Event::Request { .. }) {
         ThreadStatus::Waiting
     } else if let Event::TurnCompleted { outcome, .. } = event {
         match outcome {

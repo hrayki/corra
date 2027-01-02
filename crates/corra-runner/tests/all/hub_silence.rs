@@ -35,7 +35,7 @@ fn welcome() -> String {
         managed: false,
         api: None,
         github: None,
-        access: None,
+        access: vec![],
     })
     .unwrap()
 }

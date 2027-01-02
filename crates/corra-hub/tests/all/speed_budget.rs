@@ -351,7 +351,6 @@ async fn read_sub_frames(
             | HubToApp::Status { .. }
             | HubToApp::Queue { .. }
             | HubToApp::Usage { .. }
-            | HubToApp::AsksAccess { .. }
             | HubToApp::Working { .. }
             | HubToApp::Doing { .. }
             | HubToApp::Sent { .. }

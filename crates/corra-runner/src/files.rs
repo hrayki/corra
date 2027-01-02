@@ -111,8 +111,6 @@ pub async fn handle(
         RunnerRequest::TermOpen { .. }
         | RunnerRequest::TermAttach { .. }
         | RunnerRequest::Stop { .. }
-        | RunnerRequest::GiveAccess { .. }
-        | RunnerRequest::EndAccess { .. }
         | RunnerRequest::UpdateRunner
         | RunnerRequest::CheckAgents
         | RunnerRequest::UpdateAgent { .. }

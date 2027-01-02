@@ -1,4 +1,3 @@
-pub mod access;
 pub mod auth;
 pub mod batch;
 pub mod bills;
@@ -128,10 +127,6 @@ pub async fn build_reporting(opts: Options, starting: &starting::Starting) -> Re
     if let Err(e) = hub.restore_requests().await {
         tracing::warn!("couldn't pick up the requests left from before the restart: {e:#}");
     }
-    if let Some(seen) = storage::access_ends_seen() {
-        hub.end_all_if_behind(seen).await?;
-    }
-    hub.count_access_ends().await?;
     hub.restore_held_finishes().await;
     starting.phase("starting the hub's jobs");
     lifecycle::spawn(hub.clone()).await;

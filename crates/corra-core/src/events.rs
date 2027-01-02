@@ -1422,15 +1422,15 @@ mod tests {
             ]
         );
 
-        let access = parse(json!({
+        let secret = parse(json!({
             "kind": "request",
             "id": "r2",
             "turn": "t1",
-            "request": { "type": "hub_action", "action": "access.request", "input": { "why": huge } }
+            "request": { "type": "hub_action", "action": "secret.request", "input": { "why": huge } }
         }));
         assert_eq!(
-            [&access.request_id, &access.turn, &access.name].map(Option::as_deref),
-            [Some("r2"), Some("t1"), Some("access.request")]
+            [&secret.request_id, &secret.turn, &secret.name].map(Option::as_deref),
+            [Some("r2"), Some("t1"), Some("secret.request")]
         );
         let resolved = parse(json!({
             "kind": "request_resolved",

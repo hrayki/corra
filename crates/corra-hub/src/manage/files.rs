@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use corra_proto::*;
 use serde_json::{Value, json};
 
-use super::{Reach, find_thread_scoped, text};
+use super::{Reach, find_thread, text};
 use crate::hub::HubRef;
 
 pub async fn run(
@@ -13,7 +13,7 @@ pub async fn run(
     action: &str,
     input: &Value,
 ) -> Result<Value> {
-    let t = find_thread_scoped(hub, &text(input, "thread")?, from, Reach::Control(caller)).await?;
+    let t = find_thread(hub, &text(input, "thread")?, caller, from, Reach::Control).await?;
     let path = input["path"].as_str().unwrap_or("").trim();
     match action {
         "files.list" => list(hub, t.id, path).await,
