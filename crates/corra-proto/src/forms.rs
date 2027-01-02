@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 
-use crate::{Question, QuestionOption, RequestResponse};
+use crate::{
+    AskedField, AskedForm, AskedKind, AskedOption, Question, QuestionOption, RequestResponse,
+};
 
 const TYPED: [&str; 2] = ["_other", "_custom"];
 const DONE: &str = "Done";
@@ -53,6 +55,68 @@ struct Field {
     kind: Kind,
     options: Vec<(String, String)>,
     other: Option<String>,
+}
+
+impl Field {
+    fn shown(&self, of: &Value, required: bool) -> AskedField {
+        let kind = match (self.kind, of["format"].as_str()) {
+            (Kind::Many, _) => AskedKind::Many,
+            (Kind::Bool, _) => AskedKind::YesNo,
+            (Kind::Number, _) if of["type"] == "integer" => AskedKind::WholeNumber,
+            (Kind::Number, _) => AskedKind::Number,
+            (Kind::Text, _) if !self.options.is_empty() => AskedKind::One,
+            (Kind::Text, Some("email")) => AskedKind::Email,
+            (Kind::Text, Some("uri")) => AskedKind::Link,
+            (Kind::Text, Some("date")) => AskedKind::Date,
+            (Kind::Text, Some("date-time")) => AskedKind::DateTime,
+            (Kind::Text, _) => AskedKind::Text,
+        };
+        let (least, most) = match self.kind {
+            Kind::Many => ("minItems", "maxItems"),
+            Kind::Number => ("minimum", "maximum"),
+            Kind::Text | Kind::Bool => ("minLength", "maxLength"),
+        };
+        let from = if self.kind == Kind::Many {
+            &of["items"]
+        } else {
+            of
+        };
+        let described = ["oneOf", "anyOf"].iter().find_map(|k| from[*k].as_array());
+        let about = |value: &str| {
+            let mut all = described.into_iter().flatten();
+            text(&all.find(|c| c["const"] == value)?["description"])
+        };
+        let options = self.options.iter().map(|(value, label)| AskedOption {
+            label: label.clone(),
+            about: about(value),
+        });
+        let label = |said: String| {
+            let known = self.options.iter().find(|(value, _)| *value == said);
+            known.map_or(said, |(_, label)| label.clone())
+        };
+        let default = &of["default"];
+        let defaults = default
+            .as_array()
+            .map_or(std::slice::from_ref(default), |many| many);
+        AskedField {
+            label: text(&of["title"]).unwrap_or_else(|| self.key.clone()),
+            about: text(&of["description"]),
+            kind,
+            options: options.filter(|_| kind != AskedKind::YesNo).collect(),
+            required,
+            default: defaults.iter().filter_map(said).map(label).collect(),
+            min: of[least].as_f64(),
+            max: of[most].as_f64(),
+        }
+    }
+}
+
+fn said(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Bool(_) | Value::Number(_) => Some(v.to_string()),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -131,11 +195,7 @@ pub fn of_tool(
 fn suggest(f: &Field, q: &mut Question, default: &Value) {
     let many = default.as_array().cloned();
     for v in many.unwrap_or_else(|| vec![default.clone()]) {
-        let said = match &v {
-            Value::String(s) => s.clone(),
-            Value::Bool(_) | Value::Number(_) => v.to_string(),
-            Value::Null | Value::Array(_) | Value::Object(_) => continue,
-        };
+        let Some(said) = said(&v) else { continue };
         let known = f.options.iter().position(|(value, _)| *value == said);
         match known.and_then(|n| q.options.get_mut(n)) {
             Some(o) => {
@@ -227,9 +287,31 @@ fn field(key: &str, f: &Value, other: Option<String>) -> Option<(Field, Question
 }
 
 impl Form {
+    pub fn shown(&self, server: &str, asked: &Value) -> AskedForm {
+        let schema = &asked["requestedSchema"];
+        let required = schema["required"].as_array().into_iter().flatten();
+        let required: Vec<&str> = required.filter_map(Value::as_str).collect();
+        let fields = self.fields.iter();
+        AskedForm {
+            server: server.to_string(),
+            message: text(&asked["message"]).unwrap_or_default(),
+            url: text(&asked["url"]),
+            fields: fields
+                .map(|f| {
+                    let of = &schema["properties"][&f.key];
+                    f.shown(of, required.contains(&f.key.as_str()))
+                })
+                .collect(),
+        }
+    }
+
     pub fn reply(&self, response: &RequestResponse) -> Value {
-        let RequestResponse::Answers { answers } = response else {
-            return json!({ "action": "cancel" });
+        let answers = match response {
+            RequestResponse::Answers { answers } => answers,
+            RequestResponse::Deny { .. } => return json!({ "action": "decline" }),
+            RequestResponse::Allow { .. } | RequestResponse::Cancelled => {
+                return json!({ "action": "cancel" });
+            }
         };
         let Some(agrees) = self.agrees else {
             return json!({ "action": "accept", "content": self.content(answers) });
@@ -331,6 +413,49 @@ mod tests {
         assert_eq!(
             form.reply(&RequestResponse::Cancelled),
             json!({ "action": "cancel" })
+        );
+    }
+
+    #[test]
+    fn a_form_says_what_each_field_takes() {
+        let asked = json!({ "message": "Book a table", "requestedSchema": {
+            "type": "object", "required": ["when", "guests"], "properties": {
+                "guests": { "type": "integer", "title": "Guests", "minimum": 1, "maximum": 8, "default": 2 },
+                "mail": { "type": "string", "format": "email", "description": "For the receipt" },
+                "pets": { "type": "boolean", "title": "Pets", "default": false },
+                "when": { "type": "string", "oneOf": [
+                    { "const": "am", "title": "Morning", "description": "Before noon" },
+                    { "const": "pm", "title": "Evening" },
+                ], "default": "pm" },
+                "with": { "type": "array", "maxItems": 2, "items": { "enum": ["salt", "oil"] } },
+            },
+        } });
+        let schema = &asked["requestedSchema"];
+        let (form, questions) =
+            of_tool(&asked["message"], &Value::Null, schema, &Value::Null).unwrap();
+        let shown = serde_json::to_value(form.shown("desk", &asked)).unwrap();
+        assert_eq!(
+            shown,
+            json!({ "server": "desk", "message": "Book a table", "fields": [
+                { "label": "Guests", "kind": "whole_number", "required": true, "default": ["2"], "min": 1.0, "max": 8.0 },
+                { "label": "mail", "about": "For the receipt", "kind": "email", "required": false },
+                { "label": "Pets", "kind": "yes_no", "required": false, "default": ["No"] },
+                { "label": "when", "kind": "one", "required": true, "default": ["Evening"], "options": [
+                    { "label": "Morning", "about": "Before noon" }, { "label": "Evening" },
+                ] },
+                { "label": "with", "kind": "many", "required": false, "max": 2.0,
+                  "options": [{ "label": "salt" }, { "label": "oil" }] },
+            ] })
+        );
+        assert_eq!(questions.len(), 5);
+        let picked = [&["4"][..], &[], &["No"], &["Evening"], &["oil"]];
+        assert_eq!(
+            form.reply(&answers(&picked))["content"],
+            json!({ "guests": 4, "pets": false, "when": "pm", "with": ["oil"] })
+        );
+        assert_eq!(
+            form.reply(&RequestResponse::Deny { message: None }),
+            json!({ "action": "decline" })
         );
     }
 

@@ -270,7 +270,10 @@ pub(super) async fn on_form(ctx: &SessionCtx, st: &mut State, form: &Value) {
         id: id.to_string(),
         fields,
     };
-    let request = AgentRequest::Question { questions };
+    let request = AgentRequest::Question {
+        questions,
+        form: None,
+    };
     st.asks.ask(&ctx.out, id.to_string(), turn, request, ask);
 }
 

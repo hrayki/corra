@@ -101,7 +101,11 @@ impl Talk {
             return json!({ "action": "decline" });
         };
         self.asking.fetch_add(1, Ordering::Relaxed);
-        let answer = self.question(route, questions, params).await;
+        let request = AgentRequest::Question {
+            questions,
+            form: Some(Box::new(form.shown(&self.server.name, params))),
+        };
+        let answer = self.question(route, request, params).await;
         self.asking.fetch_sub(1, Ordering::Relaxed);
         form.reply(&answer.unwrap_or_else(|e| {
             tracing::warn!("an MCP server's question didn't get an answer: {e:#}");
@@ -112,7 +116,7 @@ impl Talk {
     async fn question(
         &self,
         route: &CallRef,
-        questions: Vec<corra_proto::Question>,
+        request: AgentRequest,
         params: &Value,
     ) -> Result<RequestResponse> {
         let (hub, thread, id) = (&self.hub, self.thread.id, new_id());
@@ -126,7 +130,7 @@ impl Talk {
         let asked = Asked {
             turn: &self.turn,
             action: MCP_QUESTION,
-            request: AgentRequest::Question { questions },
+            request,
             input: params.clone(),
         };
         hub.open_request(id, thread, asked, Some(route)).await?;

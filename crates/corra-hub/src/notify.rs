@@ -138,7 +138,7 @@ fn asks(request: &AgentRequest) -> String {
             ("Permissions", _) => "Wants more permissions".into(),
             _ => format!("Wants to use {tool}"),
         },
-        AgentRequest::Question { questions } => match questions.first() {
+        AgentRequest::Question { questions, .. } => match questions.first() {
             Some(q) => clip(&q.question),
             None => "Has a question".into(),
         },

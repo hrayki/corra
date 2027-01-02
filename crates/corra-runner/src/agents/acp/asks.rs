@@ -98,7 +98,10 @@ pub(super) fn on_form(ctx: &SessionCtx, st: &mut State, rpc: Value, params: &Val
         &ctx.out,
         id,
         turn,
-        AgentRequest::Question { questions },
+        AgentRequest::Question {
+            questions,
+            form: None,
+        },
         Ask {
             rpc,
             options: vec![],
@@ -189,6 +192,7 @@ fn question_request(call: &Value, options: &[Value]) -> AgentRequest {
             multi_select: false,
             options_only: true,
         }],
+        form: None,
     }
 }
 

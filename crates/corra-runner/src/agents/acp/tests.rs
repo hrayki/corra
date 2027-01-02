@@ -676,7 +676,7 @@ async fn bypass_mode_auto_approves_tools_but_still_surfaces_questions_and_toggle
     let q_id = match out.last() {
         Some(AgentOut::Event(Event::Request {
             id,
-            request: AgentRequest::Question { questions },
+            request: AgentRequest::Question { questions, .. },
             ..
         })) => {
             assert_eq!(questions[0].question, "Which database?");
@@ -967,7 +967,7 @@ async fn a_form_of_questions_is_asked_in_order_and_answered_with_its_values() {
         } }
     } })).await;
     let out = drain(&mut rx, asked).await;
-    let (id, AgentRequest::Question { questions }) = request_of(&out) else {
+    let (id, AgentRequest::Question { questions, .. }) = request_of(&out) else {
         panic!("not a question")
     };
     let asked: Vec<(&str, bool, usize)> = questions

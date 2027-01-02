@@ -75,7 +75,10 @@ fn turns_cut_off_by_a_runner_restart_are_closed_at_startup() {
         &Event::Request {
             id: "r1".into(),
             turn: "t1".into(),
-            request: AgentRequest::Question { questions: vec![] },
+            request: AgentRequest::Question {
+                questions: vec![],
+                form: None,
+            },
         },
     );
     queue_event(dir.path(), done, 1, 1, &started("t9"));

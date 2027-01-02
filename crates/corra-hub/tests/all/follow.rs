@@ -185,6 +185,7 @@ async fn cross_project_follow_notes_carry_status_only_while_same_project_keeps_t
                     multi_select: false,
                     options_only: false,
                 }],
+                form: None,
             },
         },
     ] {

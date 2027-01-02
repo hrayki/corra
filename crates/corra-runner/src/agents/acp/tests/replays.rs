@@ -111,7 +111,7 @@ fn asked_and_diffs(out: &[AgentOut]) -> (Vec<Question>, Vec<String>) {
             let Event::Request { request, .. } = e else {
                 return None;
             };
-            let AgentRequest::Question { questions } = request else {
+            let AgentRequest::Question { questions, .. } = request else {
                 return None;
             };
             Some(questions.clone())

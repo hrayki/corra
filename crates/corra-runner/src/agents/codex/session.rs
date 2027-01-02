@@ -959,7 +959,7 @@ async fn answer(
             }
             reply
         }
-        (AskKind::McpTool, RequestResponse::Cancelled { .. }) => json!({ "action": "cancel" }),
+        (AskKind::McpTool, RequestResponse::Cancelled) => json!({ "action": "cancel" }),
         (AskKind::McpTool, _) => json!({ "action": "decline" }),
         (AskKind::Question { ids }, RequestResponse::Answers { answers }) => {
             let mut map = serde_json::Map::new();
@@ -2154,7 +2154,10 @@ fn on_elicitation(
         &ctx.out,
         format!("codex-{}", uuid::Uuid::now_v7()),
         route.turn.clone(),
-        AgentRequest::Question { questions },
+        AgentRequest::Question {
+            questions,
+            form: None,
+        },
         Ask {
             rpc: id,
             kind: AskKind::Form { form },
@@ -2210,7 +2213,10 @@ fn on_question(ctx: &SessionCtx, st: &mut State, route: &Route, id: Value, param
         &ctx.out,
         request_id,
         turn,
-        AgentRequest::Question { questions },
+        AgentRequest::Question {
+            questions,
+            form: None,
+        },
         Ask {
             rpc: id,
             kind: AskKind::Question { ids },

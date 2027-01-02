@@ -36,6 +36,7 @@ pub(super) async fn on_control_request(
             let request = match tool.as_str() {
                 "AskUserQuestion" => AgentRequest::Question {
                     questions: parse_questions(&input),
+                    form: None,
                 },
                 "ExitPlanMode" => AgentRequest::PlanApproval {
                     plan: input["plan"].as_str().unwrap_or_default().to_string(),
@@ -102,7 +103,10 @@ async fn on_elicitation(
         &ctx.out,
         id.clone(),
         turn,
-        AgentRequest::Question { questions },
+        AgentRequest::Question {
+            questions,
+            form: None,
+        },
         PendingPermission {
             request_id: id,
             tool: "AskUserQuestion".into(),

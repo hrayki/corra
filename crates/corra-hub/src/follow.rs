@@ -54,7 +54,7 @@ pub fn note(t: &Thread, project: &str, event: &Event, last: Option<&str>) -> Opt
         Event::Request { request, .. } => {
             let what = match request {
                 AgentRequest::ToolApproval { tool, .. } => format!("it wants to use {tool}"),
-                AgentRequest::Question { questions } => match questions.as_slice() {
+                AgentRequest::Question { questions, .. } => match questions.as_slice() {
                     [] => "it has a question".to_string(),
                     [q] => format!("it asks \"{}\"", q.question),
                     [q, rest @ ..] => {

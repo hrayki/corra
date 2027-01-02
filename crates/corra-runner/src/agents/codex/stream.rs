@@ -333,7 +333,10 @@ fn wonder(ctx: &SessionCtx, st: &mut State, turn: String, item: &Value) {
         &ctx.out,
         id,
         turn,
-        AgentRequest::Question { questions },
+        AgentRequest::Question {
+            questions,
+            form: None,
+        },
         ask,
     );
 }
