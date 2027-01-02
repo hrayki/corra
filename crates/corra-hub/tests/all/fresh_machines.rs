@@ -565,7 +565,10 @@ async fn a_fresh_machine_goes_with_its_thread_even_when_its_session_was_never_sa
     g.hub.remove_thread(t).await.unwrap();
     g.hub.from_runner(fresh, &tx, unsaved).await.unwrap();
     corra_hub::lifecycle::sweep(&g.hub).await.unwrap();
-    assert_eq!(status().await, MachineStatus::Destroyed);
+    crate::until(&g.hub, "the fresh machine going", || async {
+        status().await == MachineStatus::Destroyed
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -679,8 +682,11 @@ async fn a_machine_whose_deletion_failed_is_deleted_though_it_has_unsaved_files(
         .await;
     assert!(began.unwrap());
     corra_hub::lifecycle::sweep(&g.hub).await.unwrap();
-    let left = g.hub.db().machine(fresh).await.unwrap().unwrap().status;
-    assert_eq!(left, MachineStatus::Destroyed);
+    crate::until(&g.hub, "the machine going", || async {
+        let m = g.hub.db().machine(fresh).await.unwrap().unwrap();
+        m.status == MachineStatus::Destroyed
+    })
+    .await;
 }
 
 #[tokio::test]
