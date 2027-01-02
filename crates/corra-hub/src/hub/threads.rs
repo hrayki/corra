@@ -51,6 +51,8 @@ pub struct Fresh {
 
 pub struct NewThread {
     pub id: ThreadId,
+    pub title: Option<String>,
+    pub rules: Option<String>,
     pub project: ProjectId,
     pub agent: AgentKind,
     pub machine: Option<MachineId>,
@@ -68,6 +70,8 @@ impl NewThread {
     pub fn new(project: ProjectId, agent: AgentKind) -> Self {
         NewThread {
             id: new_id(),
+            title: None,
+            rules: None,
             project,
             agent,
             machine: None,
@@ -626,7 +630,7 @@ impl Hub {
         let t = Thread {
             id: n.id,
             project: p.id,
-            title: title_from(input),
+            title: n.title.unwrap_or_else(|| title_from(input)),
             agent: n.agent,
             machine: n.machine,
             session_id: None,
@@ -645,6 +649,7 @@ impl Hub {
             started_in: n.started_in,
             nested: n.nested,
             worktree: n.worktree,
+            rules: n.rules,
         };
         Ok((t, notices))
     }
@@ -1516,7 +1521,11 @@ impl Hub {
             resume_at: notes.resume_at,
             context: Some(context),
             shared: Some(self.shared_session()),
-            rules: p.rules.clone(),
+            rules: if p.trusted {
+                t.rules.clone().unwrap_or_default()
+            } else {
+                p.rules.clone()
+            },
             github_sign_in: crate::github_auth::signed_in(self).await,
             images: self.db.held_images(thread).await?,
             agent_version: None,

@@ -187,6 +187,7 @@ async fn runner_with_thread(hub: &corra_hub::hub::HubRef, name: &str, trusted: b
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     let (tx, rx) = mpsc::unbounded_channel();

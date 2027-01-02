@@ -304,6 +304,7 @@ async fn add_caller(hub: &HubRef, project: ProjectId, title: &str) -> (MachineId
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
     (machine, thread.id)

@@ -134,8 +134,8 @@ fn write_thread(
     resume_at: Option<&str>,
 ) -> rusqlite::Result<()> {
     tx.execute(
-        "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch, clocks, resume_at, started_in)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+        "INSERT INTO threads(id, project, title, agent, machine, session_id, cwd, settings, status, last_seq, created_at, updated_at, pinned_at, settled_at, hidden_at, started_by, last_reply_seq, seen_seq, nested, worktree, branch, clocks, resume_at, started_in, rules)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
          ON CONFLICT(id) DO UPDATE SET
            project = excluded.project,
            title = excluded.title,
@@ -159,7 +159,8 @@ fn write_thread(
            branch = excluded.branch,
            clocks = excluded.clocks,
            resume_at = excluded.resume_at,
-           started_in = excluded.started_in",
+           started_in = excluded.started_in,
+           rules = excluded.rules",
         params![
             t.id.to_string(),
             t.project.to_string(),
@@ -185,6 +186,7 @@ fn write_thread(
             corra_core::json(clocks),
             resume_at,
             t.started_in,
+            t.rules,
         ],
     )?;
     Ok(())

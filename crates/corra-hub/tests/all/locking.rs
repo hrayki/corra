@@ -47,6 +47,7 @@ async fn thread(hub: &HubRef) -> Thread {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     t

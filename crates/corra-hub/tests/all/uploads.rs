@@ -72,6 +72,7 @@ async fn streaming_upload_requires_auth_and_pipes_file_to_runner() {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
 
@@ -225,6 +226,7 @@ async fn offline_computer_with(
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
     Offline {

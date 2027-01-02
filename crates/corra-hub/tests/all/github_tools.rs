@@ -160,6 +160,7 @@ async fn with_github(app: Router) -> (tempfile::TempDir, HubRef, Thread) {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     (dir, hub, t)

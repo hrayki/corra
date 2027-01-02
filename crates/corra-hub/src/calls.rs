@@ -257,11 +257,18 @@ pub fn exec_call(hub: &HubRef, call: AppCall) -> BoxFuture<'_, Result<Value>> {
         c @ AppCall::ThreadPr { .. } => to(thread_pr(hub, c), |r| r.thread_pr),
         call @ AppCall::CreateThread { .. } => to(create_thread(hub, call), |r| r.create_thread),
         call @ AppCall::CreateManager { .. } => to(create_manager(hub, call), |r| r.create_manager),
-        AppCall::MakeManager { thread, place } => {
-            to(async move { hub.make_manager(thread, place).await }, |r| {
-                r.make_manager
-            })
-        }
+        AppCall::MakeManager {
+            thread,
+            place,
+            rules,
+        } => to(
+            async move { hub.make_manager(thread, place, rules).await },
+            |r| r.make_manager,
+        ),
+        AppCall::SetManagerRules { thread, rules } => to(
+            async move { hub.set_manager_rules(thread, rules).await },
+            |r| r.set_manager_rules,
+        ),
         AppCall::EndManager { thread, project } => {
             to(async move { hub.end_manager(thread, project).await }, |r| {
                 r.end_manager
@@ -760,6 +767,8 @@ async fn create_thread(hub: &HubRef, call: AppCall) -> Result<Thread> {
 
 async fn create_manager(hub: &HubRef, call: AppCall) -> Result<Thread> {
     let AppCall::CreateManager {
+        name,
+        rules,
         place,
         agent,
         settings,
@@ -769,8 +778,14 @@ async fn create_manager(hub: &HubRef, call: AppCall) -> Result<Thread> {
     else {
         return Err(misrouted());
     };
-    hub.create_manager(place, agent, settings, input, client_id)
-        .await
+    let new = crate::hub::NewManager {
+        place,
+        name,
+        rules,
+        agent,
+        settings,
+    };
+    hub.create_manager(new, input, client_id).await
 }
 
 async fn send_call(hub: &HubRef, call: AppCall) -> Result<Sent> {

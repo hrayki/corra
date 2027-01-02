@@ -138,6 +138,7 @@ async fn thread_in(hub: &HubRef, p: &Project) -> (MachineId, ThreadId) {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     (m.id, t.id)

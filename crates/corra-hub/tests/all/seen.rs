@@ -46,6 +46,7 @@ async fn new_thread(hub: &HubRef) -> ThreadId {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     t.id

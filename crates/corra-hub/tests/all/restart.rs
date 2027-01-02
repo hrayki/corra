@@ -112,6 +112,7 @@ async fn left_open(dir: &std::path::Path, runner_said: Option<ThreadStatus>) -> 
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     for e in [
@@ -254,6 +255,7 @@ async fn rig() -> (Rig, String, HubRef) {
             started_in: None,
             nested: false,
             worktree: None,
+            rules: None,
         })
         .await
         .unwrap();

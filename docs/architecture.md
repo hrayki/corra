@@ -788,11 +788,18 @@ can be many. Only an app makes one (`create_manager`), turns a thread into one (
 **A manager's home.** A thread is a manager when its project is a *home*: a row in `projects` with `trusted` set, made
 with the first manager that runs there and deleted, with its machine, when the last one leaves
 (`crates/corra-hub/src/hub/managers.rs`). The home gives managers what a project gives its threads, by the same code: a
-machine with its size and sleep, env vars, rules, a setup script and usage. Managers on one machine share one home, so
-they share those too. `ManagerPlace` says where a manager goes: `new` makes a home with its own cloud machine, `shared`
-joins a home that's there, and `computer` makes one on a paired computer. An app changes a home with `update_project`,
-and a manager with `projects.save`. Apps get homes in the list of projects, marked `trusted`. Everything else that takes
-a project refuses a home: starting or moving a thread there, deleting it, and bringing sessions in.
+machine with its size and sleep, env vars, a setup script and usage. Managers on one machine share one home, so they
+share those too. `ManagerPlace` says where a manager goes: `new` makes a home with its own cloud machine, `shared` joins
+a home that's there, and `computer` joins the one on a paired computer, or makes it. An app changes a home with
+`update_project`, and a manager with `projects.save`. Apps get homes in the list of projects, marked `trusted`.
+Everything else that takes a project refuses a home: starting or moving a thread there, deleting it, and bringing
+sessions in.
+
+**Name and rules.** Each manager has its own, also beside others on one machine. `create_manager` takes a name, which is
+the thread's title and keeps the agent from naming it, and rules, which are on the thread (`Thread.rules`) and take the
+place of a project's rules. A home has none: `change_project` refuses them. They change with `set_manager_rules` in an
+app and with `threads.change` by any manager, apply from the manager's next message, go along to another home and into a
+fork, and are gone once it's a normal thread.
 
 **What a normal thread reaches.** One function answers it for every thread tool, `check_reach` in `manage.rs`:
 
@@ -848,8 +855,8 @@ Each thread's agent gets a few lines added to its system prompt. The runner says
 any extra folders. The hub's `StartSpec.context` follows: its project, or that it's a manager, and what it may do,
 whether `gh` and git have the hub's GitHub sign-in, the names of the env vars Corra sets, never their values, which
 machine it's on and whether that is the user's own computer, sleeps when idle or is deleted at a set time, and the
-project's repos when it has more than one. The shared rules from Settings › Agents come next, then the project's rules;
-Corra writes no `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code gets them with
+project's repos when it has more than one. The shared rules from Settings › Agents come next, then the project's rules,
+or a manager's own; Corra writes no `AGENTS.md` or `CLAUDE.md` of its own into any folder. Claude Code gets them with
 `--append-system-prompt`, Antigravity through `_meta.antigravity.systemPrompt.append`, Grok Build through `_meta.rules`
 and, for a session it reopens, in that session's own files, Codex through `developerInstructions`, and OpenCode through
 an `instructions` file passed in `OPENCODE_CONFIG_CONTENT`, which joins the user's own config. A change to any of them

@@ -53,6 +53,7 @@ async fn thread(hub: &HubRef, project: ProjectId, title: &str) -> ThreadId {
             started_in: None,
             nested: false,
             worktree: None,
+            rules: None,
         })
         .await
         .unwrap();

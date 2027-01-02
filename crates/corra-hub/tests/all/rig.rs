@@ -84,6 +84,7 @@ pub(super) async fn thread(
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     t

@@ -40,6 +40,7 @@ fn thread_row(
             path: "~/worktrees/builder".into(),
             branch: "corra/builder".into(),
         }),
+        rules: None,
     }
 }
 
@@ -241,6 +242,9 @@ async fn fixture_manager(hub: &HubRef, worker: ThreadId) {
         .await
         .unwrap();
     let manager = thread(hub, home.id, None, "runs the fixture").await;
+    hub.set_manager_rules(manager.id, "Hand out the work.".into())
+        .await
+        .unwrap();
     let ask = vec![InputPart::Text {
         text: "how far are you?".into(),
     }];
@@ -782,7 +786,9 @@ async fn everything_the_current_fixture_stores_still_opens() {
     assert_eq!(offered.len(), 1);
     assert_eq!(offered[0].messages[0].id, "given-back-fixture");
 
-    assert!(hub.is_manager(titled("runs the fixture")).await.unwrap());
+    let manager = titled("runs the fixture");
+    assert!(hub.is_manager(manager).await.unwrap());
+    assert_eq!(manager.rules.as_deref(), Some("Hand out the work."));
     let sent = crate::db_file(dir.path());
     let sent = sent.query_row("SELECT SUM(sent) FROM exchanges", [], |r| {
         r.get::<_, i64>(0)

@@ -223,17 +223,19 @@ impl Runner {
             .own_thread(thread)
             .and_then(|own| own.session_id)
             .or(t.session_id);
+        let spec = self.offline_spec(
+            thread,
+            t.project,
+            t.agent,
+            t.cwd,
+            settings.unwrap_or(t.settings),
+        );
         Some(StartSpec {
             resume_session: session_id,
             next_seq: t.last_seq + 1,
             resume_at,
-            ..self.offline_spec(
-                thread,
-                t.project,
-                t.agent,
-                t.cwd,
-                settings.unwrap_or(t.settings),
-            )
+            rules: t.rules.unwrap_or(spec.rules),
+            ..spec
         })
     }
 

@@ -410,10 +410,13 @@ async fn a_manager_works_in_every_project_and_changes_its_own_settings() {
         .unwrap();
     let home = projects.as_array().unwrap().iter();
     let home = home.clone().find(|p| p["manager"] == true).unwrap();
-    let rules = json!({ "project": home["name"], "rules": "Keep it short." });
-    call(&r.hub, &lead, "projects.save", rules).await.unwrap();
+    let script = json!({ "project": home["name"], "script": "make tools" });
+    call(&r.hub, &lead, "projects.save", script).await.unwrap();
     let home = r.hub.db().project(lead.project).await.unwrap().unwrap();
-    assert_eq!(home.rules, "Keep it short.");
+    assert_eq!(home.script, "make tools");
+    let rules = json!({ "project": home.name, "rules": "Keep it short." });
+    let refused = call(&r.hub, &lead, "projects.save", rules).await;
+    assert!(refused.is_err(), "{refused:?}");
 }
 
 #[tokio::test]
@@ -486,8 +489,9 @@ async fn a_thread_made_a_manager_closes_to_who_listened_and_opens_again_when_it_
         started(&made),
         made["threads"][1]["thread"].as_str().unwrap().to_string(),
     );
-    assert!(told(&mut r).await.contains('a'));
-    assert!(told(&mut r).await.contains('b'));
+    let mut prompts = [told(&mut r).await, told(&mut r).await].map(|p| p.trim_end().ends_with('a'));
+    prompts.sort();
+    assert_eq!(prompts, [false, true]);
     for t in [rising, rest.parse().unwrap()] {
         r.hub
             .set_thread_status(t, ThreadStatus::Idle)
@@ -646,4 +650,105 @@ async fn two_agents_that_keep_waking_each_other_stop_until_the_user_writes() {
     user_says(&r.hub, lead.id, "go on").await;
     send(&lead, &worker).await.unwrap();
     send(&worker, &lead).await.unwrap();
+}
+
+async fn rules_given(
+    hub: &HubRef,
+    t: &Thread,
+    runner: &mut mpsc::UnboundedReceiver<HubMsg>,
+) -> String {
+    user_says(hub, t.id, "go on").await;
+    loop {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(5), runner.recv())
+            .await
+            .expect("the message never reached the machine")
+            .unwrap();
+        answer(hub, t.machine.unwrap(), &msg);
+        if let HubMsg::Prompt { spec, delivery, .. } = msg {
+            assert_eq!(spec.thread, t.id);
+            hub.took(&delivery).await;
+            return spec.rules;
+        }
+    }
+}
+
+#[tokio::test]
+async fn managers_on_one_machine_each_have_their_own_name_and_rules_also_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = serve(dir.path()).await;
+    let laptop = machine(&hub, "laptop", EXISTING_PROVIDER, None).await.id;
+    let mut made = vec![];
+    for (name, rules) in [("Personal", "Ask about money."), ("Public", "Be polite.")] {
+        let t = app(
+            &hub,
+            json!({
+                "op": "create_manager", "place": { "on": "computer", "machine": laptop },
+                "name": name, "rules": rules, "agent": "claude", "settings": {}, "input": []
+            }),
+        );
+        let t: Thread = serde_json::from_value(t.await.unwrap()).unwrap();
+        assert_eq!((t.title.as_str(), t.rules.as_deref()), (name, Some(rules)));
+        made.push(t);
+    }
+    let [personal, public] = &made[..] else {
+        panic!("{made:?}");
+    };
+    assert_eq!(personal.project, public.project);
+    let mut runner = attach(&hub, laptop).await;
+    assert_eq!(
+        rules_given(&hub, personal, &mut runner).await,
+        "Ask about money."
+    );
+    assert_eq!(rules_given(&hub, public, &mut runner).await, "Be polite.");
+    let change = json!({ "threads": [public.id], "rules": "Be brief." });
+    call(&hub, personal, "threads.change", change)
+        .await
+        .unwrap();
+    hub.begin_shutdown();
+
+    let hub = serve(dir.path()).await;
+    let mut runner = attach(&hub, laptop).await;
+    assert_eq!(rules_given(&hub, public, &mut runner).await, "Be brief.");
+    assert_eq!(
+        rules_given(&hub, personal, &mut runner).await,
+        "Ask about money."
+    );
+    assert_eq!(row(&hub, personal.id).await.title, "Personal");
+}
+
+#[tokio::test]
+async fn rules_stay_with_a_manager_that_moves_and_go_when_it_stops_being_one() {
+    let r = rig().await;
+    let new = NewThread {
+        title: Some("keeps the books".into()),
+        machine: Some(r.cloud),
+        ..NewThread::new(r.project.id, AgentKind::Claude)
+    };
+    let id = r.hub.add_thread(new, &[]).await.unwrap().id;
+    r.hub
+        .set_thread_status(id, ThreadStatus::Idle)
+        .await
+        .unwrap();
+    let (shop, other) = project_with_a_thread(&r, "shop").await;
+    let make = |place: Value| json!({ "op": "make_manager", "thread": id, "place": place });
+    let mut with_rules = make(json!({ "on": "new", "provider": "modal" }));
+    with_rules["rules"] = json!("Ask before you spend.");
+    app(&r.hub, with_rules).await.unwrap();
+    app(&r.hub, make(json!({ "on": "new", "provider": "modal" })))
+        .await
+        .unwrap();
+    let moved = row(&r.hub, id).await;
+    assert_eq!(
+        (moved.title.as_str(), moved.rules.as_deref()),
+        ("keeps the books", Some("Ask before you spend."))
+    );
+    assert_eq!(r.hub.homes().await.unwrap().len(), 1);
+
+    let end = json!({ "op": "end_manager", "thread": id, "project": shop.id });
+    app(&r.hub, end).await.unwrap();
+    assert_eq!(row(&r.hub, id).await.rules, None);
+    let rules = json!({ "op": "set_manager_rules", "thread": id, "rules": "x" });
+    assert!(app(&r.hub, rules).await.is_err());
+    let rules = json!({ "threads": [other.id], "rules": "x" });
+    assert!(call(&r.hub, &other, "threads.change", rules).await.is_err());
 }

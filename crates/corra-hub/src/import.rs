@@ -547,6 +547,7 @@ async fn bring_one(hub: &HubRef, machine: MachineId, s: FoundSession) -> Result<
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.keep_brought(t, events, b.files, repo).await
 }

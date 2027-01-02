@@ -12,10 +12,11 @@ struct Wanted {
     settled: Option<bool>,
     pinned: Option<bool>,
     title: Option<String>,
+    rules: Option<String>,
     project: Option<Project>,
 }
 
-async fn wanted(hub: &HubRef, input: &Value, threads: usize) -> Result<Wanted> {
+async fn wanted(hub: &HubRef, input: &Value, threads: usize, manager: bool) -> Result<Wanted> {
     let title = input["title"]
         .as_str()
         .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -25,6 +26,10 @@ async fn wanted(hub: &HubRef, input: &Value, threads: usize) -> Result<Wanted> {
     if title.is_some() && threads > 1 {
         bail!("give title with one thread at a time");
     }
+    let rules = input["rules"].as_str().map(String::from);
+    if rules.is_some() && threads > 1 {
+        bail!("give rules with one manager at a time");
+    }
     let project = match input["project"].as_str() {
         Some(name) => Some(find_project(hub, name).await?),
         None => None,
@@ -33,14 +38,23 @@ async fn wanted(hub: &HubRef, input: &Value, threads: usize) -> Result<Wanted> {
         settled: input["settled"].as_bool(),
         pinned: input["pinned"].as_bool(),
         title,
+        rules,
         project,
     };
     if wanted.settled.is_none()
         && wanted.pinned.is_none()
         && wanted.title.is_none()
+        && wanted.rules.is_none()
         && wanted.project.is_none()
     {
-        bail!("say what to change: settled, project, title or pinned");
+        bail!(
+            "say what to change: {}",
+            if manager {
+                "settled, project, title, pinned or rules"
+            } else {
+                "settled, title or pinned"
+            }
+        );
     }
     Ok(wanted)
 }
@@ -81,6 +95,9 @@ async fn one(
         }
         hub.move_thread(t.id, to.id, false).await?;
     }
+    if let Some(rules) = w.rules.clone() {
+        hub.set_manager_rules(t.id, rules).await?;
+    }
     if w.settled == Some(true) {
         hub.unfollow(t.id, caller.id).await;
     }
@@ -106,7 +123,7 @@ pub async fn run(hub: &HubRef, caller: &Thread, from: &Project, input: &Value) -
     if keys.is_empty() || keys.len() > MOST {
         bail!("threads is a list of 1 to {MOST} thread ids");
     }
-    let w = wanted(hub, input, keys.len()).await?;
+    let w = wanted(hub, input, keys.len(), from.trusted).await?;
     let threads = hub.db().threads().await?;
     let mut changed = vec![];
     let mut failed = vec![];

@@ -29,6 +29,7 @@ fn make_thread(project: ProjectId, machine: MachineId, title: &str) -> Thread {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     }
 }
 

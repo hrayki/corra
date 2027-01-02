@@ -263,6 +263,7 @@ async fn a_removed_paired_machine_is_cut_off_and_its_token_refused() {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
 
@@ -466,6 +467,7 @@ async fn deleting_a_cloud_machine_forgets_its_sleep_and_clears_its_token() {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
 

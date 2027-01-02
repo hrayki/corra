@@ -100,6 +100,7 @@ async fn thread_with(
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     s.hub.db().insert_thread(&t).await.unwrap();
     t

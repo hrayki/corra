@@ -178,6 +178,7 @@ async fn local_daemon_speaks_app_protocol_offline_and_replays_on_reconnect() {
             started_in: None,
             nested: false,
             worktree: None,
+            rules: None,
         };
         copy.seed_thread(&thread).unwrap();
         set_own_state(

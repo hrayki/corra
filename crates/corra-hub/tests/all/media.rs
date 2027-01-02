@@ -73,6 +73,7 @@ async fn media_route_enforces_auth_image_mime_and_sandbox_csp() {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
 

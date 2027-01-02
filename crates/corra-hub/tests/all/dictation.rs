@@ -319,6 +319,7 @@ async fn said_and_answered(hub: &HubRef, said: &str, answers: &[&str]) {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     let asks = json!({ "kind": "turn_started", "turn": "1", "settings": {}, "input": [{ "type": "text", "text": said }] });

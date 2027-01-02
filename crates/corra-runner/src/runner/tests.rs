@@ -585,6 +585,7 @@ fn local_thread(id: ThreadId) -> Thread {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     }
 }
 

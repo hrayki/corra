@@ -112,6 +112,7 @@ async fn rig_that_waits(before_a_chunk: Before) -> Rig {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     Rig {

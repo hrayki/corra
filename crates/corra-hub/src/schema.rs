@@ -2903,6 +2903,7 @@ fn managers_are_threads(tx: &Transaction) -> Result<()> {
     tx.execute_batch(
         "ALTER TABLE queue DROP COLUMN approved;
          ALTER TABLE deliveries DROP COLUMN approved;
+         ALTER TABLE threads ADD COLUMN rules TEXT;
          CREATE TABLE exchanges (
              a TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
              b TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,

@@ -43,6 +43,7 @@ pub use approvals::Approval;
 pub use blobs::{IMAGE_BLOB_BYTES, Refused};
 pub use corra_core::ThreadChange;
 pub use env::{EnvChange, env_named, no_env};
+pub use managers::NewManager;
 pub use projects::MAX_PROJECT_ICON_BYTES;
 pub(crate) use projects::check_project_icon;
 pub use requests::{CallRef, CallRoute, RequestId, Waiter};

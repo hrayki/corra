@@ -81,7 +81,7 @@ impl Hub {
         } else {
             vec![]
         };
-        self.move_family(t, &to).await?;
+        self.move_family(t, &to, None).await?;
         let mut done = Moved {
             moved: 1,
             stayed: 0,
@@ -89,7 +89,7 @@ impl Hub {
         };
         for id in others {
             let went = match self.moving_thread(id).await {
-                Ok(t) => self.move_family(t, &to).await,
+                Ok(t) => self.move_family(t, &to, None).await,
                 Err(e) => Err(e),
             };
             match went {
@@ -118,6 +118,7 @@ impl Hub {
         self: &Arc<Self>,
         t: Thread,
         to: &Project,
+        rules: Option<String>,
     ) -> Result<()> {
         let from = t.project;
         if from == to.id {
@@ -165,9 +166,9 @@ impl Hub {
                     crate::worktrees::clean_later(tx, id, now)?;
                     tx.execute(
                         "UPDATE threads SET project = ?2, machine = ?3, cwd = ?4, worktree = NULL, branch = NULL,
-                           cache_tokens = NULL, nested = nested AND NOT ?5
+                           cache_tokens = NULL, nested = nested AND NOT ?5, rules = ?6
                           WHERE id = ?1",
-                        params![id, project, machine, cwd, makes_manager],
+                        params![id, project, machine, cwd, makes_manager, rules],
                     )?;
                     changes::note(tx, ChangeKind::Thread, id)?;
                 }

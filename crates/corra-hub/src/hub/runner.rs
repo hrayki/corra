@@ -163,6 +163,7 @@ impl Hub {
             started_in: None,
             nested: false,
             worktree: None,
+            rules: None,
         };
         self.db.insert_thread(&t).await?;
         self.publish_thread(t.id).await;

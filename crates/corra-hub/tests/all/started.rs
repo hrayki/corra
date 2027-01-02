@@ -82,6 +82,7 @@ async fn setup() -> Setup {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&lead).await.unwrap();
     Setup {

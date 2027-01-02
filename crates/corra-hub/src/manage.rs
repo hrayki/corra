@@ -127,7 +127,7 @@ pub async fn defs(hub: &HubRef) -> Vec<ToolDef> {
                 "size": size,
                 "disk_gb": { "type": "integer", "description": "Disk size in GB, where the provider lets you choose it. Bigger disks grow on the next wake; smaller ones apply to the next machine." },
                 "repos": { "type": "array", "items": { "type": "string" }, "description": "GitHub repos as owner/name. One it already has can go by its name." },
-                "rules": { "type": "string", "description": "What every agent in the project reads first." },
+                "rules": { "type": "string", "description": "What every agent in the project reads first. Managers have rules of their own, in threads.change." },
                 "script": { "type": "string", "description": "Setup script: bash, run in the project folder on every new machine and again when it changes, so it must be safe to run twice. It stops at the first command that fails. Like apt-get install -y ffmpeg, mise use -g node@22, or mise install in a repo with a mise.toml." },
                 "env": { "type": "array", "items": env_ref },
                 "icon": { "type": "string", "description": "Path to a 128×128 PNG on this machine, or an empty string to remove the icon." }
@@ -776,7 +776,7 @@ async fn list_projects(hub: &HubRef, input: &Value) -> Result<Value> {
                 "kind": p.kind,
                 "size": p.size,
                 "disk_gb": p.disk_gb,
-                "rules": p.rules,
+                "rules": (!p.trusted).then_some(&p.rules),
                 "script": p.script,
                 "env": env_of(hub, &p).await,
                 "temporary_machines": {
@@ -1080,7 +1080,7 @@ async fn saved(hub: &HubRef, p: Project, icon: IconUpdate) -> Result<Value> {
         "size": p.size,
         "disk_gb": p.disk_gb,
         "repos": p.repos.iter().map(|r| r.github.clone().unwrap_or_else(|| r.name.clone())).collect::<Vec<_>>(),
-        "rules": p.rules,
+        "rules": (!p.trusted).then_some(&p.rules),
         "script": p.script,
         "env": env,
     }))

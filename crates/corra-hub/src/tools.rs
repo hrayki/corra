@@ -184,7 +184,8 @@ fn all_defs(manager: bool) -> Vec<ToolDef> {
                     "pinned": { "type": "boolean" }
                 }),
                 json!({
-                    "project": { "type": "string", "description": "The name of the project to move them to." }
+                    "project": { "type": "string", "description": "The name of the project to move them to." },
+                    "rules": { "type": "string", "description": "A manager's own rules, which it reads first, in place of the old ones. With one manager only, this thread too. threads.read shows them." }
                 }),
             ),
             &["threads"],

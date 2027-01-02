@@ -67,6 +67,7 @@ async fn messages_sent_one_after_another_queue_in_that_order() {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
 

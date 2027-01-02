@@ -391,6 +391,7 @@ pub(crate) async fn thread(hub: &HubRef, p: &Project, machine: MachineId) -> Thr
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     t.id

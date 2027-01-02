@@ -398,6 +398,7 @@ async fn an_open_thread_lets_its_machine_sleep_and_a_waiting_question_holds_it_a
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     hub.watch(t.id, true);

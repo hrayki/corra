@@ -36,6 +36,7 @@ async fn long_thread(hub: &HubRef) -> Thread {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     let add = async |e: Event| hub.append(t.id, None, 1, e).await.unwrap();
@@ -441,6 +442,7 @@ async fn settle_thread(
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     let row = t.clone();
@@ -570,6 +572,7 @@ async fn blank_thread(hub: &HubRef, name: &str, status: ThreadStatus) -> Thread 
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     t

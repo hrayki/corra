@@ -318,6 +318,12 @@ pub enum AppCall {
         client_id: Option<String>,
     },
     CreateManager {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        rules: Option<String>,
         place: ManagerPlace,
         agent: AgentKind,
         settings: AgentSettings,
@@ -329,6 +335,13 @@ pub enum AppCall {
     MakeManager {
         thread: ThreadId,
         place: ManagerPlace,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        rules: Option<String>,
+    },
+    SetManagerRules {
+        thread: ThreadId,
+        rules: String,
     },
     EndManager {
         thread: ThreadId,

@@ -52,6 +52,7 @@ fn some_thread(agent: AgentKind) -> Thread {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     }
 }
 

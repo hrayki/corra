@@ -248,6 +248,7 @@ pub(super) fn thread_row(project: ProjectId, machine: Option<MachineId>, title: 
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     }
 }
 

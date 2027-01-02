@@ -136,6 +136,9 @@ impl Hub {
                     p.repos = r;
                 }
                 if let Some(r) = c.rules {
+                    if p.trusted && !r.trim().is_empty() {
+                        bail!("each manager has rules of its own, so {} has none", p.name);
+                    }
                     p.rules = r;
                 }
                 if let Some(s) = c.script {

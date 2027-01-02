@@ -72,6 +72,7 @@ async fn serve(dir: &std::path::Path) -> (String, HubRef, ThreadId, MachineId) {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     (addr.to_string(), hub, t.id, machine)

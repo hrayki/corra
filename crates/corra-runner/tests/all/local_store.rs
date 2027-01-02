@@ -31,6 +31,7 @@ fn thread(id: ThreadId, project: ProjectId, machine: MachineId, title: &str) -> 
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     }
 }
 

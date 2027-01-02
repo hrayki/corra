@@ -307,6 +307,7 @@ async fn header(hub: &HubRef, caller: &Thread, t: &Thread, turns: i64, turn: i64
         "effort": t.settings.effort,
         "permission_mode": t.settings.permission_mode,
         "folder": t.cwd,
+        "rules": t.rules,
         "turns": turns,
         "turn": turn,
     });

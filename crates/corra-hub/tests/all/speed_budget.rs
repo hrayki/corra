@@ -95,6 +95,7 @@ async fn seed_realistic(hub: &HubRef) -> ThreadId {
             started_in: None,
             nested: false,
             worktree: None,
+            rules: None,
         };
         hub.db().insert_thread(&t).await.unwrap();
     }
@@ -411,6 +412,7 @@ async fn empty_thread(hub: &HubRef, name: &str) -> ThreadId {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     tid

@@ -158,6 +158,7 @@ mod tests {
             started_in: None,
             nested: false,
             worktree: None,
+            rules: None,
         }
     }
 

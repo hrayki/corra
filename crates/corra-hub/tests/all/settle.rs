@@ -122,6 +122,7 @@ async fn thread(hub: &HubRef, project: ProjectId, machine: MachineId, title: &st
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     t

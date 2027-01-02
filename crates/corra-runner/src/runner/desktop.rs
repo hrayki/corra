@@ -389,6 +389,7 @@ impl Runner {
             started_in: None,
             nested: false,
             worktree: None,
+            rules: None,
         };
         let Some(copy) = &self.copy else {
             client.err("no such thread");

@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
+use corra_core::changes::{self, ChangeKind};
 use corra_core::uuid;
 use corra_proto::app::ManagerPlace;
 use corra_proto::*;
@@ -10,6 +11,18 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::{Hub, NewProject, NewThread};
 
 const HOME: &str = "manager";
+
+fn written(text: Option<String>) -> Option<String> {
+    text.filter(|t| !t.trim().is_empty())
+}
+
+pub struct NewManager {
+    pub place: ManagerPlace,
+    pub name: Option<String>,
+    pub rules: Option<String>,
+    pub agent: AgentKind,
+    pub settings: AgentSettings,
+}
 
 pub(super) fn is_home(c: &Connection, project: ProjectId) -> rusqlite::Result<bool> {
     c.query_row(
@@ -74,6 +87,17 @@ impl Hub {
                 if !self.paired(&m) || self.machine_gone(&m).await? {
                     bail!("{} isn't one of your computers", m.name);
                 }
+                let homes = self.db.projects().await?;
+                if let Some(home) = homes
+                    .into_iter()
+                    .find(|p| p.trusted && p.default_machine == Some(machine))
+                {
+                    let folder = Hub::project_cwd(&home);
+                    if path.is_some_and(|p| p.trim().trim_end_matches('/') != folder) {
+                        bail!("managers on {} work in {folder}", m.name);
+                    }
+                    return Ok(home);
+                }
                 self.create_project(NewProject {
                     machine: Some(machine),
                     path,
@@ -86,16 +110,17 @@ impl Hub {
 
     pub async fn create_manager(
         self: &Arc<Self>,
-        place: ManagerPlace,
-        agent: AgentKind,
-        settings: AgentSettings,
+        new: NewManager,
         input: Vec<InputPart>,
         client_id: Option<String>,
     ) -> Result<Thread> {
-        let home = self.home_at(place).await?;
+        let home = self.home_at(new.place).await?;
+        let name = new.name.unwrap_or_default();
         let n = NewThread {
-            settings,
-            ..NewThread::new(home.id, agent)
+            settings: new.settings,
+            title: written(Some(name.split_whitespace().collect::<Vec<_>>().join(" "))),
+            rules: written(new.rules),
+            ..NewThread::new(home.id, new.agent)
         };
         let made = self.create_thread_once(n, input, client_id).await;
         self.drop_empty_home(home.id).await?;
@@ -106,10 +131,12 @@ impl Hub {
         self: &Arc<Self>,
         thread: ThreadId,
         place: ManagerPlace,
+        rules: Option<String>,
     ) -> Result<Thread> {
         let t = self.moving_thread(thread).await?;
         let home = self.home_at(place).await?;
-        let moved = self.move_family(t, &home).await;
+        let rules = written(rules.or_else(|| t.rules.clone()));
+        let moved = self.move_family(t, &home, rules).await;
         self.drop_empty_home(home.id).await?;
         moved?;
         self.moving_thread(thread).await
@@ -129,8 +156,35 @@ impl Hub {
         if to.trusted {
             bail!("pick one of your projects for {} to go to", t.title);
         }
-        self.move_family(t, &to).await?;
+        self.move_family(t, &to, None).await?;
         self.moving_thread(thread).await
+    }
+
+    pub async fn set_manager_rules(
+        self: &Arc<Self>,
+        thread: ThreadId,
+        rules: String,
+    ) -> Result<()> {
+        let rules = written(Some(rules));
+        let set = self
+            .db
+            .write(move |tx| -> rusqlite::Result<bool> {
+                let n = tx.execute(
+                    "UPDATE threads SET rules = ?2
+                      WHERE id = ?1 AND project IN (SELECT id FROM projects WHERE trusted = 1)",
+                    params![thread.to_string(), rules],
+                )?;
+                if n > 0 {
+                    changes::note(tx, ChangeKind::Thread, thread)?;
+                }
+                Ok(n > 0)
+            })
+            .await?;
+        if !set {
+            bail!("only a manager has rules of its own");
+        }
+        self.publish_thread(thread).await;
+        Ok(())
     }
 
     pub(super) async fn drop_empty_home(self: &Arc<Self>, project: ProjectId) -> Result<()> {

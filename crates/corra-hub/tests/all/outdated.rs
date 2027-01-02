@@ -106,6 +106,7 @@ async fn rig(env: &mut crate::EnvGuard) -> Rig {
             started_in: None,
             nested: false,
             worktree: None,
+            rules: None,
         })
         .await
         .unwrap();

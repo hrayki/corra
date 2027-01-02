@@ -215,6 +215,7 @@ async fn exa_tools_come_with_the_key_answer_and_are_paid_for() {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
 

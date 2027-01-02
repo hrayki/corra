@@ -38,7 +38,8 @@ CREATE TABLE threads (
     worktree TEXT,
     branch TEXT,
     clocks TEXT NOT NULL DEFAULT '{}',
-    started_in TEXT
+    started_in TEXT,
+    rules TEXT
 );
 CREATE INDEX threads_by_project ON threads(project, updated_at);
 CREATE INDEX threads_by_machine ON threads(machine);

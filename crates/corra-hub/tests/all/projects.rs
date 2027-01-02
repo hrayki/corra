@@ -79,6 +79,7 @@ async fn removing_a_repo_or_a_project_takes_only_what_is_its_own() {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
 
@@ -264,6 +265,7 @@ async fn a_deleted_projects_threads_stay_and_carry_on_in_another() {
             started_in: parent.map(|_| "t1".into()),
             nested: parent.is_some(),
             worktree: None,
+            rules: None,
         };
         hub.db().insert_thread(&t).await.unwrap();
         t.id

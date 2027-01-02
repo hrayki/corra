@@ -122,6 +122,7 @@ fn thread_row(project: ProjectId, machine: Option<MachineId>, title: &str) -> Th
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     }
 }
 

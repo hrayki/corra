@@ -74,6 +74,7 @@ async fn reminders_schedule_persist_cancel_and_fire_once() {
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
 
@@ -300,6 +301,7 @@ async fn a_reminder_reaches_a_busy_agent_at_once_and_outlives_an_undone_trip_to_
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&thread).await.unwrap();
 

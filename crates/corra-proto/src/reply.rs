@@ -419,6 +419,7 @@ pub struct AppReplies {
     pub create_thread: Thread,
     pub create_manager: Thread,
     pub make_manager: Thread,
+    pub set_manager_rules: (),
     pub end_manager: Thread,
     pub send: Sent,
     pub delete_thread: (),

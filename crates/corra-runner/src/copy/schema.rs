@@ -101,8 +101,17 @@ fn pack_events(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
-fn access_cards_become_notices(tx: &Transaction) -> Result<()> {
+fn managers_are_threads(tx: &Transaction) -> Result<()> {
     corra_core::cards::access_cards_become_notices(tx)?;
+    let has: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('threads') WHERE name = 'rules')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has {
+        tx.execute_batch("ALTER TABLE threads ADD COLUMN rules TEXT;")?;
+    }
+    hear_everything_again(tx)?;
     Ok(())
 }
 
@@ -114,7 +123,7 @@ const MIGRATIONS: &[Migration] = &[
     add_started_in,
     hear_everything_again,
     pack_events,
-    access_cards_become_notices,
+    managers_are_threads,
 ];
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<bool> {

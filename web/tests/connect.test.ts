@@ -171,6 +171,8 @@ test('the app makes a manager, turns a thread into one and back, and changes whe
       })
     await page.evaluate(() =>
       window.managers.createManager({
+        name: 'Personal',
+        rules: 'Ask about money.',
         place: { on: 'new', provider: 'modal', size: '4x8' },
         agent: 'claude',
         settings: {},
@@ -182,11 +184,14 @@ test('the app makes a manager, turns a thread into one and back, and changes whe
     assert.deepEqual(await lead(), [false, undefined, 1])
     await page.evaluate(() => window.managers.makeManager('t2', { on: 'shared', project: 'h1' }))
     assert.deepEqual(await lead(), [true, 'manager', 1])
-    await page.evaluate(() => window.managers.makeManager('t1', { on: 'computer', machine: 'm1', path: '~/notes' }))
-    await page.evaluate(() => window.managers.changeManagerHome('h1', { rules: 'Keep it short.' }))
+    await page.evaluate(() => window.managers.makeManager('t1', { on: 'computer', machine: 'm1', path: '~/notes' }, 'Be polite.'))
+    await page.evaluate(() => window.managers.changeManagerRules('t2', 'Keep it short.'))
+    await page.evaluate(() => window.managers.changeManagerHome('h1', { script: 'make tools' }))
     assert.deepEqual(heard, [
       {
         op: 'create_manager',
+        name: 'Personal',
+        rules: 'Ask about money.',
         place: { on: 'new', provider: 'modal', size: '4x8' },
         agent: 'claude',
         settings: {},
@@ -194,7 +199,8 @@ test('the app makes a manager, turns a thread into one and back, and changes whe
       },
       { op: 'end_manager', thread: 't2', project: 'p1' },
       { op: 'make_manager', thread: 't2', place: { on: 'shared', project: 'h1' } },
-      { op: 'make_manager', thread: 't1', place: { on: 'computer', machine: 'm1', path: '~/notes' } },
-      { op: 'update_project', project: 'h1', rules: 'Keep it short.' },
+      { op: 'make_manager', thread: 't1', place: { on: 'computer', machine: 'm1', path: '~/notes' }, rules: 'Be polite.' },
+      { op: 'set_manager_rules', thread: 't2', rules: 'Keep it short.' },
+      { op: 'update_project', project: 'h1', script: 'make tools' },
     ])
   }))

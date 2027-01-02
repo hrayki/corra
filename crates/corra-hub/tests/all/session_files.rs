@@ -576,6 +576,7 @@ async fn thread_on(hub: &HubRef, project: ProjectId, machine: MachineId) -> Thre
         started_in: None,
         nested: false,
         worktree: None,
+        rules: None,
     };
     hub.db().insert_thread(&t).await.unwrap();
     t.id
