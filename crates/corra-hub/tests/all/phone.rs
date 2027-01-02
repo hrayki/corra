@@ -1193,8 +1193,19 @@ async fn a_runner_that_never_says_what_it_took_holds_no_tunnel_up() {
     carry(&f, &tunnel).await;
     flush_phone(&f, tunnel.phone_id).await;
     assert_eq!(told_of_taken(&f), [format!("tunnel took {} 2", tunnel.id)]);
-    while !matches!(older_rx.try_recv().unwrap(), HubMsg::TunnelData { .. }) {}
-    assert!(older_rx.try_recv().is_err());
+    let mut carried = vec![];
+    while let Ok(msg) = older_rx.try_recv() {
+        if matches!(
+            msg,
+            HubMsg::TunnelData { .. } | HubMsg::TunnelTook { .. } | HubMsg::TunnelClose { .. }
+        ) {
+            carried.push(msg);
+        }
+    }
+    assert!(
+        matches!(carried[..], [HubMsg::TunnelData { .. }]),
+        "{carried:?}"
+    );
 }
 
 #[tokio::test]
