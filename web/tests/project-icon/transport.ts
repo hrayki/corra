@@ -10,6 +10,7 @@ window.icons = []
 export function call(c: AppCall): Promise<unknown> {
   window.iconCalls.push(c)
   switch (c.op) {
+    case 'list_mcp':
     case 'list_env':
       return Promise.resolve([])
     case 'project_setup_log':

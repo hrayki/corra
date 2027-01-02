@@ -8,6 +8,7 @@ import { changeThread } from '../lib/changeThread'
 import { listed } from '../lib/format'
 import { projectMachine } from '../lib/machines'
 import { changeManagerHome, changeManagerRules, endManager, makeManager, managerHome, managersIn, projectList } from '../lib/managers'
+import { mcpOfThread } from '../lib/mcp'
 import { go, replaceRoute } from '../lib/nav'
 import { prefs } from '../lib/prefs'
 import { href } from '../lib/route'
@@ -18,6 +19,7 @@ import { Btn } from './controls'
 import { NameTile, ProjectIcon } from './icons'
 import { Card, Fold, Line, Problem, Section } from './kit'
 import { PlacePicker, managerPlaces, placeNow, type Place } from './ManagerParts'
+import { McpFold } from './Mcp'
 import { Menu } from './menus'
 import { NameField } from './NameField'
 import { formPill } from './ProjectForm'
@@ -60,6 +62,7 @@ export function ManagerPage(props: { id: string }) {
                     <NameField label="Name" name={t().title} save={(title) => changeThread(props.id, { title })} />
                   </Line>
                   <Rules t={t()} />
+                  <Servers t={t()} />
                 </Card>
                 <Show when={home()}>
                   {(home) => (
@@ -114,6 +117,19 @@ function Rules(props: { t: Thread }) {
         <p class="mt-1.5 text-[12.5px] text-mute">It reads these before anything else. Only this manager gets them.</p>
       </div>
     </Fold>
+  )
+}
+
+function Servers(props: { t: Thread }) {
+  const [open, setOpen] = createSignal(false)
+  return (
+    <McpFold
+      to={{ thread: props.t.id }}
+      has={mcpOfThread(props.t).map((h) => h.server)}
+      about="Only this manager gets them. Change or remove one in Settings › Accounts."
+      open={open()}
+      onToggle={() => setOpen(!open())}
+    />
   )
 }
 

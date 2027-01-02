@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createResource } from 'solid-js'
+import { For, Show, lazy, createEffect, createMemo, createResource } from 'solid-js'
 import type { ToolOutput } from '../proto/ToolOutput'
 import type { JsonValue } from '../proto/serde_json/JsonValue'
 import { shortPath } from '../lib/format'
@@ -6,7 +6,11 @@ import { Picture, isPicture, pictureSrc } from './pictures'
 import { langOfPath } from '../lib/langs'
 import { highlightCode } from '../lib/markdown'
 import { copies } from './rightclick'
+import { Pre } from './pre'
 import { ShowMore, drawnLines } from './longlist'
+import { lazyPart } from '../lib/version'
+
+const Parts = lazy(lazyPart(() => import('./Parts').then((m) => ({ default: m.Parts }))))
 
 export function ToolDetail(props: { name: string; input: JsonValue | null | undefined; output?: ToolOutput | null }) {
   const name = () => props.name
@@ -61,21 +65,10 @@ export function ToolDetail(props: { name: string; input: JsonValue | null | unde
       <For each={props.output?.images ?? []}>
         {(im) => (isPicture(im) ? <Picture class="max-h-80 rounded-lg border border-line" src={pictureSrc(im)} /> : null)}
       </For>
+      <Show when={props.output?.parts?.length}>
+        <Parts parts={props.output!.parts!} said={!!out()} />
+      </Show>
     </div>
-  )
-}
-
-export function Pre(props: { text: string; copy?: string; error?: boolean }) {
-  const text = () => (props.text.length > 30000 ? props.text.slice(0, 30000) + '\n…' : props.text)
-  return (
-    <pre
-      data-ui="code-block"
-      ref={(el) => copies(el, 'Copy', () => props.copy ?? props.text)}
-      class="max-h-72 overflow-auto rounded-lg border border-line px-3 py-2 font-mono text-[12px] leading-[1.5] whitespace-pre-wrap"
-      classList={{ 'text-bad': props.error }}
-    >
-      {text()}
-    </pre>
   )
 }
 

@@ -6,6 +6,7 @@ import { paired } from '../lib/catalog'
 import { changeThread } from '../lib/changeThread'
 import { projectMachine } from '../lib/machines'
 import { createManager, isManager, makeManager, type NewManager as Making } from '../lib/managers'
+import { giveMcp, mcpOfThread, mcpServers } from '../lib/mcp'
 import { replaceRoute } from '../lib/nav'
 import { href } from '../lib/route'
 import { hubConnected, loaded, state, synced } from '../lib/state'
@@ -14,11 +15,15 @@ import { InputBox, SendButton, useInput } from './Composer'
 import { Btn, inputClass, takesFocus } from './controls'
 import { Card, Problem } from './kit'
 import { PlacePicker, managerPlaces } from './ManagerParts'
+import { McpMenu, McpPicker } from './Mcp'
 import { createChoice, createStarter } from './starting'
 
 const starter = createStarter('new-manager')
 const choice = createChoice()
 const [name, setName] = createSignal('')
+const [servers, setServers] = createSignal<string[]>([])
+
+const withServer = (has: string[], server: string, given: boolean) => (given ? [...has, server] : has.filter((id) => id !== server))
 
 function usePlace() {
   const [key, setKey] = createSignal<string>()
@@ -49,6 +54,16 @@ function Turn(props: { from: string }) {
   createEffect(() => {
     if (!busy() && isManager(thread())) replaceRoute({ kind: 'manager', id: props.from })
   })
+  const held = () => {
+    const t = thread()
+    return t && !isManager(t) ? mcpOfThread(t) : []
+  }
+  const [picked, setPicked] = createSignal<string[]>()
+  const chosen = () => picked() ?? held().map((h) => h.server.id)
+  const handOver = async (t: string, chosen: string[], own: string[]) => {
+    for (const server of chosen.filter((id) => !own.includes(id))) await giveMcp(server, { thread: t }, true)
+    for (const server of own.filter((id) => !chosen.includes(id))) await giveMcp(server, { thread: t }, false)
+  }
   const stays = () => {
     const t = thread()
     const old = state.machines[t?.machine ?? '']
@@ -61,7 +76,10 @@ function Turn(props: { from: string }) {
   const make = () => {
     const p = place()
     if (!p || !name().trim()) return
+    const own = held().flatMap((h) => (h.own ? [h.server.id] : []))
+    const servers = mcpServers() && chosen()
     void run(async () => {
+      if (servers) await handOver(props.from, servers, own)
       await makeManager(props.from, p.to)
       const t = thread()
       const title = name().trim()
@@ -121,6 +139,14 @@ function Turn(props: { from: string }) {
                     <Show when={stays()}>{(text) => <p class="mt-1.5 text-[12.5px] text-mute">{text()}</p>}</Show>
                   </div>
                 </div>
+                <div class={row}>
+                  <span class={label}>MCP servers</span>
+                  <McpPicker
+                    has={chosen()}
+                    disabled={busy()}
+                    onChange={(server, given) => setPicked(withServer(chosen(), server, given))}
+                  />
+                </div>
               </Card>
               <div class="mt-4">
                 <Btn kind="primary" class="max-md:h-10" disabled={!hubConnected() || !name().trim() || !place() || busy()} onClick={make}>
@@ -146,7 +172,13 @@ function Chat() {
     const p = place()
     if (!input.hasContent() || !p || busy()) return
     setStarting(true)
-    const making: Omit<Making, 'input'> = { place: p.to, agent: agent(), settings: settings(), name: name().trim() || undefined }
+    const making: Omit<Making, 'input'> = {
+      place: p.to,
+      agent: agent(),
+      settings: settings(),
+      name: name().trim() || undefined,
+      mcp: servers(),
+    }
     const started = await starter.start({
       input,
       agent: making.agent,
@@ -157,6 +189,7 @@ function Chat() {
     if (started) {
       choice.clear()
       setName('')
+      setServers([])
     }
     setStarting(false)
   }
@@ -189,6 +222,7 @@ function Chat() {
           <Show when={loaded()}>
             <div class="mb-1.5 flex flex-wrap items-center md:gap-x-0.5">
               <PlacePicker places={places()} place={place()} onPick={pick} quiet />
+              <McpMenu has={servers()} onChange={(server, given) => setServers(withServer(servers(), server, given))} />
             </div>
           </Show>
           <InputBox

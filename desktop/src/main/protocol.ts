@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import appPageDirectives from "../../../web/csp-app.json" with { type: "json" };
 import directives from "../../../web/csp.json" with { type: "json" };
 import pageDirectives from "../../../web/csp-page.json" with { type: "json" };
 import sceneDirectives from "../../../web/csp-scene.json" with { type: "json" };
@@ -224,6 +225,7 @@ const THEME_FILE =
 const ownPolicy: Record<string, string[] | undefined> = {
   "/scene.html": sceneDirectives,
   "/page.html": pageDirectives,
+  "/app.html": appPageDirectives,
 };
 
 const THEME_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";

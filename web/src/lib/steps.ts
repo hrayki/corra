@@ -264,7 +264,7 @@ export function toolSummary(name: string, input: JsonValue | null | undefined, l
         const what = m[2].replace(/_/g, ' ')
         const arg = Object.values(i).find((v) => typeof v === 'string') as string | undefined
         return {
-          verb: m[1] === 'corra' ? what[0].toUpperCase() + what.slice(1) : `${m[1]}: ${what}`,
+          verb: m[1] === 'corra' ? what[0].toUpperCase() + what.slice(1) : name,
           detail: arg ? arg.split('\n')[0].slice(0, 120) : '',
         }
       }

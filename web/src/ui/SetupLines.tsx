@@ -1,8 +1,10 @@
 import { For, Show, createSignal, untrack, type JSX } from 'solid-js'
 import X from 'lucide-solid/icons/x'
 import { attach, envSecrets, savedEnv } from '../lib/envs'
+import { mcpOfProject } from '../lib/mcp'
 import { AddLabel, addRowClass } from './controls'
 import { Fold } from './kit'
+import { McpFold } from './Mcp'
 import { Menu } from './menus'
 import { formPill } from './ProjectForm'
 import { NewEnv } from './settings/EnvVars'
@@ -11,17 +13,18 @@ import { SETUP_HINTS, TextBox, hasUnsaved } from './SetupFields'
 
 export type Setup = { rules: string; env: string[]; script: string }
 
-type Part = keyof Setup
+type Part = keyof Setup | 'mcp'
 
-const PARTS: Part[] = ['rules', 'env', 'script']
+const PARTS: Part[] = ['rules', 'env', 'mcp', 'script']
 
 const NAMES: Record<Part, string> = {
   rules: 'Rules',
   env: 'Env vars',
+  mcp: 'MCP servers',
   script: 'Setup script',
 }
 
-const HINTS: Record<Part, string> = {
+const HINTS: Record<keyof Setup, string> = {
   ...SETUP_HINTS,
   env: 'Other projects and managers can use a saved variable too. Change or remove it in Settings › Accounts.',
 }
@@ -29,6 +32,7 @@ const HINTS: Record<Part, string> = {
 const ADDS: Record<Part, string> = {
   rules: 'What every agent here reads first.',
   env: 'Keys and other values its agents need.',
+  mcp: 'Tools from other apps, like your notes.',
   script: 'What a new machine needs, like ffmpeg or Node 22.',
 }
 
@@ -37,41 +41,58 @@ type Saving = { scope: string; busy: boolean; save: (change: Partial<Setup>) => 
 type Lines = { setup: Setup; onChange: (change: Partial<Setup>) => void; saving?: Saving }
 
 export function SetupLines(
-  props: Lines & { parts?: Part[]; more?: { name: string; detail: string; onSelect: () => void }[]; children?: JSX.Element },
+  props: Lines & {
+    parts?: Part[]
+    project?: string
+    more?: { name: string; detail: string; onSelect: () => void }[]
+    children?: JSX.Element
+  },
 ) {
+  const servers = () => (props.project ? mcpOfProject(props.project) : [])
   const unsaved = (part: Part) => !!props.saving && hasUnsaved(`${props.saving.scope}:${part}`)
   const [open, setOpen] = createSignal<Part[]>(untrack(() => PARTS.filter(unsaved)))
   const filled = (part: Part) => {
+    if (part === 'mcp') return servers().length > 0
     const value = props.setup[part]
     return typeof value === 'string' ? !!value.trim() : value.length > 0
   }
-  const parts = () => props.parts ?? PARTS
+  const parts = () => (props.parts ?? PARTS).filter((part) => part !== 'mcp' || props.project)
   const shown = () => parts().filter((part) => open().includes(part) || filled(part) || unsaved(part))
   const rest = () => parts().filter((part) => !shown().includes(part))
   const toggle = (part: Part) => setOpen(open().includes(part) ? open().filter((x) => x !== part) : [...open(), part])
   return (
     <>
       <For each={shown()}>
-        {(part) => (
-          <Fold
-            name={NAMES[part]}
-            detail={summary(part, props.setup)}
-            value={
-              <Show when={!open().includes(part) && unsaved(part)}>
-                <span class="text-warn">Not saved</span>
-              </Show>
-            }
-            open={open().includes(part)}
-            onToggle={() => toggle(part)}
-          >
-            <div class="px-4 py-3">
-              <Field part={part} setup={props.setup} saving={props.saving} onChange={props.onChange} />
-              <p class="mt-1.5 text-[12.5px] text-mute">
-                <Told text={HINTS[part]} />
-              </p>
-            </div>
-          </Fold>
-        )}
+        {(part) =>
+          part === 'mcp' ? (
+            <McpFold
+              to={{ project: props.project! }}
+              has={servers()}
+              about="Every thread here can use them. Change or remove one in Settings › Accounts."
+              open={open().includes(part)}
+              onToggle={() => toggle(part)}
+            />
+          ) : (
+            <Fold
+              name={NAMES[part]}
+              detail={summary(part, props.setup)}
+              value={
+                <Show when={!open().includes(part) && unsaved(part)}>
+                  <span class="text-warn">Not saved</span>
+                </Show>
+              }
+              open={open().includes(part)}
+              onToggle={() => toggle(part)}
+            >
+              <div class="px-4 py-3">
+                <Field part={part} setup={props.setup} saving={props.saving} onChange={props.onChange} />
+                <p class="mt-1.5 text-[12.5px] text-mute">
+                  <Told text={HINTS[part]} />
+                </p>
+              </div>
+            </Fold>
+          )
+        }
       </For>
       {props.children}
       <Show when={rest().length || props.more?.length}>
@@ -100,7 +121,7 @@ function offered(all: string[]): string {
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : (names[0] ?? '')
 }
 
-function summary(part: Part, setup: Setup): JSX.Element {
+function summary(part: keyof Setup, setup: Setup): JSX.Element {
   const mono = (text: string) => <span class="font-mono text-[12px]">{text}</span>
   const firstLine = (text: string) => text.trim().split('\n')[0]
   switch (part) {
@@ -115,7 +136,7 @@ function summary(part: Part, setup: Setup): JSX.Element {
   }
 }
 
-function Field(props: Lines & { part: Part }) {
+function Field(props: Lines & { part: keyof Setup }) {
   const lines = (text: string, least: number) => Math.min(24, Math.max(least, text.split('\n').length + 2))
   const text = (part: 'rules' | 'script') => ({
     label: NAMES[part],

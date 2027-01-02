@@ -2,6 +2,7 @@ import { For, Show } from 'solid-js'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
 import GitBranch from '~glyph/git-branch'
 import GitFork from '~glyph/git-fork'
+import X from 'lucide-solid/icons/x'
 import Check from 'lucide-solid/icons/check'
 import Pencil from '~glyph/pencil-simple'
 import Pin from '~glyph/push-pin'
@@ -17,13 +18,18 @@ import { go, route } from '../lib/nav'
 import { setPanel } from '../lib/panel'
 import { href } from '../lib/route'
 import { listedStatus, listedWord } from '../lib/lists'
-import { harnessOf, liveStatus } from '../lib/state'
+import { harnessOf, hubConnected, liveStatus } from '../lib/state'
+import { giveMcp, mcpOfThread, mcpTrouble } from '../lib/mcp'
 import { from, spotOf } from '../lib/spot'
 import { statusTone } from '../lib/status'
 import { checkDot, type ThreadFacts } from '../lib/threadFacts'
 import { threadActs } from './actions'
 import { PopOut } from './PanelToggle'
 import { totals } from '../lib/changes'
+import { errorText } from '../lib/action'
+import { IconBtn } from './controls'
+import { McpNames } from './Mcp'
+import { Meter } from './meter'
 import { ThreadUsage } from './ThreadUsage'
 import { Machine } from './ThreadMachine'
 
@@ -31,7 +37,7 @@ const row = 'flex h-8 max-md:h-11 w-full min-w-0 items-center gap-2 rounded-lg p
 const link = `${row} hover:bg-ink/[0.04]`
 
 function Name(props: { children: string }) {
-  return <span class="w-[78px] shrink-0 text-mute">{props.children}</span>
+  return <span class="w-[84px] shrink-0 whitespace-nowrap text-mute">{props.children}</span>
 }
 
 const chevron = () => <ChevronRight size={14} class="ml-auto shrink-0 text-faint" />
@@ -44,17 +50,6 @@ function Changed(props: { thread: string }) {
         <span class="text-ok">+{t().added}</span> <span class="text-bad">−{t().removed}</span>
       </span>
     </Show>
-  )
-}
-
-export function Meter(props: { full: number; class: string }) {
-  return (
-    <span class={`h-1 overflow-hidden rounded-full bg-ink/10 ${props.class}`}>
-      <span
-        class={`block h-full rounded-full ${props.full >= 0.8 ? 'bg-warn' : 'bg-mute'}`}
-        style={{ width: `${Math.min(100, props.full * 100)}%` }}
-      />
-    </span>
   )
 }
 
@@ -80,6 +75,9 @@ export function ThreadCard(props: {
     if (at.kind !== 'thread' || at.id !== thread().id) go({ kind: 'thread', id: thread().id })
     setPanel({ kind: 'diff' })
   }
+  const servers = () => mcpOfThread(thread())
+  const own = () => servers().filter((h) => h.own)
+  const take = (server: string) => giveMcp(server, { thread: thread().id }, false).catch((e) => props.onError(errorText(e)))
   const buttons = () => {
     const a = acts()
     return [
@@ -124,6 +122,42 @@ export function ThreadCard(props: {
         <Name>Machine</Name>
         <Machine facts={f()} />
       </div>
+      <Show
+        when={isManager(thread())}
+        fallback={
+          <For each={own()}>
+            {(h, i) => (
+              <div class={`${row} pr-1!`}>
+                <Name>{i() ? '' : 'MCP servers'}</Name>
+                <span class="truncate" title={h.server.name}>
+                  {h.server.name}
+                </span>
+                <Show when={mcpTrouble(h.server)}>
+                  {(text) => <span class="shrink-0 text-[12px] text-warn">{text().toLowerCase()}</span>}
+                </Show>
+                <IconBtn
+                  label={`Take ${h.server.name} away`}
+                  disabled={!hubConnected()}
+                  class="ml-auto size-7! max-md:size-11!"
+                  onClick={() => void take(h.server.id)}
+                >
+                  <X size={13} />
+                </IconBtn>
+              </div>
+            )}
+          </For>
+        }
+      >
+        <Show when={servers().length}>
+          <a href={href({ kind: 'manager', id: thread().id })} class={link}>
+            <Name>MCP servers</Name>
+            <span class="truncate">
+              <McpNames servers={servers().map((h) => h.server)} />
+            </span>
+            {chevron()}
+          </a>
+        </Show>
+      </Show>
       <Show when={f().branch()}>
         {(b) => (
           <div class={row}>

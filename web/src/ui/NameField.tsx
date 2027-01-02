@@ -8,7 +8,12 @@ export function NameField(props: { label: string; name: string; save: (name: str
   createEffect(on(() => props.name, setTyped, { defer: true }))
   const keep = () => {
     const next = typed().trim()
-    if (next && next !== props.name) return void run(() => props.save(next))
+    if (next && next !== props.name) {
+      return void run(async () => {
+        const kept = await props.save(next)
+        setTyped(typeof kept === 'string' ? kept : next)
+      })
+    }
     clear()
     setTyped(props.name)
   }

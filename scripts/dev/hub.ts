@@ -6,6 +6,15 @@ import type { AppReplies } from "../../web/src/proto/AppReplies.ts";
 import type { HubToApp } from "../../web/src/proto/HubToApp.ts";
 import { openDatabase } from "./database.ts";
 import { ANYTHING_ELSE, keywordList } from "./keywords.ts";
+import {
+  DAY,
+  HOUR,
+  MIN,
+  SERVER_THREADS,
+  id,
+  putServerFiles,
+  putServers,
+} from "./servers.ts";
 
 const [stateDir, command, ...rest] = process.argv.slice(2);
 if (!stateDir || !command) {
@@ -88,13 +97,8 @@ function open() {
   return db;
 }
 
-const MIN = 60 * 1000;
-const HOUR = 60 * MIN;
-const DAY = 24 * HOUR;
 const PHONE_TOKEN = "cm-seed-phone-token";
 const PHONE_THREAD = 1;
-const id = (kind, n) =>
-  `5eed${kind}000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 const MACHINES = [
   {
@@ -269,7 +273,7 @@ const agent = (input, output, info, kids, status = "completed") => ({
   kids,
 });
 
-const THREADS = [
+const OWN_THREADS = [
   {
     n: 1,
     project: 1,
@@ -1096,6 +1100,8 @@ const THREADS = [
   },
 ];
 
+const THREADS = [...OWN_THREADS, ...SERVER_THREADS];
+
 function runnerBuild() {
   try {
     return createHash("sha256")
@@ -1272,6 +1278,14 @@ function threadEvents(t, now) {
         });
         continue;
       }
+      if (it.page) {
+        push({
+          kind: "item_completed",
+          turn,
+          item: { id: `page:${randomUUID()}`, type: "app", page: it.page },
+        });
+        continue;
+      }
       if (it.compaction) {
         const item = {
           id: `compact:${randomUUID()}`,
@@ -1338,7 +1352,12 @@ function threadEvents(t, now) {
           item: {
             ...item,
             status: it.status,
-            output: { text: it.output ?? "", is_error: false },
+            output: {
+              text: it.output ?? "",
+              is_error: !!it.error,
+              ...(it.images && { images: it.images }),
+              ...(it.parts && { parts: it.parts }),
+            },
           },
         });
       lastTool = item.id;
@@ -1717,9 +1736,10 @@ function putThread(db, t, now) {
   const ins = db.prepare(
     "INSERT INTO events (thread, seq, ts, kind, packed) VALUES (?, ?, ?, ?, ?)",
   );
-  events.forEach(({ ts, e }, i) =>
-    ins.run(tid, i + 1, ts, e.kind, JSON.stringify(e)),
-  );
+  events.forEach(({ ts, e }, i) => {
+    ins.run(tid, i + 1, ts, e.kind, JSON.stringify(e));
+    putServerFiles(db, tid, i + 1, e);
+  });
   if (w) {
     const outcome = { idle: "done", error: "failed" }[t.status] ?? null;
     const last = t.turns.at(-1);
@@ -1797,6 +1817,7 @@ async function seed() {
     }
     for (const m of MACHINES) putMachine(db, m, now, build);
     threads = THREADS.map((t) => putThread(db, t, now));
+    putServers(db, stateDir, now);
     const gone = { n: 99, project: 2, ago: 2 * DAY };
     db.prepare("DELETE FROM usage_turns WHERE thread = ?").run(id("c", gone.n));
     putHistory(db, gone, id("c", gone.n), now);

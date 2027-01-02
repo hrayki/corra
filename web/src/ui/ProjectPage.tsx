@@ -172,6 +172,7 @@ export function ProjectPage(props: { id: string }) {
                     <Repos p={project()} busy={busy()} run={run} />
                     <SetupLines
                       setup={project()}
+                      project={props.id}
                       saving={{ scope: `project:${props.id}`, busy: busy(), save: update }}
                       onChange={(change) => void update(change)}
                       more={project().icon ? [] : [{ name: 'Icon', detail: 'Shown beside its name.', onSelect: () => iconInput?.click() }]}

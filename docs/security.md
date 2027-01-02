@@ -187,6 +187,14 @@ scene script runs in a sandbox without network access or your text.
 Corra's maintainers publish the default shelf. `scripts/theme` checks that text is readable and requests stay visible.
 The shelf's list isn't signed, and nothing records a review.
 
+## Pages from MCP servers
+
+A tool of an MCP server can show a page in the chat. The page runs in a frame of its own without an origin, so it can't
+read Corra, its storage or your sign-in. It reaches the sites its server named and no others, never the address you use
+Corra at. Through Corra it can call that server's tools for pages, for the thread it's in, without asking you: switch a
+tool off in **Settings › Accounts** to stop that. It opens a link, writes into your message box or uses the camera,
+microphone, place or clipboard only after you say yes. What you type into a page goes to its server.
+
 ## Report a problem
 
 Report a vulnerability privately from the repo's

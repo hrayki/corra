@@ -1,4 +1,4 @@
-import { For, Index, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, type JSX } from 'solid-js'
+import { For, Index, Match, Show, Switch, createEffect, createMemo, createSignal, lazy, onCleanup, type JSX } from 'solid-js'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
 import ChevronRight from 'lucide-solid/icons/chevron-right'
 import Check from 'lucide-solid/icons/check'
@@ -36,7 +36,6 @@ import {
   type Part,
   type RequestView,
   type TurnView,
-  progressText,
 } from '../lib/timeline'
 import { BLOCK, WHOLE, blocksOf } from '../lib/fill'
 import type { InputPart } from '../proto/InputPart'
@@ -60,10 +59,18 @@ import { holdsTurn } from '../lib/status'
 import { go } from '../lib/nav'
 import { href } from '../lib/route'
 import { StatusMark } from './status'
+import { Meter } from './meter'
+import { mcpParts } from '../lib/toolnames'
+import { mcpOfThread, needsTheUser } from '../lib/mcp'
+import type { Progress } from '../proto/Progress'
+import { lazyPart } from '../lib/version'
 import { ThreadMark } from './agentmark'
 import { isManager } from '../lib/managers'
 import { projectLabel } from '../lib/machines'
 import { errorText } from '../lib/action'
+
+const SignInLines = lazy(lazyPart(() => import('./SignInLines').then((m) => ({ default: m.SignInLines }))))
+const AppCard = lazy(lazyPart(() => import('./AppCard').then((m) => ({ default: m.AppCard }))))
 
 const isLimit = (text?: string) => !!text && /limit/i.test(text) && /reset/i.test(text)
 
@@ -131,6 +138,11 @@ export function TurnBlock(props: {
   const sought = () => {
     const t = findTarget()
     return !!t && t.thread === props.thread && (t.item === `${props.turn.id}:input` || holds(props.turn.entries, t.item))
+  }
+  const inNeed = () => {
+    const t = state.threads[props.thread]
+    const until = props.turn.ended ?? Infinity
+    return t ? mcpOfThread(t).flatMap(({ server }) => (needsTheUser(server.state) && server.state.since <= until ? [server] : [])) : []
   }
   const limitedTurn = () => props.turn.resetsAt !== undefined || isLimit(props.turn.error)
   return (
@@ -214,6 +226,9 @@ export function TurnBlock(props: {
             </Show>
           </Show>
         </div>
+      </Show>
+      <Show when={props.last && !props.readonly && !props.root && inNeed().length}>
+        <SignInLines servers={inNeed()} />
       </Show>
       <Show when={props.turn.error && !props.turn.entries.some((e) => e.type === 'notice' && e.text === props.turn.error)}>
         <div
@@ -961,6 +976,9 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
       <Match when={b().type === 'shown' && (b() as Extract<ItemView['body'], { type: 'shown' }>)}>
         {(shown) => <ShownCard item={shown()} />}
       </Match>
+      <Match when={b().type === 'app' && (b() as Extract<ItemView['body'], { type: 'app' }>).page}>
+        {(page) => <AppCard thread={props.thread ?? ''} page={page()} seq={props.item.seq} ended={props.ended} />}
+      </Match>
       <Match when={b().type === 'user_message' && hubNote((b() as { content: InputPart[] }).content) !== null}>
         <HubNote text={hubNote((b() as { content: InputPart[] }).content)!} find={found()} />
       </Match>
@@ -1006,6 +1024,27 @@ function Reasoning(props: { item: ItemView }) {
   )
 }
 
+function ProgressLine(props: { now: Progress }) {
+  const count = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 1 })
+  return (
+    <div class="mt-1 flex min-h-[18px] items-center gap-2.5 pl-[25px] text-[12.5px] text-mute">
+      <Show when={props.now.total} fallback={<span class="num shrink-0">{count(props.now.progress)}</span>}>
+        {(total) => (
+          <>
+            <Meter full={props.now.progress / total()} tone="bg-accent" class="w-40 max-md:w-20" />
+            <span class="num shrink-0">
+              {count(props.now.progress)} of {count(total())}
+            </span>
+          </>
+        )}
+      </Show>
+      <span class="min-w-0 truncate" title={props.now.message}>
+        {props.now.message}
+      </span>
+    </div>
+  )
+}
+
 function toolPath(input: unknown): string {
   const path = input && typeof input === 'object' && 'file_path' in input ? input.file_path : undefined
   return typeof path === 'string' ? path : ''
@@ -1020,6 +1059,7 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
   const status = () => body().status
   const running = () => status() === 'running' && !props.ended
   const kids = () => props.kids?.get(props.item.id) ?? []
+  const outside = () => (mcpParts(body().name)?.server ?? 'corra') !== 'corra'
   const deferred = () => !!body().output?.deferred
   const fetchDetail = () => {
     if (!deferred() || !props.thread || !props.item.seq || loadingDetail()) return
@@ -1056,14 +1096,18 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
       >
         <StepGlyph kind={stepKind(body().name, body().input)} live={running()} />
         <Show when={!summary().told}>
-          <span class="shrink-0" classList={{ 'text-mute': !running(), 'breathes font-medium': running() }}>
-            {running() ? nowDoing(summary().verb) : summary().verb}
+          <span
+            classList={{
+              'shrink-0': !outside(),
+              'text-mute': !running(),
+              'breathes font-medium': running(),
+              'min-w-0 font-mono text-[12px] wrap-anywhere': outside(),
+            }}
+          >
+            {running() && !outside() ? nowDoing(summary().verb) : summary().verb}
           </span>
         </Show>
         <StepWhat name={body().name} detail={summary().detail} plain={summary().plain} live={running() && !!summary().told} />
-        <Show when={running() && progressText(props.item.progress)}>
-          {(said) => <span class="min-w-0 truncate text-[11.5px] text-faint tabular-nums">{said()}</span>}
-        </Show>
         <Show when={status() === 'failed'}>
           <span class="shrink-0 text-[11.5px] text-bad">failed</span>
         </Show>
@@ -1077,6 +1121,7 @@ function ToolRow(props: { thread?: string; item: ItemView; kids?: Map<string, It
           {(n) => <LineCount added={n().added} removed={n().removed} />}
         </Show>
       </button>
+      <Show when={running() && props.item.progress}>{(now) => <ProgressLine now={now()} />}</Show>
       <Show when={open()}>
         <div class="mt-1.5 mb-1">
           <Show

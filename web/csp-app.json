@@ -1,0 +1,15 @@
+[
+  "sandbox allow-scripts allow-forms",
+  "default-src 'none'",
+  "script-src 'unsafe-inline' 'unsafe-eval' blob: https:",
+  "style-src 'unsafe-inline' https:",
+  "img-src data: blob: https:",
+  "font-src data: https:",
+  "media-src data: blob: https:",
+  "connect-src https: wss:",
+  "frame-src https:",
+  "worker-src blob:",
+  "base-uri https:",
+  "form-action 'none'",
+  "frame-ancestors 'self'"
+]

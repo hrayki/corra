@@ -16,6 +16,7 @@ import { Menu } from '../menus'
 import { Dot } from '../status'
 import { AgentAccounts } from './AgentAccounts'
 import { EnvVars } from './EnvVars'
+import { McpServers } from './McpServers'
 import { ExtLink, SignInCode } from '../SignInCode'
 import { CHECKING, KeyRow, counted, hasSecret, panelText, refreshKeys, secretsKnown } from './shared'
 
@@ -33,6 +34,7 @@ export function AccountsPage() {
           <Exa />
         </Card>
       </Section>
+      <McpServers />
       <CloudProviders />
       <EnvVars />
     </Page>

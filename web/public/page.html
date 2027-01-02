@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <title>Page</title>
     <script>
-      const noFrames = () => {
+      const keepFrames = (allowed) => {
         const { apply } = Reflect
         const all = Document.prototype.querySelectorAll
         const within = DocumentFragment.prototype.querySelectorAll
@@ -13,14 +13,32 @@
         const observe = MutationObserver.prototype.observe
         const attach = Element.prototype.attachShadow
         const observer = MutationObserver
+        const { exec } = RegExp.prototype
+        const attribute = Element.prototype.getAttribute
+        const inside = allowed.map((said) => {
+          const host = said.toLowerCase().replace(/[.\-]/g, '\\$&').replace('*\\.', '[a-z0-9.-]+\\.')
+          return new RegExp('^' + host + '([/?#]|$)', 'i')
+        })
+        const many = inside.length
+        const fine = (el) => {
+          const src = apply(attribute, el, ['src'])
+          if (!src || apply(attribute, el, ['srcdoc']) !== null) return false
+          for (let i = 0; i < many; i++) if (apply(exec, inside[i], [src])) return true
+          return false
+        }
+        const framing = 'iframe'
+        const tag = Object.getOwnPropertyDescriptor(Element.prototype, 'localName').get
         const sweep = (root, find) => {
           const found = apply(find, root, ['iframe, frame, object, embed, fencedframe'])
           const n = apply(length, found, [])
-          for (let i = 0; i < n; i++) apply(remove, found[i], [])
+          for (let i = 0; i < n; i++) if (!many || apply(tag, found[i], []) !== framing || !fine(found[i])) apply(remove, found[i], [])
         }
         const watch = (root, find) => {
           const o = new observer(() => sweep(root, find))
-          apply(observe, o, [root, { childList: true, subtree: true }])
+          apply(observe, o, [
+            root,
+            many ? { childList: true, subtree: true, attributeFilter: ['src', 'srcdoc'] } : { childList: true, subtree: true },
+          ])
         }
         watch(document, all)
         const attachShadow = function (init) {
@@ -33,7 +51,7 @@
           for (const name of Object.getOwnPropertyNames(owner)) if (/HTMLUnsafe$/.test(name)) delete owner[name]
         for (const name of ['open', 'write', 'writeln']) delete Document.prototype[name]
       }
-      const inside = (mode, noFrames) => {
+      const inside = (mode, keepFrames, frames) => {
         const root = document.documentElement
         const up = parent
         const tell = up.postMessage.bind(up)
@@ -43,7 +61,7 @@
         }
         look(mode)
         for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) delete window[name]
-        noFrames()
+        keepFrames(frames)
         let last = 0
         const measure = () => {
           const full = root.scrollHeight
@@ -69,8 +87,10 @@
       }
       addEventListener('message', (e) => {
         if (e.source !== parent || e.data?.type !== 'page') return
-        const { html, mode } = e.data
-        const start = `<!doctype html><script>(${inside})(${JSON.stringify(mode)}, ${noFrames});document.currentScript.remove()<\/script>`
+        const { html, mode, policy, frames } = e.data
+        const given = JSON.stringify([mode, frames ?? []]).replace(/</g, '\\u003c')
+        const rules = policy ? `<meta http-equiv="Content-Security-Policy" content="${policy.replace(/[&"<>]/g, '')}">` : ''
+        const start = `<!doctype html>${rules}<script>(([m, f]) => (${inside})(m, ${keepFrames}, f))(${given});document.currentScript.remove()<\/script>`
         document.open()
         document.write(start + html.replace(/shadowrootmode/gi, 'data-shadow'))
         document.close()

@@ -426,12 +426,6 @@ export function applyDelta(v: ThreadView, turn: string, item: string, parent: st
   }
 }
 
-export function progressText(now: Progress | undefined): string {
-  if (!now) return ''
-  const part = now.total ? `${Math.min(100, Math.round((100 * now.progress) / now.total))}%` : ''
-  return [now.message?.trim(), part].filter(Boolean).join(', ')
-}
-
 export function patchItemDetail(v: ThreadView, itemId: string, body: ItemBody): boolean {
   for (let i = v.turns.length - 1; i >= 0; i--) {
     const it = findItem(v.turns[i], itemId)

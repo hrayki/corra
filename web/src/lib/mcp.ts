@@ -33,6 +33,15 @@ export const receiveMcp = (servers: McpServerInfo[]) => saved.set(servers)
 
 export const mcpServer = (id: string) => mcpServers()?.find((s) => s.id === id)
 
+export const mcpNamed = (name: string) => mcpServers()?.find((s) => s.name === name)
+
+export const shortAddress = (url: string) => url.replace(/^https:\/\//, '').replace(/\/$/, '')
+
+export const hostOf = (url: string) =>
+  shortAddress(url)
+    .replace(/^http:\/\//, '')
+    .split('/')[0]
+
 export const mcpOfProject = (project: string) => (mcpServers() ?? []).filter((s) => s.projects.includes(project))
 
 export const mcpOfThread = (thread: Thread) =>
@@ -52,6 +61,21 @@ export function holdersOf(server: McpServerInfo): { managers: Thread[]; projects
 }
 
 export const needsTheUser = (s: McpState) => s.kind === 'sign_in' || s.kind === 'token' || s.kind === 'client'
+
+export function mcpTrouble(s: McpServerInfo): string | undefined {
+  switch (s.state.kind) {
+    case 'fine':
+      return undefined
+    case 'sign_in':
+      return s.signed_in_at ? 'Signed out' : 'Not signed in'
+    case 'token':
+      return 'Needs a new token'
+    case 'client':
+      return 'Needs a client ID'
+    case 'away':
+      return 'Not answering'
+  }
+}
 
 export const mcpWaitingForYou = () => (mcpServers() ?? []).filter((s) => needsTheUser(s.state))
 

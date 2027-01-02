@@ -7,6 +7,8 @@ import Cpu from '~glyph/cpu'
 import MessagesSquare from '~glyph/chats'
 import Server from '~glyph/hard-drives'
 import { hubAround, state } from '../lib/state'
+import { listed } from '../lib/format'
+import { mcpWaitingForYou } from '../lib/mcp'
 import { replaceRoute, route } from '../lib/nav'
 import { GeneralPage } from './settings/GeneralPage'
 import { AccountsPage } from './settings/AccountsPage'
@@ -31,14 +33,30 @@ const PAGES: Record<string, PageKey> = {
 
 export function Settings() {
   const hubUp = hubAround
+  const signIns = () => {
+    const waiting = mcpWaitingForYou().map((s) => s.name)
+    return waiting.length ? { about: `${listed(waiting)} ${waiting.length > 1 ? 'need' : 'needs'} you`, tone: 'bg-warn' } : undefined
+  }
   const pages = createMemo(() => {
-    const all: { key: PageKey; label: string; icon: (p: { size: number }) => JSX.Element; show: boolean; dot?: boolean }[] = [
+    const all: {
+      key: PageKey
+      label: string
+      icon: (p: { size: number }) => JSX.Element
+      show: boolean
+      dot?: { about: string; tone: string }
+    }[] = [
       { key: 'general', label: 'General', icon: SlidersHorizontal, show: true },
-      { key: 'accounts', label: 'Accounts', icon: KeyRound, show: hubUp() },
+      { key: 'accounts', label: 'Accounts', icon: KeyRound, show: hubUp(), dot: signIns() },
       { key: 'agents', label: 'Agents', icon: Bot, show: hubUp() },
       { key: 'threads', label: 'Threads', icon: MessagesSquare, show: hubUp() },
       { key: 'machines', label: 'Machines', icon: Cpu, show: true },
-      { key: 'hub', label: 'Hub', icon: Server, show: true, dot: !!state.hubUpdate?.version },
+      {
+        key: 'hub',
+        label: 'Hub',
+        icon: Server,
+        show: true,
+        dot: state.hubUpdate?.version ? { about: 'A new version is ready', tone: 'bg-accent' } : undefined,
+      },
     ]
     return all.filter((p) => p.show)
   })
@@ -47,7 +65,7 @@ export function Settings() {
     const asked = r.kind === 'settings' ? r.page : undefined
     return PAGES[asked ?? ''] ?? PAGES[prefs.settingsPage.get() ?? ''] ?? 'general'
   }
-  const on = () => (pages().some((p) => p.key === wanted()) ? wanted() : 'general')
+  const on = createMemo(() => (pages().some((p) => p.key === wanted()) ? wanted() : 'general'))
   createEffect(() => {
     const r = route()
     if (r.kind === 'settings' && r.page && PAGES[r.page]) prefs.settingsPage.set(PAGES[r.page])
@@ -89,7 +107,9 @@ export function Settings() {
                   </span>
                   <span class="flex-1">{p.label}</span>
                   <Show when={p.dot}>
-                    <span class="size-1.5 rounded-full bg-accent" title="A new version is ready" />
+                    {(dot) => (
+                      <span class={`size-1.5 rounded-full ${dot().tone}`} title={dot().about} role="img" aria-label={dot().about} />
+                    )}
                   </Show>
                 </a>
               )}
@@ -120,7 +140,9 @@ export function Settings() {
                 >
                   {p.label}
                   <Show when={p.dot}>
-                    <span class="size-1.5 rounded-full bg-accent" />
+                    {(dot) => (
+                      <span class={`size-1.5 rounded-full ${dot().tone}`} title={dot().about} role="img" aria-label={dot().about} />
+                    )}
                   </Show>
                 </a>
               )}

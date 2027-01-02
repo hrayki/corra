@@ -132,6 +132,8 @@ function saveSettings(change: Partial<HubSettings> & Record<string, unknown>) {
 
 function answer(c: Call): unknown {
   switch (c.op) {
+    case 'list_mcp':
+      return []
     case 'list_env':
       return [...env]
     case 'set_env':

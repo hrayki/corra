@@ -18,6 +18,7 @@ import { answersOnlyWhenStill, type Still } from '../lib/still'
 import { hiddenByTheme, takeOffTheme } from '../lib/theme'
 import { pushToast } from '../lib/toast'
 
+const ServerQuestion = lazy(lazyPart(() => import('./ServerQuestion').then((m) => ({ default: m.ServerQuestion }))))
 const SignInForm = lazy(lazyPart(() => import('./SignInForm').then((m) => ({ default: m.SignInForm }))))
 
 const SETTLED_MS = 1500
@@ -79,6 +80,8 @@ function resolvedDetail(req: RequestView['request'], cwd?: string): string {
   if (req.type === 'plan_approval') return 'the plan'
   return ''
 }
+
+const serverForm = (r: RequestView['request']) => (r.type === 'question' ? r.form : undefined)
 
 export function askedFor(r: RequestView) {
   const req = r.request
@@ -243,6 +246,17 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
                 </>
               )
             }}
+          </Match>
+          <Match when={serverForm(req())}>
+            {(form) => (
+              <ServerQuestion
+                form={form()}
+                left={unanswered.get(props.r.id)?.picked}
+                keep={(picked) => unanswered.set(props.r.id, { picked, other: [] })}
+                disabled={sending()}
+                onRespond={respond}
+              />
+            )}
           </Match>
           <Match when={req().type === 'question' && req()}>
             {(r) => (

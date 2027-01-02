@@ -24,6 +24,10 @@ fn page_csp() -> String {
     policy(include_str!("../../../web/csp-page.json"))
 }
 
+fn app_page_csp() -> String {
+    policy(include_str!("../../../web/csp-app.json"))
+}
+
 fn scene_csp() -> String {
     policy(include_str!("../../../web/csp-scene.json"))
 }
@@ -137,6 +141,7 @@ pub async fn static_handler(uri: Uri) -> Response {
     let own = match path {
         "scene.html" => Some(scene_csp()),
         "page.html" => Some(page_csp()),
+        "app.html" => Some(app_page_csp()),
         _ => None,
     };
     if let Some(policy) = own {

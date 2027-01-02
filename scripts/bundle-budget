@@ -7,8 +7,8 @@ from pathlib import Path
 DIST = Path(__file__).resolve().parent.parent / "web" / "dist"
 BUDGETS = {
     "first-load JS": 202_000,
-    "first-load CSS": 18_500,
-    "all JS": 804_000,
+    "first-load CSS": 18_800,
+    "all JS": 822_000,
 }
 FIX = {
     "first-load JS": "load the heavy import on demand with a dynamic import(), the way src/lib/colour.worker.ts loads a language and src/ui/Panel.tsx loads the terminal",

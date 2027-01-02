@@ -63,6 +63,7 @@ test('a new manager starts where it was told to, under its name, and the message
   at('#/new-manager', async (page) => {
     await page.getByLabel('Name', { exact: true }).fill('Personal')
     await pick(page, 'Runs on', 'Shared with Lead and Mail')
+    await pick(page, 'MCP servers', 'tideboard')
     const box = page.locator('[data-composer]')
     await box.fill('Look after my mail')
     await refusing(page, 'create_manager', async (why) => {
@@ -79,6 +80,7 @@ test('a new manager starts where it was told to, under its name, and the message
       agent: 'claude',
       settings: {},
       name: 'Personal',
+      mcp: ['s1'],
       input: [{ type: 'text', text: 'Look after my mail' }],
     })
     await page.waitForFunction(() => location.hash === '#/t/c5')
@@ -165,6 +167,7 @@ test('a thread becomes a manager where it was told to, with its new name', () =>
       await page.getByText(why).waitFor()
     })
     await press(page, 'Make it a manager')
+    assert.deepEqual(await sent(page, 'give_mcp'), { op: 'give_mcp', server: 's1', to: { thread: 'c1' }, given: true })
     assert.deepEqual(await sent(page, 'make_manager'), {
       op: 'make_manager',
       thread: 'c1',

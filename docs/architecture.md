@@ -996,12 +996,48 @@ input, its status, and what the page may do (`PageRules`: the addresses it may c
 permissions it asks for). It starts when the page is read and completes with the call. Addresses that aren't a plain
 origin are dropped. The page's own requests go from the app to the hub with `page_ask`, naming the event, and the hub
 lets through only `resources/read` and `tools/call` of a tool the server lets pages call, at the server the page came
-from. Those calls don't ask, and a question they lead to is cancelled. The app shows no page yet.
+from. Those calls don't ask, and a question they lead to is cancelled. How the app shows a page is in
+[In the app](#in-the-app).
 
 A laptop keeps the last list each project's threads had in its copy. Without the hub, a new thread lists those servers
 as not available, and a call answers that the hub can't be reached. A runner older than `RUNNER_API` 18 gets no servers:
 the thread says so once, and has them again with the first message after the update. Pages reach such a runner as plain
 steps.
+
+### In the app
+
+`lib/mcp.ts` keeps the servers, which the hub sends again whenever one changes, and `ui/Mcp.tsx` holds what every screen
+shares: the picker, the names with what's wrong, and the one button that fixes it. **Settings › Accounts › MCP servers**
+(`settings/McpServers.tsx`) has each server's state, address, sign-in, who has it and its tools. A project's page and a
+manager's settings give and take servers, and New manager picks them. Make it a manager starts with what the thread has,
+since it loses what its project gave, and gives the choice to the thread before it moves. New thread has no picker: a
+thread gets its project's servers, and its details show the ones it has of its own.
+
+A sign-in opens its tab in the click itself (`lib/mcpsignin.ts`) and sends it to the address once the hub has one, since
+a browser blocks a tab that opens later. It ends in that other tab, so the app waits for the hub's next `mcp_servers`.
+When a server needs you, its button is on its row in Settings, on the pages that have it, and under the last turn of each
+thread that has it and has worked since (`SignInLines.tsx`).
+
+A question with a `form` gets its own card (`ServerQuestion.tsx`): a field for each kind, or an address you open. Corra
+can't see when you're done on that page, so you say so.
+
+**Pages.** `ui/AppCard.tsx` shows a page, and `lib/apppage.ts` is its host in the MCP Apps protocol. A page is hostile
+input like one an agent shows ([`files.show`](#keys-and-permissions)), with more to ask for, so it has its own rules:
+
+- It runs in an iframe of `app.html`, which the build copies from `page.html` (`web/pages.ts`). Its header,
+  `web/csp-app.json`, is the widest any page may have: a sandbox without an origin, `https:` and `wss:` addresses only.
+  The page's own policy, made from its `PageRules`, is written in front of its HTML and can only be tightened from then
+  on. An address on the host you use Corra at is dropped, also when a wildcard covers it.
+- Frames inside it are removed as in `page.html`, except one whose `src` is a site its rules name.
+- The protocol asks hosts for a second origin around the page. Corra has one address, so the page gets no origin at all
+  instead. A page that needs storage, cookies or a fixed origin doesn't work.
+- The app listens only to the frame itself, never to a frame inside it. `tools/call` and `resources/read` go out as
+  `page_ask` with the thread and event of that page, whatever the page says, at most 8 at once. Everything else is
+  answered in the app or refused.
+- A link, a message for the chat and the camera, microphone, place or clipboard wait for your yes under the page. A
+  message only goes into the message box. Full screen on its own takes that you last clicked in the page.
+
+A page is at most 640 px tall in the chat and scrolls past that. One that shows nothing for 12 seconds says so.
 
 ### The client
 
