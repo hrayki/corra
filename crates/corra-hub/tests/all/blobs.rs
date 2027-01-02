@@ -285,6 +285,38 @@ async fn the_app_reads_an_image_by_its_hash_once_signed_in() {
 }
 
 #[tokio::test]
+async fn a_picture_sent_compressed_arrives_whole() {
+    use std::io::Read;
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, hub, thread, _) = serve(dir.path()).await;
+    let bytes = picture();
+    let sha = sha256_hex(&bytes);
+    hub.append(thread, None, 1, asked_with(image(&hub, &bytes).await))
+        .await
+        .unwrap();
+    let token = corra_hub::auth::create_device_session(hub.db(), "phone")
+        .await
+        .unwrap();
+    let answer = reqwest::Client::new()
+        .get(format!("http://{addr}/blob/{sha}?type=image/svg%2Bxml"))
+        .bearer_auth(&token)
+        .header("accept-encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.headers()["content-encoding"], "gzip");
+    let packed = answer
+        .bytes()
+        .await
+        .expect("the connection stays up to the end of the picture");
+    let mut sent = vec![];
+    flate2::read::GzDecoder::new(&packed[..])
+        .read_to_end(&mut sent)
+        .unwrap();
+    assert!(sent == bytes);
+}
+
+#[tokio::test]
 async fn a_blob_outlives_its_last_thread_by_the_grace_period() {
     let dir = tempfile::tempdir().unwrap();
     let (_, hub, thread, _) = serve(dir.path()).await;

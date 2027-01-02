@@ -88,7 +88,9 @@ timestamp), defers large tool inputs and outputs (including running tools over 2
 catches up any events committed while the window was sent. The app loads a fold's events with `fold_events` when it
 opens it. Subscribes also check the cached tail event's timestamp with `after_ts` and reset on mismatch (rewind or
 database restore). Embedded static files send an encoding-specific strong SHA-256 `ETag` for `304` revalidation, and
-already-compressed assets such as `.woff2` fonts skip HTTP compression.
+already-compressed assets such as `.woff2` fonts skip HTTP compression. The compression layer reads a body once more
+after its end, which a streamed file answers with a panic that stops the hub, so `finish` makes every body safe to read
+past its end before it's compressed.
 
 ## Inside the runner
 

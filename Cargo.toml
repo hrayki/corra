@@ -26,6 +26,7 @@ corra-sign = { path = "crates/corra-sign" }
 crc32fast = "1.5.5"
 flate2 = "1.1.11"
 futures-util = "0.3.34"
+http-body-util = "0.1.5"
 heifer = { version = "1.5.0", default-features = false, features = ["heic", "avif"] }
 hkdf = "0.13"
 httpdate = "1.0.3"

@@ -257,6 +257,11 @@ impl tower_http::compression::Predicate for Compressible {
     }
 }
 
+async fn ends_once(response: axum::response::Response) -> axum::response::Response {
+    use http_body_util::BodyExt;
+    response.map(|body| axum::body::Body::new(body.fuse()))
+}
+
 pub fn finish(router: Router) -> Router {
     use axum::http::{HeaderValue, header};
     use tower_http::set_header::SetResponseHeaderLayer;
@@ -275,6 +280,7 @@ pub fn finish(router: Router) -> Router {
             header::REFERRER_POLICY,
             HeaderValue::from_static("same-origin"),
         ))
+        .layer(axum::middleware::map_response(ends_once))
         .layer(tower_http::compression::CompressionLayer::new().compress_when(Compressible))
         .layer(axum::middleware::from_fn(web::vary_etag))
 }
