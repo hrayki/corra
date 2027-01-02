@@ -1,12 +1,9 @@
 import '../../src/index.css'
 import { Show, createSignal } from 'solid-js'
 import { render } from 'solid-js/web'
-import { RequestCard, RequestsOutOfView } from '../../src/ui/Requests'
-import { AccessMark } from '../../src/ui/AccessMark'
+import { RequestCard } from '../../src/ui/Requests'
 import { ContextMenuHost, Menu, contextMenu } from '../../src/ui/menus'
-import { setState } from '../../src/lib/state'
 import type { RequestView } from '../../src/lib/timeline'
-import type { AccessAsk } from '../../src/proto/AccessAsk'
 import type { JsonValue } from '../../src/proto/serde_json/JsonValue'
 import type { RequestResponse } from '../../src/proto/RequestResponse'
 
@@ -15,24 +12,9 @@ const COMMAND: RequestView = {
   request: { type: 'tool_approval', tool: 'Bash', input: { command: 'rm -rf build' }, for_session: false },
 }
 
-const ASK: AccessAsk = {
-  project: 'acme-shop',
-  things: [{ kind: 'env', key: 'k1', label: 'Cloud token', var: 'CLOUD_API_TOKEN' }],
-  why: 'Deploy the shop to staging',
-  hours: 2,
-  always: true,
-}
-
-const LONG: AccessAsk = {
-  ...ASK,
-  things: ['Production key', 'Cloud token', 'Billing token', 'Mail password', 'Search key'].map((label, i) => ({
-    kind: 'env',
-    key: `k${i}`,
-    label,
-    var: `SECRET_${i}`,
-  })),
-  why: 'Read what the last deploy left behind and compare it with the notes of the release before that. '.repeat(3).trim(),
-  hours: 24,
+const NEXT: RequestView = {
+  id: 'r2',
+  request: { type: 'tool_approval', tool: 'Bash', input: { command: 'rm -rf dist' }, for_session: true },
 }
 
 const QUESTIONS: RequestView = {
@@ -55,8 +37,6 @@ const ONE_BY_ONE: Record<string, RequestView> = {
   sign: hub('g1', 'agent.sign_in', { agent: 'Antigravity', url: 'https://sign.test/in' }),
 }
 
-const access = (id: string): RequestView => ({ id, request: { type: 'hub_action', action: 'access.request', input: structuredClone(ASK) } })
-
 function Fixture() {
   return (
     <main>
@@ -73,42 +53,24 @@ function Fixture() {
 
 declare global {
   interface Window {
-    showAccess: () => void
+    showNext: () => void
     push: (px: number) => void
-    flood: () => void
-    told: number
     answered: (response: RequestResponse) => void
   }
 }
 
-function Access() {
-  const [requests, setRequests] = createSignal([COMMAND])
+function Moving() {
+  const [request, setRequest] = createSignal(COMMAND)
   const [space, setSpace] = createSignal(300)
-  window.showAccess = () => setRequests([access('hub-1')])
+  window.showNext = () => setRequest(NEXT)
   window.push = setSpace
-  window.told = 0
-  window.flood = () => {
-    window.told++
-    requestAnimationFrame(window.flood)
-    setState('live', 't1', { access: [{ request: 'hub-9', ask: structuredClone(ASK), until: Date.now() + 3_600_000 }] })
-    setRequests((r) => structuredClone(r))
-  }
   return (
     <main>
-      <AccessMark thread="t1" class="size-8" />
       <div data-space style={{ height: `${space()}px` }} />
-      <RequestsOutOfView thread="t1" requests={requests()} />
+      <Show when={request()} keyed>
+        {(r) => <RequestCard thread="t1" r={r} />}
+      </Show>
     </main>
-  )
-}
-
-function Long() {
-  return (
-    <div data-scroller style={{ height: '440px', 'overflow-y': 'auto' }}>
-      <div style={{ height: '900px' }} />
-      <RequestCard thread="t1" r={{ id: 'hub-2', request: { type: 'hub_action', action: 'access.request', input: LONG } }} />
-      <div style={{ height: '20px' }} />
-    </div>
   )
 }
 
@@ -120,18 +82,14 @@ function One(props: { r: RequestView }) {
 
 const one = ONE_BY_ONE[new URLSearchParams(location.search).get('one') ?? '']
 
-const asks = new URLSearchParams(location.search).has('access')
-
-const long = new URLSearchParams(location.search).has('long')
+const moving = new URLSearchParams(location.search).has('moving')
 
 const questions = new URLSearchParams(location.search).has('questions')
 
 render(
   () => (
-    <Show when={!long} fallback={<Long />}>
-      <Show when={asks} fallback={one ? <One r={one} /> : questions ? <RequestCard thread="t1" r={QUESTIONS} /> : <Fixture />}>
-        <Access />
-      </Show>
+    <Show when={moving} fallback={one ? <One r={one} /> : questions ? <RequestCard thread="t1" r={QUESTIONS} /> : <Fixture />}>
+      <Moving />
     </Show>
   ),
   document.getElementById('root')!,

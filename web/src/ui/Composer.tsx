@@ -39,7 +39,6 @@ import type { Queued } from '../proto/Queued'
 import type { Thread } from '../proto/Thread'
 import { isPicture, keepPreview, pictureFile, pressedBy, viewPicture } from './pictures'
 import { SettingsPickers } from './Pickers'
-import { AccessMark } from './AccessMark'
 import { ContextPill } from './ContextPill'
 import {
   continueList,
@@ -864,7 +863,6 @@ export function Composer(props: { thread: Thread; waiting?: Waiting }) {
             <>
               {pickers.mode}
               <ResumeChip thread={props.thread.id} />
-              <AccessMark thread={props.thread.id} class={boxButton} />
             </>
           }
           right={(mic) => (

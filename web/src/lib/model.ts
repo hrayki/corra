@@ -1,4 +1,3 @@
-import type { AccessCard } from '../proto/AccessCard'
 import type { AgentChoices } from '../proto/AgentChoices'
 import type { AgentAccount } from '../proto/AgentAccount'
 import type { AgentKind } from '../proto/AgentKind'
@@ -51,7 +50,6 @@ export type LiveStatus = {
   continue_at?: number
   continue_off?: boolean
   reminders?: ReminderItem[]
-  access?: AccessCard[]
   starting?: string
 }
 
@@ -83,7 +81,6 @@ export type State = {
   usage: Partial<Record<AgentKind, AgentUsage>>
   working: Record<string, { agents: number; commands: number; since?: number }>
   doing: Record<string, Step>
-  asks: Record<string, boolean>
   sent: Record<string, number>
   hubUpdate: { version?: string; changes?: string } | null
   github: GithubSignIn | null
@@ -127,7 +124,6 @@ export function initialState(): State {
     usage: {},
     working: {},
     doing: {},
-    asks: {},
     sent: {},
     hubUpdate: null,
     github: null,
@@ -327,7 +323,6 @@ function forgetAllBut(s: State, m: Extract<HubToApp, { t: 'snapshot' }>) {
   for (const k of Object.keys(s.threads)) delete s.threads[k]
   for (const k of Object.keys(s.working)) delete s.working[k]
   for (const k of Object.keys(s.doing)) delete s.doing[k]
-  for (const k of Object.keys(s.asks)) delete s.asks[k]
   const here = new Set(m.threads.map((t) => t.id))
   for (const k of Object.keys(s.sent)) if (!here.has(k)) delete s.sent[k]
 }
@@ -420,10 +415,6 @@ export function reduce(s: State, m: StateMessage) {
       return
     case 'sent':
       s.sent[m.thread] = m.at
-      return
-    case 'asks_access':
-      if (m.asks) s.asks[m.thread] = true
-      else delete s.asks[m.thread]
       return
     case 'working':
       if (m.agents || m.commands) s.working[m.thread] = { agents: m.agents, commands: m.commands, since: m.since }

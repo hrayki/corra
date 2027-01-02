@@ -7,7 +7,7 @@ export function StatusMark(props: { status: Shown; class?: string }) {
       <Show when={props.status === 'running' || props.status === 'starting'}>
         <span class="size-2 rounded-full bg-accent pulse" />
       </Show>
-      <Show when={props.status === 'waiting' || props.status === 'asks'}>
+      <Show when={props.status === 'waiting'}>
         <span class="size-2 rounded-full bg-warn" />
       </Show>
       <Show when={props.status === 'error'}>

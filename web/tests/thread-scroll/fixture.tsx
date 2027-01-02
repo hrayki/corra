@@ -22,7 +22,7 @@ declare global {
       startPending(id: string): void
       steerPending(id: string): void
       confirmPending(id: string, text: string): void
-      askAccess(id: string, where: 'in the turn' | 'at the end'): void
+      ask(id: string): void
       write(id: string): void
       wrote: number
     }
@@ -173,18 +173,11 @@ window.threadFixture = {
       { ...next(), kind: 'turn_completed', turn, outcome: 'completed' },
     )
   },
-  askAccess(id, where) {
+  ask(id) {
     const turn = `writing-${id}`
     take(id, { ...next(), kind: 'turn_started', turn, input: [{ type: 'text', text: 'Deploy it' }], settings: {} })
-    const ask = {
-      project: 'project',
-      things: [{ kind: 'env' as const, key: 'k1', label: 'Cloud token', var: 'CLOUD_API_TOKEN' }],
-      why: 'Deploy the shop',
-      hours: 2,
-      always: true,
-    }
-    if (where === 'at the end') setState('live', id, { access: [{ request: 'hub-1', ask }] })
-    else take(id, { ...next(), kind: 'request', id: 'hub-1', turn, request: { type: 'hub_action', action: 'access.request', input: ask } })
+    const request = { type: 'tool_approval' as const, tool: 'Bash', input: { command: 'make deploy' }, for_session: false }
+    take(id, { ...next(), kind: 'request', id: 'ask-1', turn, request })
   },
   wrote: 0,
   write(id) {

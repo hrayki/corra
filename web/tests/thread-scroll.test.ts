@@ -183,15 +183,15 @@ test('a long turn shows its end in the first picture and the rest joins without 
 test('opening a thread with a waiting card above the end scrolls to the card', () =>
   withPage(async (page) => {
     await page.evaluate(() => {
-      window.threadFixture.askAccess('b', 'in the turn')
+      window.threadFixture.ask('b')
       for (let i = 9; i <= 20; i++) window.threadFixture.addTurn('b', i)
     })
     await openThread(page, 'b')
-    const card = page.locator('[data-request="hub-1"]')
+    const card = page.locator('[data-request="ask-1"]')
     await card.waitFor()
     await page.waitForFunction(() => {
       const sc = document.querySelector('.overflow-y-auto')
-      const el = document.querySelector('[data-request="hub-1"]')
+      const el = document.querySelector('[data-request="ask-1"]')
       if (!sc || !el) return false
       const s = sc.getBoundingClientRect()
       const r = el.getBoundingClientRect()
@@ -221,27 +221,26 @@ test('a thread left at the bottom reopens at the bottom with new output that arr
     assert.ok((await fromBottom(page)) < 2)
   }))
 
-for (const where of ['in the turn', 'at the end'] as const)
-  test(`a waiting card ${where} stays put and takes an answer while the agent writes`, () =>
-    withPage(async (page) => {
-      await page.evaluate((where) => window.threadFixture.askAccess('a', where), where)
-      const allow = page.getByRole('button', { name: 'Allow for 2 hours' })
-      await allow.waitFor()
-      await page.evaluate(() => window.threadFixture.write('a'))
-      await page.waitForFunction(() => window.threadFixture.wrote > 20)
-      const top = () => page.evaluate(() => document.querySelector('[data-request="hub-1"]')!.getBoundingClientRect().top)
-      const before = await top()
-      await page.waitForFunction(() => window.threadFixture.wrote > 120)
-      assert.ok(Math.abs((await top()) - before) <= 1.5, `the card moved from ${before} to ${await top()}`)
-      const box = (await allow.boundingBox())!
-      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
-      await page.getByText("The hub isn't connected").waitFor({ timeout: 3000 })
-    }))
+test('a waiting card stays put and takes an answer while the agent writes', () =>
+  withPage(async (page) => {
+    await page.evaluate(() => window.threadFixture.ask('a'))
+    const allow = page.getByRole('button', { name: 'Allow once' })
+    await allow.waitFor()
+    await page.evaluate(() => window.threadFixture.write('a'))
+    await page.waitForFunction(() => window.threadFixture.wrote > 20)
+    const top = () => page.evaluate(() => document.querySelector('[data-request="ask-1"]')!.getBoundingClientRect().top)
+    const before = await top()
+    await page.waitForFunction(() => window.threadFixture.wrote > 120)
+    assert.ok(Math.abs((await top()) - before) <= 1.5, `the card moved from ${before} to ${await top()}`)
+    const box = (await allow.boundingBox())!
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    await page.getByText("The hub isn't connected").waitFor({ timeout: 3000 })
+  }))
 
 test('a thread follows its newest line again once the waiting card is out of view', () =>
   withPage(async (page) => {
-    await page.evaluate(() => window.threadFixture.askAccess('a', 'in the turn'))
-    await page.getByRole('button', { name: 'Allow for 2 hours' }).waitFor()
+    await page.evaluate(() => window.threadFixture.ask('a'))
+    await page.getByRole('button', { name: 'Allow once' }).waitFor()
     await page.evaluate(() => window.threadFixture.write('a'))
     await page.waitForFunction(() => window.threadFixture.wrote > 200)
     assert.ok((await fromBottom(page)) > 8, 'the thread still followed its newest line')
@@ -249,7 +248,7 @@ test('a thread follows its newest line again once the waiting card is out of vie
     const past = () =>
       page.evaluate(() => {
         const el = document.querySelector('.overflow-y-auto')!
-        const card = document.querySelector('[data-request="hub-1"]')!.getBoundingClientRect()
+        const card = document.querySelector('[data-request="ask-1"]')!.getBoundingClientRect()
         return card.bottom < el.getBoundingClientRect().top && el.scrollHeight - el.scrollTop - el.clientHeight < 2
       })
     await page.waitForFunction(() => window.threadFixture.wrote > 500)

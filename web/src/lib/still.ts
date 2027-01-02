@@ -2,17 +2,15 @@ import { onCleanup } from 'solid-js'
 import { watchKeys } from './keymap'
 
 const STILL_MS = 1000
-const READ_MS = 500
 const LOOK_MS = 100
 const MISSED_MS = 500
 const MOVED_PX = 1.5
 
 const FREE = '[data-free] *, [data-free], [aria-pressed], [aria-expanded]'
-const NAMED = '[data-names]'
 
 type Place = { text: string; at: number[]; since: number }
 
-export type Still = { ready: () => boolean; showNames: () => boolean }
+export type Still = { ready: () => boolean }
 
 const spot = (el: Element) => {
   const r = el.getBoundingClientRect()
@@ -24,48 +22,21 @@ const onTop = (el: Element, x: number, y: number) => {
   return !!top && el.contains(top)
 }
 
-function inView(el: Element): boolean {
-  const text = document.createRange()
-  text.selectNodeContents(el)
-  const lines = [...text.getClientRects()].filter((r) => r.width > 0 && r.height > 0)
-  return (
-    lines.length > 0 &&
-    lines.every((r) => [r.left + 1, r.left + r.width / 2, r.right - 1].every((x) => onTop(el, x, r.top + 1) && onTop(el, x, r.bottom - 1)))
-  )
-}
-
 export function answersOnlyWhenStill(card: HTMLElement): Still {
   const placed = new Map<HTMLButtonElement, Place>()
-  const read = new Set<string>()
-  const reading = new Map<string, number>()
   let looked = performance.now()
   let press: { button: Element; counts: boolean } | undefined
 
   const buttons = () => [...card.querySelectorAll('button')].filter((b) => !b.matches(FREE))
-  const names = () => [...card.querySelectorAll<HTMLElement>(NAMED)]
-  const unread = () => names().filter((n) => !read.has(n.dataset.names!))
   const guarded = (e: Event) => {
     const button = e.target instanceof Element ? e.target.closest('button') : null
     return button && card.contains(button) && !button.matches(FREE) ? button : null
-  }
-
-  const readNames = (now: number, missed: boolean) => {
-    const left = unread()
-    const shown = new Set(document.hidden ? [] : left.filter(inView).map((n) => n.dataset.names!))
-    for (const name of new Set(left.map((n) => n.dataset.names!))) {
-      if (!shown.has(name) || missed) reading.delete(name)
-      if (!shown.has(name)) continue
-      const from = reading.get(name) ?? now
-      reading.set(name, from)
-      if (now - from >= READ_MS) read.add(name)
-    }
   }
 
   const look = () => {
     const now = performance.now()
     const missed = now - looked > MISSED_MS
     looked = now
-    readNames(now, missed)
     const there = buttons()
     for (const gone of [...placed.keys()].filter((b) => !there.includes(b))) placed.delete(gone)
     const around = spot(card)
@@ -87,18 +58,12 @@ export function answersOnlyWhenStill(card: HTMLElement): Still {
 
   const active = (button: HTMLButtonElement) => {
     const p = placed.get(button)
-    return !!p?.text && performance.now() - p.since >= STILL_MS && unread().length === 0
+    return !!p?.text && performance.now() - p.since >= STILL_MS
   }
 
   const counts = (button: HTMLButtonElement) => {
     look()
     return active(button)
-  }
-
-  const showNames = () => {
-    const [first] = unread()
-    first?.scrollIntoView({ block: 'center' })
-    return !!first
   }
 
   const began = (e: Event) => {
@@ -117,7 +82,6 @@ export function answersOnlyWhenStill(card: HTMLElement): Still {
     if (started && counts(button)) return
     e.preventDefault()
     e.stopImmediatePropagation()
-    showNames()
   }
 
   card.addEventListener('pointerdown', began, true)
@@ -137,7 +101,6 @@ export function answersOnlyWhenStill(card: HTMLElement): Still {
   look()
 
   return {
-    showNames,
     ready: () => {
       look()
       const visible = buttons().filter((b) => placed.get(b)?.text)

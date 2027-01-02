@@ -8,7 +8,7 @@ import type { FoldBlock } from '../proto/FoldBlock'
 
 const DB_NAME = 'corra-cache'
 const DB_VERSION = 2
-const CACHE_SCHEMA = 4
+const CACHE_SCHEMA = 5
 const SNAPSHOTS = 'snapshots'
 const THREADS = 'threads'
 const META = 'meta'

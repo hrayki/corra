@@ -11,8 +11,6 @@ import type { Choice } from '../proto/Choice'
 import type { HarnessInfo } from '../proto/HarnessInfo'
 import type { FoldBlock } from '../proto/FoldBlock'
 import type { FoldRange } from '../proto/FoldRange'
-import type { AccessAsk } from '../proto/AccessAsk'
-import type { AccessEnd } from '../proto/AccessEnd'
 
 export type ItemView = {
   id: string
@@ -31,8 +29,6 @@ export type RequestView = {
   id: string
   request: AgentRequest
   response?: RequestResponse
-  answered?: number
-  ended?: { at: number; why: AccessEnd }
 }
 
 export type FoldView = {
@@ -71,18 +67,6 @@ export type TurnView = {
   unread?: boolean
 }
 
-export const ACCESS = 'access.request'
-
-function isAsk(v: unknown): v is AccessAsk {
-  return !!v && typeof v === 'object' && 'things' in v && Array.isArray(v.things) && 'hours' in v && 'why' in v
-}
-
-export function accessAsk(r: AgentRequest): AccessAsk | undefined {
-  if (r.type !== 'hub_action' || r.action !== ACCESS) return undefined
-  const input: unknown = r.input
-  return isAsk(input) ? input : undefined
-}
-
 export const isSaid = (e: Entry) => e.type === 'item' && e.item.body.type === 'user_message'
 
 export const unanswered = (t: TurnView) => !t.outcome && t.entries.every(isSaid)
@@ -112,7 +96,7 @@ export function secretAnswer({ request, response }: RequestView): { name: string
 
 export const isWork = (e: Entry) =>
   (e.type === 'item' && (e.item.body.type === 'tool_call' || e.item.body.type === 'reasoning' || e.item.body.type === 'todos')) ||
-  (e.type === 'request' && !!e.request.response && !accessAsk(e.request.request) && !secretAnswer(e.request)) ||
+  (e.type === 'request' && !!e.request.response && !secretAnswer(e.request)) ||
   e.type === 'fold'
 
 export const foldKey = (fold: { turn: string; ranges: FoldRange[] }) =>
@@ -161,15 +145,12 @@ export function readNote(text: string): Note {
 }
 
 export function openRequest(v?: ThreadView): RequestView | undefined {
-  let access: RequestView | undefined
   for (const t of v?.turns ?? []) {
     for (const e of [...t.entries, ...t.after]) {
-      if (e.type !== 'request' || e.request.response) continue
-      if (accessAsk(e.request.request)) access ??= e.request
-      else if (!t.outcome || t.after.includes(e)) return e.request
+      if (e.type === 'request' && !e.request.response && (!t.outcome || t.after.includes(e))) return e.request
     }
   }
-  return access
+  return undefined
 }
 
 export function askedBy(v: ThreadView | undefined, request: AgentRequest): string | undefined {
@@ -354,13 +335,7 @@ export function apply(v: ThreadView, e: StoredEvent) {
       for (let i = v.turns.length - 1; i >= 0; i--) {
         const r = [...v.turns[i].entries, ...v.turns[i].after].find((x) => x.type === 'request' && x.request.id === e.id)
         if (r && r.type === 'request') {
-          if (e.response.type === 'cancelled' && e.response.why) {
-            r.request.response ??= { type: 'cancelled' }
-            r.request.ended = { at: e.ts, why: e.response.why }
-          } else {
-            r.request.response = e.response
-            r.request.answered = e.ts
-          }
+          r.request.response = e.response
           break
         }
       }

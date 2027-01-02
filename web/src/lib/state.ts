@@ -91,7 +91,6 @@ export function liveStatus(t: Thread): Live {
   const w = state.working[t.id]
   if (t.status !== 'idle') return t.status
   if (w?.agents) return 'running'
-  if (state.asks[t.id]) return 'asks'
   return w?.commands ? 'background' : 'idle'
 }
 

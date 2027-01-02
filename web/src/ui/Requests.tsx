@@ -2,7 +2,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCle
 import KeyRound from '~glyph/key'
 import { call } from '../lib/transport'
 import { state } from '../lib/state'
-import { accessAsk, askedBy, secretAnswer, type RequestView } from '../lib/timeline'
+import { askedBy, secretAnswer, type RequestView } from '../lib/timeline'
 import type { RequestResponse } from '../proto/RequestResponse'
 import { approvalBody, approvalHeading } from '../lib/approval'
 import { Btn, inputClass } from './controls'
@@ -10,7 +10,6 @@ import { copies } from './rightclick'
 import { ToolDetail } from './tools'
 import { toolSummary } from '../lib/steps'
 import { Markdown } from './Markdown'
-import { AccessAnswer, AccessQuestion } from './AccessCard'
 import { TOUCH } from './Composer'
 import { lazyPart } from '../lib/version'
 import { useKeys } from '../lib/keymap'
@@ -122,7 +121,6 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
   const trashed = createMemo(() => !props.r.response && !!state.threads[props.thread]?.hidden_at)
   const pending = createMemo(() => !props.r.response && !trashed())
   createEffect(() => props.r.response && unanswered.delete(props.r.id))
-  const access = () => accessAsk(req())
   const isSecret = () => req().type === 'hub_action' && (req() as { action: string }).action === 'secret.request'
   const isSignIn = () => req().type === 'hub_action' && (req() as { action: string }).action === 'agent.sign_in'
   const [error, setError] = createSignal('')
@@ -142,7 +140,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
     setSending(true)
     setError('')
     stuck = window.setTimeout(() => setSending(false), 15_000)
-    void call({ op: 'respond', thread: props.thread, request: props.r.id, response, shown: access() }).catch((e) => {
+    void call({ op: 'respond', thread: props.thread, request: props.r.id, response }).catch((e) => {
       clearTimeout(stuck)
       setSending(false)
       setError(errorText(e))
@@ -166,7 +164,7 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
       if (!allows && !denies) return false
       if (denies) respond({ type: 'deny' })
       else if (still?.ready()) respond({ type: 'allow', always: false })
-      else if (!still?.showNames()) card?.scrollIntoView({ block: 'nearest' })
+      else card?.scrollIntoView({ block: 'nearest' })
       return true
     },
     { when: byKey },
@@ -181,7 +179,6 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
               It waited for {askedFor(props.r)}. Restore the thread to answer.
             </div>
           </Match>
-          <Match when={access()}>{(ask) => <AccessAnswer thread={props.thread} r={props.r} ask={ask()} />}</Match>
           <Match when={secretAnswer(props.r)}>{(s) => <SecretAnswer name={s().name} given={s().given} />}</Match>
         </Switch>
       }
@@ -320,30 +317,12 @@ export function RequestCard(props: { thread: string; r: RequestView; cwd?: strin
               )
             }}
           </Match>
-          <Match when={access()}>{(ask) => <AccessQuestion ask={ask()} sending={sending()} onRespond={respond} />}</Match>
         </Switch>
         <Show when={error()}>
           <div class="mt-2 text-[12.5px] text-bad">{error()}</div>
         </Show>
       </div>
     </Show>
-  )
-}
-
-export function RequestsOutOfView(props: { thread: string; requests: RequestView[] }) {
-  const ids = createMemo(() => props.requests.map((r) => r.id))
-  return (
-    <For each={ids()}>
-      {(id) => (
-        <Show when={props.requests.find((r) => r.id === id)}>
-          {(r) => (
-            <div class="pb-4">
-              <RequestCard thread={props.thread} r={r()} />
-            </div>
-          )}
-        </Show>
-      )}
-    </For>
   )
 }
 

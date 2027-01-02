@@ -79,7 +79,6 @@ function isCacheable(m: StateMessage): boolean {
     case 'status':
     case 'working':
     case 'doing':
-    case 'asks_access':
     case 'hub_update':
     case 'github_auth':
     case 'plan_auth':

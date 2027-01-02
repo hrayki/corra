@@ -15,7 +15,7 @@ const BADGE: Partial<Record<Shown, string>> = {
 
 export function AgentMark(props: { agent: AgentKind; status: Shown; size?: number; class?: string }) {
   const size = () => props.size ?? 26
-  const asks = () => props.status === 'waiting' || props.status === 'asks'
+  const asks = () => props.status === 'waiting'
   return (
     <span
       class={`agent-mark ${props.class ?? ''}`}

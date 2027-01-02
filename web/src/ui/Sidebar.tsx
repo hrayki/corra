@@ -985,7 +985,6 @@ function BlockHeader(props: {
 
 const FLAG: Partial<Record<Shown, string>> = {
   waiting: 'A thread here needs you',
-  asks: 'A thread here asks for access',
   error: 'A thread here failed',
   done: 'A thread here is done',
 }

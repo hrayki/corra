@@ -1,10 +1,10 @@
 import type { ThreadStatus } from '../proto/ThreadStatus'
 
-export type Live = ThreadStatus | 'background' | 'asks'
+export type Live = ThreadStatus | 'background'
 
 export type Shown = Live | 'done'
 
-const URGENCY: Shown[] = ['waiting', 'error', 'asks', 'done']
+const URGENCY: Shown[] = ['waiting', 'error', 'done']
 
 export function shownStatus(status: Live, unread: boolean, active: boolean, settled = false): Shown {
   if (status === 'error' && settled) return 'idle'
@@ -29,7 +29,6 @@ export function working(s: Shown) {
 
 export const statusTone: Record<Shown, string> = {
   waiting: 'text-warn',
-  asks: 'text-warn',
   error: 'text-bad',
   running: 'text-accent',
   starting: 'text-accent',
@@ -45,7 +44,6 @@ const WORD: Record<Shown, string> = {
   starting: 'Starting',
   running: 'Working',
   waiting: 'Needs you',
-  asks: 'Asks for access',
   error: 'Failed',
 }
 

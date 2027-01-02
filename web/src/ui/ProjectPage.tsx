@@ -45,7 +45,7 @@ export function ProjectPage(props: { id: string }) {
     'project-setup',
     () => p() && { project: props.id },
     (a) => call({ op: 'project_setup_log', project: a.project }),
-    { again: () => [p()?.trusted, p()?.env.join(',')] },
+    { again: () => [p()?.env.join(',')] },
   )
   const { run, runEach, busy, error } = useAction()
   const iconAction = useAction()
@@ -222,7 +222,6 @@ export function ProjectPage(props: { id: string }) {
                         busy={busy()}
                         onRun={() => run(() => call({ op: 'rerun_setup', project: props.id }))}
                       />
-                      <Manager p={project()} busy={busy()} set={(trusted) => update({ trusted })} />
                     </SetupLines>
                   </Card>
                   <input
@@ -681,36 +680,6 @@ function SetupRun(props: {
             </p>
           )}
         </Show>
-      </div>
-    </Fold>
-  )
-}
-
-function Manager(props: { p: Project; busy: boolean; set: (trusted: boolean) => Promise<boolean> }) {
-  const [open, setOpen] = createSignal(false)
-  return (
-    <Fold name="Can manage Corra" value={props.p.trusted ? 'On' : 'Off'} open={open()} onToggle={() => setOpen(!open())}>
-      <div class="px-4 py-3 text-[12.5px] text-mute">
-        <p>Makes this a manager project. Its agents control projects, machines, env vars, every agent's settings and every thread.</p>
-        <div class="mt-2.5">
-          <Show
-            when={props.p.trusted}
-            fallback={
-              <InlineConfirm
-                label="Let it manage Corra"
-                kind="plain"
-                class="max-md:h-10"
-                disabled={props.busy}
-                confirmLabel={`Yes, let ${props.p.name} manage Corra`}
-                onConfirm={() => props.set(true)}
-              />
-            }
-          >
-            <Btn small class="max-md:h-10" disabled={props.busy} onClick={() => void props.set(false)}>
-              Turn off
-            </Btn>
-          </Show>
-        </div>
       </div>
     </Fold>
   )

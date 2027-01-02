@@ -44,11 +44,11 @@ after(async () => {
   await server?.close()
 })
 
-async function withPage(run: (page: Page) => Promise<void>, { access = false } = {}) {
-  const context = await browser.newContext(access ? { viewport: { width: 390, height: 844 }, hasTouch: true } : {})
+async function withPage(run: (page: Page) => Promise<void>, { moving = false } = {}) {
+  const context = await browser.newContext(moving ? { viewport: { width: 390, height: 844 }, hasTouch: true } : {})
   const page = await context.newPage()
   try {
-    await page.goto(`${base}tests/requests/index.html${access ? '?access' : ''}`)
+    await page.goto(`${base}tests/requests/index.html${moving ? '?moving' : ''}`)
     await page.getByRole('button', { name: 'Deny' }).waitFor()
     await active(page)
     await run(page)
@@ -126,22 +126,22 @@ test('a second tap never lands on what a new card put under the finger', () =>
     async (page) => {
       const finger = await middle(button(page, 'Allow once'))
       await page.touchscreen.tap(finger.x, finger.y)
-      await page.evaluate(() => window.showAccess())
-      for (const name of ['Allow for 2 hours', 'Always for this project']) {
+      await page.evaluate(() => window.showNext())
+      for (const name of ['Allow once', 'Allow for this session']) {
         const there = await middle(button(page, name))
         await page.evaluate((by) => window.push(document.querySelector('[data-space]')!.clientHeight + by), finger.y - there.y)
         await page.touchscreen.tap(finger.x, finger.y)
       }
       assert.deepEqual(await responses(page), [{ type: 'allow', always: false }])
     },
-    { access: true },
+    { moving: true },
   ))
 
 test('a press that began before the card was still for a while never counts, however long it lasts', () =>
   withPage(
     async (page) => {
-      await page.evaluate(() => window.showAccess())
-      const { x, y } = await middle(button(page, 'Allow for 2 hours'))
+      await page.evaluate(() => window.showNext())
+      const { x, y } = await middle(button(page, 'Allow once'))
       await page.mouse.move(x, y)
       await page.mouse.down()
       await active(page)
@@ -151,7 +151,7 @@ test('a press that began before the card was still for a while never counts, how
       await page.mouse.up()
       assert.deepEqual(await responses(page), [{ type: 'allow', always: false }])
     },
-    { access: true },
+    { moving: true },
   ))
 
 test('a card that keeps moving, or was just uncovered, takes no answer', () =>
@@ -175,90 +175,7 @@ test('a card that keeps moving, or was just uncovered, takes no answer', () =>
       await tap(page, 'Allow once')
       assert.equal((await responses(page)).length, 1)
     },
-    { access: true },
-  ))
-
-test('a long card is allowed only once every name in it was on screen', async () => {
-  const context = await browser.newContext({ viewport: { width: 390, height: 660 }, hasTouch: true })
-  const page = await context.newPage()
-  try {
-    await page.goto(`${base}tests/requests/index.html?long`)
-    const allow = button(page, 'Allow for 24 hours')
-    await allow.waitFor()
-    const toEnd = () => page.locator('[data-scroller]').evaluate((el) => (el.scrollTop = el.scrollHeight))
-    await toEnd()
-    const opened = await page.evaluate(() => performance.now())
-    await page.waitForFunction((from) => performance.now() > from + 1500, opened)
-    await tap(page, 'Allow for 24 hours')
-    assert.deepEqual(await responses(page), [])
-    await page.getByText('SECRET_4').waitFor()
-    await page.waitForFunction(() => {
-      const r = [...document.querySelectorAll('li')].find((l) => l.textContent?.includes('SECRET_4'))!.getBoundingClientRect()
-      return r.top >= 0 && r.bottom < 440
-    })
-    const shown = await page.evaluate(() => performance.now())
-    await page.waitForFunction((from) => performance.now() > from + 700, shown)
-    await toEnd()
-    await active(page)
-    await tap(page, 'Allow for 24 hours')
-    assert.deepEqual(await responses(page), [{ type: 'allow', always: false }])
-  } finally {
-    await context.close()
-  }
-})
-
-test('No and the first step of Always work at once', () =>
-  withPage(
-    async (page) => {
-      await page.evaluate(() => window.showAccess())
-      await tap(page, 'Always for this project')
-      await tap(page, 'Back')
-      await tap(page, 'No')
-      assert.deepEqual(await responses(page), [{ type: 'deny' }])
-    },
-    { access: true },
-  ))
-
-test('attaching something for good is asked once more, with a way back', () =>
-  withPage(
-    async (page) => {
-      await page.evaluate(() => window.showAccess())
-      await active(page)
-      await tap(page, 'Always for this project')
-      await tap(page, 'Attach for good')
-      assert.deepEqual(await responses(page), [])
-      await active(page)
-      await tap(page, 'Back')
-      await active(page)
-      await tap(page, 'Always for this project')
-      await active(page)
-      await tap(page, 'Attach for good')
-      assert.deepEqual(await responses(page), [{ type: 'allow', always: true }])
-    },
-    { access: true },
-  ))
-
-test('a flood of statuses leaves End now and a waiting card where they are', () =>
-  withPage(
-    async (page) => {
-      await page.evaluate(() => {
-        window.showAccess()
-        window.flood()
-      })
-      await button(page, 'Always for this project').waitFor()
-      await active(page)
-      await tap(page, 'Allowed for now')
-      await button(page, 'End now').waitFor()
-      const { x, y } = await middle(button(page, 'End now'))
-      await page.mouse.move(x, y)
-      await page.mouse.down()
-      const told = await page.evaluate(() => window.told)
-      await page.waitForFunction((before) => window.told > before + 5, told)
-      await page.mouse.up()
-      const calls = await page.evaluate(() => window.heard)
-      assert.deepEqual(calls, [{ op: 'end_access', thread: 't1', request: 'hub-9' }])
-    },
-    { access: true },
+    { moving: true },
   ))
 
 async function withQuestions(run: (page: Page, other: (nth: number) => Locator) => Promise<void>, touch = false) {

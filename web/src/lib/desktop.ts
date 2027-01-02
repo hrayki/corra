@@ -3,7 +3,7 @@ import { go, route } from './nav'
 import { parse } from './route'
 import { desktop, type UpdateState } from './bridge'
 import { initAutoPair } from './pair'
-import { liveStatus, hubConnected, localConnected, state } from './state'
+import { hubConnected, localConnected, state } from './state'
 import { working } from './status'
 import { call } from './transport'
 import { appSwapped } from './version'
@@ -57,7 +57,7 @@ export function initDesktopBridge(): void {
     const all = Object.values(state.threads).filter((t) => !t.hidden_at && !t.settled_at)
     const busy = all.filter((t) => working(t.status)).length
     const waitingList = all
-      .filter((t) => t.status === 'waiting' || liveStatus(t) === 'asks')
+      .filter((t) => t.status === 'waiting')
       .sort((a, b) => b.updated_at - a.updated_at)
       .map((t) => ({ id: t.id, title: t.title }))
     void d.windows
