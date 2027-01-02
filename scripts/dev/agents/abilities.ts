@@ -789,19 +789,21 @@ export const ABILITIES: Ability[] = [
         `both ${drawers.map(wipe).join(" || ")}`,
         "say Wiped one.",
       );
-      const asks = (drawer: string) =>
-        until(`it asks about ${drawer}`, () =>
-          t.asks().find((a) => JSON.stringify(a.request).includes(drawer)),
-        );
       const wiped = (drawer: string) =>
         lab.desk.calls.some((c) => c.args.drawer === drawer);
       const [allowed, denied] = drawers;
-      await t.answer((await asks(allowed)).id, {
-        type: "allow",
-        always: false,
-      });
-      await until("the allowed one runs", () => wiped(allowed));
-      await t.answer((await asks(denied)).id, { type: "deny" });
+      for (const nth of ["first", "second"]) {
+        const ask = await until(`it asks a ${nth} time`, () => t.asks()[0]);
+        const allow = JSON.stringify(ask.request).includes(allowed);
+        await t.answer(
+          ask.id,
+          allow ? { type: "allow", always: false } : { type: "deny" },
+        );
+        if (allow) await until("the allowed one runs", () => wiped(allowed));
+        await until("the answer arrived", () =>
+          t.asks().every((a) => a.id !== ask.id),
+        );
+      }
       await t.over();
       const step = (drawer: string) =>
         t.events.flatMap((e) =>
@@ -1086,7 +1088,7 @@ export const ABILITIES: Ability[] = [
       const raw = lab
         .stepsOf(agent)
         .map(({ name, input }) => toolSummary(name, input).verb)
-        .filter((verb) => !/^[A-Z][a-z]+( |$)|^(shots|my-desk): /.test(verb));
+        .filter((verb) => !/^[A-Z][a-z]+( |$)|^(shots|my-desk)\./.test(verb));
       assert.deepEqual([...new Set(raw)], []);
     },
   },
