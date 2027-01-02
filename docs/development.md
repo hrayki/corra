@@ -85,6 +85,27 @@ update can break Corra too. It isn't part of the `ci` workflow, so a company's o
 
 When an agent gives its tools new names or arguments, `--tools` lists them and `models.ts` is where to change them.
 
+## Trying MCP servers
+
+`probe` lists what a server offers, and calls a tool when you name one. `MCP_TOKEN` is sent as a bearer token.
+
+```sh
+cargo run -p corra-mcp --example probe -- https://mcp.deepwiki.com/mcp read_wiki_structure '{"repoName":"tokio-rs/tokio"}'
+```
+
+`conformance` is the client for the [official conformance suite](https://github.com/modelcontextprotocol/conformance).
+Run the suite after changing `crates/corra-mcp` or updating `rmcp`, for each of `2025-11-25` and `2026-07-28`:
+
+```sh
+cargo build -p corra-mcp --example conformance
+npx @modelcontextprotocol/conformance client --suite all --spec-version 2026-07-28 \
+  --command "$PWD/target/debug/examples/conformance"
+```
+
+Without `--spec-version` it also runs the extensions. Of those, DPoP, workload identity and enterprise-managed sign-in
+fail, since Corra doesn't do them.
+`crates/corra-mcp/tests/all/recorded/` holds answers from public servers, recorded without an account.
+
 ## The older runners check
 
     scripts/older-runners                    # the runners of the last two releases

@@ -58,6 +58,8 @@
   verifies) and holds the one check of a release, its version name, `SHA256SUMS` and signature, that the launcher, hub
   and runner use. `scripts/release` is the one recipe for a release's version name, files, sums and signature; CI calls
   it for each part. `helpers/modal` is a small Go helper since Modal's SDK has no Rust version.
+- `crates/corra-mcp` is a client for remote MCP servers of every protocol version. The hub doesn't use it yet. See
+  [MCP servers](#mcp-servers).
 
 The harnesses and sandboxes Corra supports, and what's particular to each, are in [providers.md](providers.md).
 
@@ -910,6 +912,110 @@ The app is served with a Content-Security-Policy: scripts only from itself, plus
 frames, and connections only to its own address. The policy is `web/csp.json`, which the hub builds in and Desktop
 bundles; Desktop serves the app from its own files under it, adding only the hub's WebSocket address, which the app
 there connects to directly.
+
+## MCP servers
+
+`crates/corra-mcp` talks to MCP servers over HTTP. It knows nothing of the hub: whoever uses it gives it an address, a
+way to sign in and a place to keep the sign-in, and gets a `Client`. One `Client` is one server with one sign-in. It
+connects at the first call and again whenever the connection is gone.
+
+It builds on [rmcp](https://github.com/modelcontextprotocol/rust-sdk), the official library (Apache-2.0), for the
+messages, Streamable HTTP, lost sessions, the listening stream and the cache of lists. `corra_mcp::model` is its model.
+
+### Which protocol a server speaks
+
+`Endpoint::connect` in `link.rs` tries these in turn and keeps the first that works:
+
+1. 2026-07-28, which has no handshake and no session.
+2. The `initialize` handshake, with the newest version the server named, or 2025-11-25. rmcp falls back by itself, but
+   not when a server answers `server/discover` with only old versions, as Arza does.
+3. The HTTP+SSE transport of 2024-11-05. rmcp dropped it, so `sse.rs` has it. Its messages may only go to the server's
+   own origin.
+
+`Client::server` says what was spoken. Store that `Protocol` and pass it as `Options::known`, and the next client starts
+there. If it no longer works, the client tries the list again. A sign-in that is needed, a refusal or a dead connection
+ends the search at once.
+
+### Calls
+
+A call ends when its future is dropped, and the server is told. It also ends after `Limits::quiet` without a word from
+the server, and after `Limits::total` in any case. The time a person takes to answer a question doesn't count.
+
+The `Caller` passed with a call hears its progress, its task and its questions. A question is a form or a link, and
+comes the same way from every protocol version. `Question::problems` checks a form before it is sent. For a link,
+answer `Accept` once the person is done there, since the call then goes out again. When an older server doesn't say
+which call a question is for, the newest one gets it.
+
+A server that turns a call into a task ([the tasks extension](https://github.com/modelcontextprotocol/ext-tasks)) is
+asked for its state until it is done, and `call_tool` returns the result as usual. `Caller::task` names the task early,
+so `resume_task` can pick it up after a restart.
+
+An answer may be 16 MiB, and a whole list 16 MiB or 5,000 entries. Descriptions are cut at 16 KiB and instructions at
+32 KiB. A tool's answer isn't checked against its output schema: a mismatch would only throw the answer away.
+
+`Client::watch` says when a list or a resource changed. `Watch::covers` names what the server agreed to. After a broken
+stream everything counts as changed. Servers without it give lists a lifetime, `Listed::fresh_for`.
+
+### Signing in
+
+`Auth` is nothing, fixed headers, a person's sign-in, or client credentials with a secret or a signed token.
+
+A person's sign-in starts when a call fails with `SignInNeeded`, or `MoreScopes` when the server wants more than it had:
+
+1. `sign_in_offer` finds the sign-in server and says whether a person has to paste a client ID first. It registers
+   nothing.
+2. `start_sign_in` returns the page to open and a `PendingSignIn`. Store that encrypted: it holds the PKCE verifier and
+   perhaps a client secret. It is good for ten minutes.
+3. `finish_sign_in` takes the address the browser came back to, and checks `state` and `iss`.
+
+The client ID is the pasted one, else the address of Corra's client document if the server takes those, else one from an
+earlier registration, else a new registration. `Identity::document_json` is that document, to be served at
+`Identity::document`.
+
+Servers describe their sign-in in the ways of 2025-06-18 and later, or of 2025-03-26, where the server itself is the
+sign-in server and may only have `/authorize` and `/token`. A server may call itself by a parent path of its address. A
+trailing slash in a sign-in server's name is ignored, since Google's has one in one place only. Google also gets
+`access_type=offline`, which isn't in the standard: without it a sign-in there ends after an hour. A sign-in server that
+doesn't say it does PKCE is refused.
+
+rmcp signs in too, but it uses a refresh token once per waiting call, forgets client secrets and writes codes to its
+log, so `signin/` is our own. In `signin/credentials.rs`, one task renews the key and every call waits for it. It
+finishes even if all of them give up, because a token that works once would be lost with its answer. `LoginStore::save`
+gets both tokens in one `Login`. If saving fails, the new ones are used and saved at the next chance.
+
+A key is renewed up to a minute early, and once after a 401. When the sign-in server refuses, the tokens are deleted and
+calls fail with `SignInNeeded`. A 403 for a scope the sign-in already has is `Forbidden`, since signing in again
+wouldn't help.
+
+### What a server can't do
+
+- **Reach the hub's network:** an address it names for signing in or for an icon must be https and lead to a public
+  address, which `net.rs` checks again when it connects. Only the origin the user typed is exempt, and, when that is on
+  this computer, other ports of this computer.
+- **Get a key it shouldn't:** keys go to the address the user typed. Only a 307 or 308 within that origin is followed.
+- **Put a key in a log or an error:** `Credentials::scrub` takes known keys out of what servers say. rmcp writes whole
+  messages to its log at `trace`, and a server's instructions at `info`, so keep `rmcp` out of the log filter.
+
+### MCP apps
+
+With `Offers::apps`, servers that know
+[the apps extension](https://github.com/modelcontextprotocol/ext-apps) give tools a page to show. `app_of` names a
+tool's page, and `Client::app` reads it with its settings. `AppSettings` turns those into a `Content-Security-Policy`
+and an iframe's `allow`, dropping domains that aren't plain https or wss. `Client::from_app` takes a message the page
+posted and returns the reply, or `ForTheHost` for what only the app showing it can do. A page can call the tools open to
+apps and read resources. Leave tools out of an agent's list when `for_agents` is false.
+
+### What it doesn't do
+
+- **Roots, sampling and logging** are [deprecated](https://modelcontextprotocol.io/specification/2026-07-28/deprecated).
+  They aren't declared. An older server that asks for roots or sampling gets "method not found", and a newer one's call
+  fails. Log messages are dropped.
+- **The experimental tasks of 2025-11-25**, which the extension replaced.
+- **DPoP, workload identity, enterprise-managed sign-in and skills.** All are extensions.
+- **Updates about a part of a watched resource** on 2026-07-28: rmcp only passes on the exact address.
+- **Resource subscriptions after a lost session** on older servers: rmcp opens a new session without them.
+- **Local programs.** `Endpoint::serve` takes any rmcp `Transport`, so one over stdio would be a new `Protocol` beside
+  `OldSse`.
 
 ## Storage
 
