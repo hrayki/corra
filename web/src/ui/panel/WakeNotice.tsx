@@ -3,6 +3,7 @@ import { call } from '../../lib/transport'
 import { state } from '../../lib/state'
 import { providerOf } from '../../lib/catalog'
 import { projectOf, threadMachine } from '../../lib/machines'
+import { isManager } from '../../lib/managers'
 import type { Machine } from '../../proto/Machine'
 import type { MachineStatus } from '../../proto/MachineStatus'
 import type { Project } from '../../proto/Project'
@@ -23,7 +24,13 @@ export function WakeNotice(props: { thread: string; compact?: boolean }) {
     <MachineNotice
       project={projectOf(props.thread)}
       machine={threadMachine(props.thread)}
-      name={threadMachine(props.thread)?.ephemeral ? 'This thread’s machine' : 'This project’s machine'}
+      name={
+        threadMachine(props.thread)?.ephemeral
+          ? 'This thread’s machine'
+          : isManager(state.threads[props.thread])
+            ? 'This manager’s machine'
+            : 'This project’s machine'
+      }
       box={
         props.compact
           ? 'flex items-center gap-2 border-b border-line bg-panel px-3 py-2 text-[12px]'
@@ -64,7 +71,7 @@ export function MachineNotice(props: { project?: Project; machine?: Machine; nam
                 <span class="text-mute">
                   {m()
                     ? `${props.name} ${AWAY[m()!.status] ?? 'is asleep.'}${alone() ? ' Send a message to wake it.' : ''}`
-                    : 'This project doesn’t have a running machine yet.'}
+                    : `${p()!.trusted ? 'This manager' : 'This project'} doesn’t have a running machine yet.`}
                 </span>
               }
             >

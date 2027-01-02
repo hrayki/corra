@@ -25,7 +25,7 @@ export function SetupFailed(props: { project: string; failure: SetupLog; onError
       <div class="flex items-center gap-1 py-0.5 pr-2 pl-5">
         <span class="min-w-0 flex-1 py-1">
           {held()
-            ? `An agent changed ${project()!.name}'s setup script. It waits on ${machine()?.name ?? 'this computer'} until you run it.`
+            ? `An agent changed ${project()!.trusted ? 'the' : `${project()!.name}'s`} setup script. It waits on ${machine()?.name ?? 'this computer'} until you run it.`
             : `Setup failed on ${machine()?.name ?? 'this machine'}. Some tools or repos may be missing.`}
         </span>
         <Show when={held()}>

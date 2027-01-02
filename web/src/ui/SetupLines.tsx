@@ -23,7 +23,7 @@ const NAMES: Record<Part, string> = {
 
 const HINTS: Record<Part, string> = {
   ...SETUP_HINTS,
-  env: 'Other projects can use a saved variable too. Change or remove it in Settings › Accounts.',
+  env: 'Other projects and managers can use a saved variable too. Change or remove it in Settings › Accounts.',
 }
 
 const ADDS: Record<Part, string> = {
@@ -36,15 +36,18 @@ type Saving = { scope: string; busy: boolean; save: (change: Partial<Setup>) => 
 
 type Lines = { setup: Setup; onChange: (change: Partial<Setup>) => void; saving?: Saving }
 
-export function SetupLines(props: Lines & { more?: { name: string; detail: string; onSelect: () => void }[]; children?: JSX.Element }) {
+export function SetupLines(
+  props: Lines & { parts?: Part[]; more?: { name: string; detail: string; onSelect: () => void }[]; children?: JSX.Element },
+) {
   const unsaved = (part: Part) => !!props.saving && hasUnsaved(`${props.saving.scope}:${part}`)
   const [open, setOpen] = createSignal<Part[]>(untrack(() => PARTS.filter(unsaved)))
   const filled = (part: Part) => {
     const value = props.setup[part]
     return typeof value === 'string' ? !!value.trim() : value.length > 0
   }
-  const shown = () => PARTS.filter((part) => open().includes(part) || filled(part) || unsaved(part))
-  const rest = () => PARTS.filter((part) => !shown().includes(part))
+  const parts = () => props.parts ?? PARTS
+  const shown = () => parts().filter((part) => open().includes(part) || filled(part) || unsaved(part))
+  const rest = () => parts().filter((part) => !shown().includes(part))
   const toggle = (part: Part) => setOpen(open().includes(part) ? open().filter((x) => x !== part) : [...open(), part])
   return (
     <>
@@ -73,7 +76,7 @@ export function SetupLines(props: Lines & { more?: { name: string; detail: strin
       {props.children}
       <Show when={rest().length || props.more?.length}>
         <Menu
-          label="Add to the project"
+          label={props.parts ? 'Add more' : 'Add to the project'}
           class={addRowClass}
           items={[
             ...rest().map((part) => ({ label: NAMES[part], detail: ADDS[part], onSelect: () => setOpen([...open(), part]) })),

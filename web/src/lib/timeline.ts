@@ -116,6 +116,8 @@ export function hubNote(input: InputPart[]): string | null {
   return only?.type === 'text' && only.text.startsWith(NOTE) ? only.text.slice(NOTE.length) : null
 }
 
+export const senderOf = (input: InputPart[]) => input.find((p) => p.type === 'sender')
+
 export type Note = { tone?: 'done' | 'error' | 'waiting'; title: string; what: string; thread?: string; body: string }
 
 const ABOUT_THREAD = /^The thread "(.*)" in .+? \(([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\) ([^]+)$/

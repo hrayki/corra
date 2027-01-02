@@ -2,10 +2,11 @@ import { Show, createMemo } from 'solid-js'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Thread } from '../proto/Thread'
 import { stepKind, stepLine, wantedLine, type StepKind } from '../lib/steps'
+import { isManager } from '../lib/managers'
 import { threadCwd } from '../lib/threadFacts'
 import { state, threadWord } from '../lib/state'
 import { statusTone, type Shown, type WordContext } from '../lib/status'
-import { AgentIcon } from './icons'
+import { AgentIcon, NameTile } from './icons'
 import { StepGlyph } from './step'
 
 const BADGE: Partial<Record<Shown, string>> = {
@@ -13,7 +14,19 @@ const BADGE: Partial<Record<Shown, string>> = {
   error: 'M7 7l10 10M17 7L7 17',
 }
 
-export function AgentMark(props: { agent: AgentKind; status: Shown; size?: number; class?: string }) {
+export function ThreadMark(props: { t: Thread; status: Shown; size?: number; class?: string }) {
+  return (
+    <AgentMark
+      agent={props.t.agent}
+      manager={isManager(props.t) ? props.t.title : undefined}
+      status={props.status}
+      size={props.size}
+      class={props.class}
+    />
+  )
+}
+
+export function AgentMark(props: { agent: AgentKind; manager?: string; status: Shown; size?: number; class?: string }) {
   const size = () => props.size ?? 26
   const asks = () => props.status === 'waiting'
   return (
@@ -29,7 +42,9 @@ export function AgentMark(props: { agent: AgentKind; status: Shown; size?: numbe
           <circle class="arc" cx="15" cy="15" r="13.4" />
         </svg>
       </Show>
-      <AgentIcon agent={props.agent} size={Math.round(size() * 0.54)} class="agent-logo" />
+      <Show when={props.manager} fallback={<AgentIcon agent={props.agent} size={Math.round(size() * 0.54)} class="agent-logo" />}>
+        {(name) => <NameTile name={name()} size={props.status === 'idle' ? size() - 2 : size() - 7} />}
+      </Show>
       <Show when={asks()}>
         <span class="agent-badge">!</span>
       </Show>

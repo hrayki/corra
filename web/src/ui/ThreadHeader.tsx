@@ -4,12 +4,14 @@ import ArrowLeft from 'lucide-solid/icons/arrow-left'
 import { closes } from '../lib/nav'
 import { poppedOut, sidebarCollapsed } from '../lib/layout'
 import { projectLabel, projectOf } from '../lib/machines'
+import { isManager } from '../lib/managers'
 import { panel } from '../lib/panel'
 import { href } from '../lib/route'
 import { liveStatus } from '../lib/state'
 import type { ThreadFacts } from '../lib/threadFacts'
+import SlidersHorizontal from '~glyph/sliders-horizontal'
 import { PanelToggle } from './PanelToggle'
-import { AgentMark } from './agentmark'
+import { ThreadMark } from './agentmark'
 import { ThreadCard } from './cards'
 import { LazyPane } from './controls'
 import { Machine } from './ThreadMachine'
@@ -27,7 +29,7 @@ function Status(props: { facts: ThreadFacts }) {
   const word = () => props.facts.word() || undefined
   return (
     <span class="mr-1.5 flex shrink-0" role={word() ? 'img' : undefined} aria-label={word()} title={word()}>
-      <AgentMark agent={props.facts.thread()!.agent} status={liveStatus(props.facts.thread()!)} size={22} />
+      <ThreadMark t={props.facts.thread()!} status={liveStatus(props.facts.thread()!)} size={22} />
     </span>
   )
 }
@@ -48,6 +50,7 @@ export function PhoneHeader(props: HeaderProps) {
       </a>
       <Status facts={props.facts} />
       <Title {...props} />
+      <ManagerSettings facts={props.facts} />
       <Show when={!panel()}>
         <PanelToggle />
       </Show>
@@ -66,36 +69,44 @@ export function ThreadCorners(props: HeaderProps) {
       <Show when={alone()} fallback={<h1 class="sr-only">{f().thread()!.title}</h1>}>
         <div class="pointer-events-auto flex max-w-[calc((100%-48rem)/2-0.25rem)] min-w-0 items-center @max-[1200px]/thread:max-w-[calc(100%-2.75rem)]">
           <Status facts={f()} />
-          <Show
-            when={projectOf(f().thread()!.id)}
-            fallback={<span class="max-w-[min(12rem,40%)] truncate px-0.5">{projectLabel(f().thread()!.project)}</span>}
-          >
-            {(p) => (
-              <a
-                href={href({ kind: 'project', id: p().id })}
-                title={`Project ${p().name}`}
-                class="-mx-1 flex h-[26px] max-w-[min(9rem,40%)] shrink-0 items-center rounded-md px-1.5 hover:bg-ink/5 hover:text-ink"
-              >
-                <span class="truncate">{p().name}</span>
-              </a>
-            )}
+          <Show when={!isManager(f().thread()!)}>
+            <Show
+              when={projectOf(f().thread()!.id)}
+              fallback={<span class="max-w-[min(12rem,40%)] truncate px-0.5">{projectLabel(f().thread()!.project)}</span>}
+            >
+              {(p) => (
+                <a
+                  href={href({ kind: 'project', id: p().id })}
+                  title={`Project ${p().name}`}
+                  class="-mx-1 flex h-[26px] max-w-[min(9rem,40%)] shrink-0 items-center rounded-md px-1.5 hover:bg-ink/5 hover:text-ink"
+                >
+                  <span class="truncate">{p().name}</span>
+                </a>
+              )}
+            </Show>
+            <Show when={away()}>
+              <span class="ml-2 flex shrink-0">
+                <Machine facts={f()} />
+              </span>
+            </Show>
+            <span class="mr-2.5 ml-2 shrink-0 text-faint" aria-hidden="true">
+              /
+            </span>
           </Show>
-          <Show when={away()}>
+          <Title {...props} />
+          <Show when={isManager(f().thread()!) && away()}>
             <span class="ml-2 flex shrink-0">
               <Machine facts={f()} />
             </span>
           </Show>
-          <span class="mr-2.5 ml-2 shrink-0 text-faint" aria-hidden="true">
-            /
-          </span>
-          <Title {...props} />
         </div>
       </Show>
-      <Show when={!panel()}>
-        <div class="pointer-events-auto ml-auto flex">
+      <div class="pointer-events-auto ml-auto flex">
+        <ManagerSettings facts={f()} />
+        <Show when={!panel()}>
           <PanelToggle />
-        </div>
-      </Show>
+        </Show>
+      </div>
     </header>
   )
 }
@@ -105,6 +116,21 @@ export function clearsCorners(): { fade: string; room: string } {
   if (sidebarCollapsed()) return { fade: 'md:fade-sides md:@max-[1200px]/thread:fade-top', room: 'md:@max-[1200px]/thread:pt-13' }
   if (panel()) return { fade: '', room: '' }
   return { fade: 'md:@max-[860px]/thread:fade-top', room: 'md:@max-[860px]/thread:pt-13' }
+}
+
+function ManagerSettings(props: { facts: ThreadFacts }) {
+  return (
+    <Show when={isManager(props.facts.thread())}>
+      <a
+        href={href({ kind: 'manager', id: props.facts.thread()!.id })}
+        aria-label={`${props.facts.thread()!.title}'s settings`}
+        title="Settings"
+        class="relative flex size-8 shrink-0 items-center justify-center rounded-lg text-mute hover:bg-ink/5 hover:text-ink max-md:size-11"
+      >
+        <SlidersHorizontal size={18} />
+      </a>
+    </Show>
+  )
 }
 
 function Title(props: HeaderProps) {

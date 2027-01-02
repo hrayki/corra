@@ -3,8 +3,8 @@ import { errorText } from '../lib/action'
 import { paired, providerLabel } from '../lib/catalog'
 import { askedAt, closeMove, moving } from '../lib/dialogs'
 import { projectMachine } from '../lib/machines'
+import { projectList } from '../lib/managers'
 import { closes } from '../lib/nav'
-import { state } from '../lib/state'
 import { toastHere } from '../lib/toast'
 import { call } from '../lib/transport'
 import type { Project } from '../proto/Project'
@@ -30,7 +30,7 @@ export function MoveDialog() {
     }),
   )
   const projects = () =>
-    Object.values(state.projects)
+    projectList()
       .filter((p) => p.id !== moving()?.project)
       .sort((a, b) => a.name.localeCompare(b.name))
   const move = async (p: Project) => {

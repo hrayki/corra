@@ -8,7 +8,7 @@ import type { Machine } from '../proto/Machine'
 import type { MachineStep } from '../proto/MachineStep'
 import { titleOf } from './AgentUpdates'
 import { Btn, InlineConfirm } from './controls'
-import { listed } from './settings/shared'
+import { listed } from '../lib/format'
 import { Dot } from './status'
 
 export function MachineStanding(props: { machine?: Machine; missing?: string; warning?: string }) {

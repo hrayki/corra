@@ -3,6 +3,8 @@ export type Route =
   | { kind: 'new'; project?: string }
   | { kind: 'new-project' }
   | { kind: 'project'; id: string }
+  | { kind: 'new-manager'; from?: string }
+  | { kind: 'manager'; id: string }
   | { kind: 'thread'; id: string }
   | { kind: 'settings'; page?: string; skill?: string; file?: string; pair?: boolean }
   | { kind: 'usage' }
@@ -33,6 +35,10 @@ export function parse(h: string): Route {
     }
   }
   if (h.startsWith('#/new-project')) return { kind: 'new-project' }
+  m = h.match(/^#\/new-manager(?:\/([0-9a-f-]+))?$/)
+  if (m) return { kind: 'new-manager', ...(m[1] ? { from: m[1] } : {}) }
+  m = h.match(/^#\/manager\/([0-9a-f-]+)/)
+  if (m) return { kind: 'manager', id: m[1] }
   if (h === '#/usage') return { kind: 'usage' }
   m = h.match(/^#\/project\/([0-9a-f-]+)/)
   if (m) return { kind: 'project', id: m[1] }
@@ -60,6 +66,10 @@ export function href(r: Route): string {
     }
     case 'new-project':
       return '#/new-project'
+    case 'new-manager':
+      return r.from ? `#/new-manager/${r.from}` : '#/new-manager'
+    case 'manager':
+      return `#/manager/${r.id}`
     case 'usage':
       return '#/usage'
     case 'project':

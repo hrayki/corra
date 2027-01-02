@@ -1,9 +1,9 @@
 import { createRoot, createSignal, untrack } from 'solid-js'
 import { createKept } from './kept'
 import { call } from './transport'
-import { hubConnected, state } from './state'
+import { hubConnected } from './state'
 import type { EnvSecret } from '../proto/EnvSecret'
-import type { Project } from '../proto/Project'
+import { managerHome, managers, projectList } from './managers'
 
 const [wanted, setWanted] = createSignal(false)
 const saved = createRoot(() =>
@@ -30,10 +30,14 @@ export const savedEnv = (key: string) => envSecrets()?.find((e) => e.key === key
 
 export const varOf = (key: string) => savedEnv(key)?.var ?? key
 
-export const usedBy = (key: string): Project[] =>
-  Object.values(state.projects)
+export const usedBy = (key: string): { name: string }[] => [
+  ...managers()
+    .filter((t) => managerHome(t)?.env.includes(key))
+    .map((t) => ({ name: t.title })),
+  ...projectList()
     .filter((p) => p.env.includes(key))
-    .sort((a, b) => a.name.localeCompare(b.name))
+    .sort((a, b) => a.name.localeCompare(b.name)),
+]
 
 export function freeLabel(base: string) {
   const taken = new Set((envSecrets() ?? []).map((e) => e.label.toLowerCase()))

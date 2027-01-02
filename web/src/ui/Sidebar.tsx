@@ -4,7 +4,6 @@ import SquarePen from '~glyph/note-pencil'
 import PanelLeftClose from '~glyph/sidebar-simple'
 import Settings from '~glyph/gear-six'
 import Search from '~glyph/magnifying-glass'
-import KeyRound from '~glyph/key'
 import ChevronUp from 'lucide-solid/icons/chevron-up'
 import MessageSquareText from '~glyph/chat-text'
 import Pin from '~glyph/push-pin'
@@ -18,7 +17,7 @@ import { openPaletteWith, setPaletteOpen } from '../lib/dialogs'
 import type { Thread } from '../proto/Thread'
 import type { Machine } from '../proto/Machine'
 import ChevronDown from 'lucide-solid/icons/chevron-down'
-import { AgentMark, Doing, DoingLine } from './agentmark'
+import { ThreadMark, Doing, DoingLine } from './agentmark'
 import { NoProjects } from './NewThread'
 import { toOffer } from '../lib/outside'
 import { ProjectIcon, ProviderIcon } from './icons'
@@ -43,6 +42,7 @@ import { waitingWord } from '../lib/now'
 import { prefs } from '../lib/prefs'
 import { machineLook, ownFolder, projectMachine, threadPlace } from '../lib/machines'
 import { ask, atWorkUnder, kin, listedStatus, liveOf } from '../lib/lists'
+import { isManager, managers, projectList } from '../lib/managers'
 import { familySettled, groupLine, hasOwnRow, nestUnder, startedBy, unfold, type Unfolded } from '../lib/nested'
 import { setPanel, windowWidth } from '../lib/panel'
 import { href } from '../lib/route'
@@ -86,7 +86,7 @@ type FlatItem = {
 
 type BlockLayout = {
   key: string
-  kind: 'pinned' | 'group'
+  kind: 'managers' | 'pinned' | 'group'
   groupKey?: string
   foldKey?: string
   top: number
@@ -213,7 +213,11 @@ export function Sidebar() {
     const listed = new Set(rows.map((k) => k.id))
     return [...rows, ...kids.filter((k) => !listed.has(k.id) && hasOwnRow(k, ask(current())))]
   }
-  const topLevel = (t: Thread) => !nest().nested.has(t.id)
+  const topLevel = (t: Thread) => !isManager(t) && !nest().nested.has(t.id)
+  const managing = createMemo(() => {
+    const listed = new Set(threads().map((t) => t.id))
+    return managers().filter((t) => listed.has(t.id))
+  })
   const pinned = createMemo(() =>
     threads()
       .filter((t) => t.pinned_at && topLevel(t))
@@ -260,13 +264,15 @@ export function Sidebar() {
   const settledShown = () => (settledOpen() || !!q().trim()) && settled().length > 0
   const listedOf = (g: { foldKey: string; open: Thread[]; keep: (t: Thread) => boolean }) =>
     searching() || more()[g.foldKey] ? g.open : g.open.filter((t, i) => i < SHOWN || g.keep(t))
-  const order = createMemo(() => [...pinned(), ...groups().flatMap((g) => (foldedNow(g) ? [] : listedOf(g)))].slice(0, 9).map((t) => t.id))
+  const order = createMemo(() =>
+    [...managing(), ...pinned(), ...groups().flatMap((g) => (foldedNow(g) ? [] : listedOf(g)))].slice(0, 9).map((t) => t.id),
+  )
   const num = (t: Thread) => order().indexOf(t.id) + 1 || undefined
   const shortcutIds = createMemo(() => new Set(order()))
   onCleanup(jumpKeys(order, (id) => go({ kind: 'thread', id: id })))
-  const hubProject = (name: string) => Object.values(state.projects).find((p) => p.name === name)
-  const noProjects = () => Object.keys(state.projects).length === 0
-  const empty = () => loaded() && pinned().length === 0 && groups().length === 0
+  const hubProject = (name: string) => projectList().find((p) => p.name === name)
+  const noProjects = () => projectList().length === 0
+  const empty = () => loaded() && managing().length === 0 && pinned().length === 0 && groups().length === 0
 
   const narrow = () => windowWidth() < 768
   const headerHeight = () => (narrow() ? 44 : 36)
@@ -346,10 +352,25 @@ export function Sidebar() {
       blocks.push(block)
       y = block.top + block.height
     }
+    if (managing().length || !searching()) {
+      const fam = familyItems(managing(), '', () => 'folder')
+      addBlock(
+        {
+          key: 'managers',
+          kind: 'managers',
+          top: y,
+          height: 2 + hh + fam.height,
+          headerKey: 'header:managers',
+          childrenHeight: fam.height,
+          items: fam.items,
+        },
+        y + 1 + hh,
+      )
+    }
     const pinnedList = pinned()
     if (pinnedList.length) {
       const fam = familyItems(pinnedList, '', () => 'thread')
-      const top = y
+      const top = blocks.length === 0 ? y : y + BLOCK_GAP
       const height = 2 + hh + fam.height
       addBlock(
         {
@@ -551,7 +572,6 @@ export function Sidebar() {
           onFold={searching() ? undefined : () => setFolded((f) => ({ ...f, [g().foldKey]: !f[g().foldKey] }))}
           newHref={href({ kind: 'new', project: g().name })}
           settingsHref={p() ? href({ kind: 'project', id: p()!.id }) : undefined}
-          trusted={!!p()?.trusted}
           side={<Show when={machine()}>{(m) => <MachineTag m={m()} showStatus={m().name === g().name} />}</Show>}
         />
       )
@@ -559,7 +579,20 @@ export function Sidebar() {
     return (
       <section data-ui="project-card" class={`${block} absolute inset-x-0`} style={{ top: `${b().top}px`, height: `${b().height}px` }}>
         <div data-vkey={b().headerKey}>
-          {b().kind === 'pinned' ? <BlockHeader title="Pinned" side={<Pin size={13} class="text-faint" />} /> : <GroupHeader />}
+          <Switch>
+            <Match when={b().kind === 'managers' && !b().items.length}>
+              <NewManagerRow />
+            </Match>
+            <Match when={b().kind === 'managers'}>
+              <BlockHeader title="Managers" newHref={href({ kind: 'new-manager' })} newLabel="New manager" showNew />
+            </Match>
+            <Match when={b().kind === 'pinned'}>
+              <BlockHeader title="Pinned" side={<Pin size={13} class="text-faint" />} />
+            </Match>
+            <Match when={b().kind === 'group'}>
+              <GroupHeader />
+            </Match>
+          </Switch>
         </div>
         <div class="relative" style={{ height: `${b().childrenHeight}px` }}>
           <For each={keys()}>{(key) => <ItemView itemKey={key} lookup={() => navLayout().itemMap} />}</For>
@@ -774,7 +807,7 @@ export function Sidebar() {
               </div>
             }
           >
-            <div class="flex min-h-full md:hidden">
+            <div class="flex min-h-[calc(100%-4rem)] md:hidden">
               <NoProjects />
             </div>
             <div class="pt-1 pb-4 max-md:hidden">
@@ -854,6 +887,19 @@ export function Sidebar() {
   )
 }
 
+function NewManagerRow() {
+  return (
+    <a
+      href={href({ kind: 'new-manager' })}
+      class="flex h-9 items-center gap-2 px-3 text-[13px] text-sidebar-mute hover:bg-(--sidebar-row-hover) hover:text-sidebar-text max-md:h-11"
+      aria-current={route().kind === 'new-manager' ? 'page' : undefined}
+    >
+      <Plus size={15} class="shrink-0" />
+      New manager
+    </a>
+  )
+}
+
 const block = 'overflow-hidden rounded-xl border border-sidebar-border bg-raised'
 
 const letGo = (e: MouseEvent & { currentTarget: HTMLElement }) => {
@@ -886,7 +932,8 @@ function BlockHeader(props: {
   onFold?: () => void
   newHref?: string
   settingsHref?: string
-  trusted?: boolean
+  newLabel?: string
+  showNew?: boolean
   flag?: Shown
 }) {
   const actions = () => !!props.settingsHref || !!props.newHref
@@ -906,8 +953,8 @@ function BlockHeader(props: {
       <Show when={props.newHref}>
         <a
           href={props.newHref}
-          aria-label={`New thread in ${props.title}`}
-          title={`New thread in ${props.title}`}
+          aria-label={props.newLabel ?? `New thread in ${props.title}`}
+          title={props.newLabel ?? `New thread in ${props.title}`}
           class={hoverBtn}
           onClick={letGo}
         >
@@ -925,12 +972,6 @@ function BlockHeader(props: {
           <span class="font-normal text-sidebar-mute"> · {props.activeTitle}</span>
         </Show>
       </span>
-      <Show when={props.trusted}>
-        <span class="flex shrink-0 text-warn" title="Manager: its agents have the tools that manage Corra">
-          <KeyRound size={12} aria-hidden="true" />
-          <span class="sr-only">Manager</span>
-        </span>
-      </Show>
       <Show when={props.flag && FLAG[props.flag]}>
         {(label) => (
           <span class="flex shrink-0" title={label()}>
@@ -971,7 +1012,10 @@ function BlockHeader(props: {
           </div>
         </Show>
         <Show when={actions()}>
-          <div class="relative z-10 flex shrink-0 gap-1 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 max-md:hidden">
+          <div
+            class="relative z-10 flex shrink-0 gap-1 max-md:hidden"
+            classList={{ 'opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100': !props.showNew }}
+          >
             {buttons()}
           </div>
         </Show>
@@ -1045,7 +1089,7 @@ function Row(props: {
           'relative pl-[34px] before:absolute before:inset-y-0 before:left-[22px] before:w-px before:bg-sidebar-border': !!props.nested,
         }}
       >
-        <AgentMark agent={props.t.agent} status={shown()} size={props.nested ? 22 : 26} class="-my-1" />
+        <ThreadMark t={props.t} status={shown()} size={props.nested ? 22 : 26} class="-my-1" />
         <span class="sr-only">{harnessOf(props.t.agent).name}</span>
         <span class="flex min-w-0 flex-1 flex-col gap-0.5">
           <span class="flex items-center gap-2">

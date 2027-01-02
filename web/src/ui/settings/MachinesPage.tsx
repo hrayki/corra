@@ -5,7 +5,8 @@ import Smartphone from '~glyph/device-mobile'
 import { hubAround, state } from '../../lib/state'
 import { call } from '../../lib/transport'
 import { kindOf, paired, providerLabel, providerOf, providers, sizeLabel } from '../../lib/catalog'
-import { clock, minutesText } from '../../lib/format'
+import { clock, listed, minutesText } from '../../lib/format'
+import { homeName, managersIn } from '../../lib/managers'
 import { createPairingCode, diskText, isAwake, isPhone, machineLook, machineTitle, projectMachine, seenAgo } from '../../lib/machines'
 import type { PairingCode } from '../../proto/PairingCode'
 import type { Machine } from '../../proto/Machine'
@@ -24,7 +25,7 @@ import { useAction, type Action } from '../../lib/action'
 import type { HubSettings } from '../../proto/HubSettings'
 import { HOSTS } from '../../lib/hosts'
 import { Servers } from './Servers'
-import { LinkBtn, code, counted, hasSecret, listed, panelText, wholeNumber, withCurrent } from './shared'
+import { LinkBtn, code, counted, hasSecret, panelText, wholeNumber, withCurrent } from './shared'
 
 type Entry =
   | { kind: 'project'; key: string; name: string; project: Project; machine?: Machine; older: Machine[] }
@@ -48,7 +49,7 @@ function entries(): Entry[] {
       (m) => m.project === p.id && !m.ephemeral && !listedIds.has(m.id) && (m.status === 'failed' || m.status === 'destroying'),
     )
     for (const m of older) listedIds.add(m.id)
-    out.push({ kind: 'project', key: p.id, name: p.name, project: p, machine, older })
+    out.push({ kind: 'project', key: p.id, name: p.trusted ? homeName(p.id) : p.name, project: p, machine, older })
   }
   const others = live
     .filter((m) => !listedIds.has(m.id))
@@ -108,7 +109,7 @@ function openThreads(p: Project): string {
 
 function where(e: Entry): string {
   if (e.kind === 'computer') {
-    const names = e.projects.map((p) => p.name)
+    const names = e.projects.map((p) => (p.trusted ? homeName(p.id) : p.name))
     return names.length ? `Your computer, runs ${listed(names)}` : 'Your computer'
   }
   const m = e.machine
@@ -142,7 +143,7 @@ function MachineFold(props: { entry: Entry }) {
   const facts = () => {
     const e = props.entry
     const own = e.machine ? machineFacts(e.machine) : []
-    if (e.kind === 'project') own.push(openThreads(e.project))
+    if (e.kind === 'project' && !e.project.trusted) own.push(openThreads(e.project))
     const text = own.join(' · ')
     return e.machine ? text : `${text.charAt(0).toUpperCase()}${text.slice(1)}`
   }
@@ -231,7 +232,16 @@ function Actions(props: { entry: Entry; act: Action }) {
         <UpdateRunner machine={m()!} disabled={props.act.busy()} run={run} />
       </Show>
       <For each={projects()}>
-        {(p) => <LinkBtn href={href({ kind: 'project', id: p.id })}>{projects().length > 1 ? `Open ${p.name}` : 'Open project'}</LinkBtn>}
+        {(p) => (
+          <Show
+            when={p.trusted}
+            fallback={
+              <LinkBtn href={href({ kind: 'project', id: p.id })}>{projects().length > 1 ? `Open ${p.name}` : 'Open project'}</LinkBtn>
+            }
+          >
+            <For each={managersIn(p.id)}>{(t) => <LinkBtn href={href({ kind: 'manager', id: t.id })}>Open {t.title}</LinkBtn>}</For>
+          </Show>
+        )}
       </For>
       <Show when={cloud() && m() && !gone() && m()!.status !== 'destroying'}>
         <DeleteMachine

@@ -8,6 +8,7 @@ import { setPaletteOpen } from '../lib/dialogs'
 import { ago } from '../lib/format'
 import { keyLabel } from '../lib/keymap'
 import { toggleSidebar } from '../lib/layout'
+import { isManager, managers, projectList } from '../lib/managers'
 import { monograms } from '../lib/monogram'
 import { go, route } from '../lib/nav'
 import { ask, families, kin, listedStatus } from '../lib/lists'
@@ -19,6 +20,7 @@ import { mostUrgent, statusTone, statusWord, working, type Shown } from '../lib/
 import { ProjectIcon, hueOf } from './icons'
 import { Menu, type MenuItem } from './menus'
 import { StatusMark } from './status'
+import { ThreadMark } from './agentmark'
 import { UsageMeter } from './UsagePopover'
 
 const button = 'flex size-9 shrink-0 items-center justify-center rounded-lg text-sidebar-mute hover:bg-ink/[0.06] hover:text-sidebar-text'
@@ -29,17 +31,20 @@ export function Strip() {
     return r.kind === 'thread' ? r.id : undefined
   }
   const shown = (t: Thread) => listedStatus(t, current())
-  const marks = createMemo(() => monograms([...Object.values(state.projects).map((p) => p.name), 'Other']))
+  const marks = createMemo(() => monograms([...projectList().map((p) => p.name), 'Other']))
   const groups = createMemo(() => {
     const { children } = kin()
     const asking = ask(current())
-    return byProject(families().open, Object.values(state.threads), state.sent, (t) => state.projects[t.project]?.name ?? 'Other').map(
-      (g) => ({
-        ...g,
-        project: Object.values(state.projects).find((p) => p.name === g.name),
-        threads: g.open.flatMap((t) => [t, ...(children.get(t.id) ?? []).filter((k) => hasOwnRow(k, asking))]),
-      }),
-    )
+    return byProject(
+      families().open.filter((t) => !isManager(t)),
+      Object.values(state.threads),
+      state.sent,
+      (t) => state.projects[t.project]?.name ?? 'Other',
+    ).map((g) => ({
+      ...g,
+      project: projectList().find((p) => p.name === g.name),
+      threads: g.open.flatMap((t) => [t, ...(children.get(t.id) ?? []).filter((k) => hasOwnRow(k, asking))]),
+    }))
   })
   const names = createMemo(() => groups().map((g) => g.name))
   const Tile = (props: { name: string }) => {
@@ -124,6 +129,23 @@ export function Strip() {
         aria-label="Projects"
         class="no-scrollbar flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto border-t border-sidebar-border/60 py-3"
       >
+        <Show when={managers().length}>
+          <For each={managers()}>
+            {(t) => (
+              <a
+                href={href({ kind: 'thread', id: t.id })}
+                aria-label={[t.title, statusWord(shown(t))].filter(Boolean).join(': ')}
+                title={t.title}
+                aria-current={t.id === current() ? 'page' : undefined}
+                class="relative flex size-9 shrink-0 items-center justify-center rounded-full"
+                classList={{ 'bg-ink/[0.07]': t.id === current() }}
+              >
+                <ThreadMark t={t} status={shown(t)} size={30} />
+              </a>
+            )}
+          </For>
+          <span class="my-1 h-px w-5 shrink-0 bg-sidebar-border" />
+        </Show>
         <For each={names()}>{(name) => <Tile name={name} />}</For>
       </nav>
       <a href={href({ kind: 'settings' })} class={`${button} my-1`} aria-label="Settings" title="Settings">

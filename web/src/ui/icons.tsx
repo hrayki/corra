@@ -324,6 +324,23 @@ export const hueOf = (name: string) => HUES[[...name].reduce((n, c) => (n * 31 +
 
 const firstLetter = (name: string) => (name.match(/[\p{L}\p{N}]/u)?.[0] ?? '#').toUpperCase()
 
+export function NameTile(props: { name: string; size: number; class?: string }) {
+  return (
+    <span
+      class={`project-tile rounded-full! ${props.class ?? ''}`}
+      style={{
+        width: `${props.size}px`,
+        height: `${props.size}px`,
+        'font-size': `${Math.round(props.size * 0.52)}px`,
+        '--hue': hueOf(props.name),
+      }}
+      aria-hidden="true"
+    >
+      {firstLetter(props.name)}
+    </span>
+  )
+}
+
 export function ProjectIcon(props: { project?: Project; size?: number; class?: string }) {
   const size = () => props.size ?? 16
   const image = steadyImage(() => (props.project?.icon ? blobSrc(props.project.icon, 'image/png') : undefined))

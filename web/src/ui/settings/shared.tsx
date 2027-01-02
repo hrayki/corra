@@ -5,6 +5,7 @@ import { call } from '../../lib/transport'
 import { hubConnected, state } from '../../lib/state'
 import { refreshCatalog } from '../../lib/catalog'
 import { useAction } from '../../lib/action'
+import { listed } from '../../lib/format'
 import type { HarnessInfo } from '../../proto/HarnessInfo'
 import type { Reach } from '../../proto/Reach'
 import type { SharedAgentSettings } from '../../proto/SharedAgentSettings'
@@ -49,9 +50,6 @@ const NONE: SharedAgentSettings = {
 }
 
 export const shared = (): SharedAgentSettings => state.settings?.agents ?? NONE
-
-export const listed = (names: string[]) =>
-  names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 
 export function reaching(key: keyof SharedReach, reach: Reach): { text: string; one: boolean } | undefined {
   const found = state.harnesses.filter((h: HarnessInfo) => h.shared[key] === reach).map((h) => h.name)

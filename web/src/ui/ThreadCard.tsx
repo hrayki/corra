@@ -7,10 +7,12 @@ import Pencil from '~glyph/pencil-simple'
 import Pin from '~glyph/push-pin'
 import PinOff from '~glyph/push-pin-slash'
 import RotateCcw from '~glyph/arrow-counter-clockwise'
+import SlidersHorizontal from '~glyph/sliders-horizontal'
 import Search from '~glyph/magnifying-glass'
 import MoveTo from '~glyph/arrow-square-right'
 import Trash from '~glyph/trash'
 import { threadPlace } from '../lib/machines'
+import { isManager } from '../lib/managers'
 import { go, route } from '../lib/nav'
 import { setPanel } from '../lib/panel'
 import { href } from '../lib/route'
@@ -87,6 +89,9 @@ export function ThreadCard(props: {
       ...(a.settle ? [{ label: a.settle.label, icon: thread().settled_at ? RotateCcw : Check, act: a.settle }] : []),
       ...(a.fork ? [{ label: 'Fork', icon: GitFork, act: a.fork }] : []),
       ...(a.move ? [{ label: 'Move', icon: MoveTo, act: { ...a.move, onSelect: leaving(a.move.onSelect) } }] : []),
+      ...(a.settings
+        ? [{ label: 'Settings', icon: SlidersHorizontal, act: { ...a.settings, onSelect: leaving(a.settings.onSelect) } }]
+        : []),
       thread().hidden_at ? { label: 'Restore', icon: RotateCcw, act: a.trash } : { label: 'Trash', icon: Trash, act: a.trash },
     ]
   }
@@ -106,13 +111,15 @@ export function ThreadCard(props: {
         </div>
         <PopOut thread={thread().id} />
       </div>
-      <a href={href({ kind: 'project', id: thread().project })} class={link}>
-        <Name>Project</Name>
-        <span class="truncate" title={thread().cwd}>
-          {threadPlace(thread())}
-        </span>
-        {chevron()}
-      </a>
+      <Show when={!isManager(thread())}>
+        <a href={href({ kind: 'project', id: thread().project })} class={link}>
+          <Name>Project</Name>
+          <span class="truncate" title={thread().cwd}>
+            {threadPlace(thread())}
+          </span>
+          {chevron()}
+        </a>
+      </Show>
       <div class={row}>
         <Name>Machine</Name>
         <Machine facts={f()} />

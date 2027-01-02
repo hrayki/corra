@@ -162,8 +162,8 @@ and its pictures in IndexedDB (`corra-drafts`), those of a message still being s
 in the open page. Files are dropped anywhere
 on a thread or the new-thread page (`drop.ts`). Opening a thread closes the notification it left on that device. `conn.ts` treats any
 received frame as proof the socket is alive, reconnects once with no delay after a drop, probes when a hidden tab
-becomes visible or the browser goes offline with a timeout scaled to measured ping RTT (floor 1.2 s, cap 10 s), resends `send` and `create_thread`
-calls carrying a `client_id` (a client-generated UUIDv7 for new threads) that the hub deduplicates, and `connect.ts`
+becomes visible or the browser goes offline with a timeout scaled to measured ping RTT (floor 1.2 s, cap 10 s), resends `send`, `create_thread` and
+`create_manager` calls carrying a `client_id` (a client-generated UUIDv7 for new threads) that the hub deduplicates, and `connect.ts`
 waits 1.5 s before showing the reconnecting banner unless the browser is offline.
 
 Opening a thread must never look like loading. `early.ts` starts fetching a thread when the pointer rests on its link,
@@ -800,6 +800,13 @@ the thread's title and keeps the agent from naming it, and rules, which are on t
 place of a project's rules. A home has none: `change_project` refuses them. They change with `set_manager_rules` in an
 app and with `threads.change` by any manager, apply from the manager's next message, go along to another home and into a
 fork, and are gone once it's a normal thread.
+
+**In the app.** `managers.ts` answers who is a manager and lists the projects that aren't homes (`projectList`). Every
+list of projects, picker and search reads that one, so a home never shows as a project; settings and usage name it after
+its managers. A manager is a round coloured initial everywhere, a project a square one. A move takes the manager's env
+vars and setup script along to a new machine: one alone in its home moves the home itself (`update_project`), and one
+that leaves others behind gets a new home with a copy of both. It joins a home as it is. Before the last manager leaves
+a cloud machine, `LeaveAsk` shows what isn't pushed there (`unpushed_work`), since the machine is deleted.
 
 **What a normal thread reaches.** One function answers it for every thread tool, `check_reach` in `manage.rs`:
 
@@ -1582,12 +1589,13 @@ A thread shows Done in the sidebar once a turn finishes with a reply I haven't s
 looking at the thread in any app clears it everywhere. Compaction the hub starts, checkpoints and stopped or failed
 turns don't count as replies.
 
-The sidebar lists pinned threads, then each project or computer with the newest message I sent in any of its threads
-first, and its threads in that same order. The hub times only messages sent from the app, not ones an agent or the hub
-sends; a thread with none counts from when it started.
+The sidebar lists the managers in one card on top, oldest first, so they keep their places; they can't be pinned,
+settled or moved to a project. Then come pinned threads, then each project or computer with the newest message I sent in
+any of its threads first, and its threads in that same order. The hub times only messages sent from the app, not ones an
+agent or the hub sends; a thread with none counts from when it started.
 
-Closed, the sidebar is a strip with one tile per project, in the same order. A tile shows the most urgent state among
-its project's threads and opens a menu of them.
+Closed, the sidebar is a strip with each manager, which opens it, and one tile per project, in the same order. A tile
+shows the most urgent state among its project's threads and opens a menu of them.
 
 The message box holds everything about the next message: files, permissions, how full the context is, the model and
 effort. Its context button opens the exact numbers with the thread's cost. The text has its own row above the buttons.
@@ -1597,6 +1605,9 @@ machine. With the sidebar closed or the thread in its own window, the chat's top
 thread and a machine that isn't awake, and the name opens the card. Where the chat is too narrow to leave its corners
 empty, its first lines fade behind them. A phone has a bar with the way back and the name instead. The side panel's
 button sits on the same spot whether the panel is open or closed.
+
+A message from another thread is a card with that thread's icon and name, which opens it, in the chat and among the
+queued messages, so it never looks like one of the user's.
 
 Find (Ctrl+F) searches every message in a thread, not tool calls or thoughts, by reading the whole log with no index.
 

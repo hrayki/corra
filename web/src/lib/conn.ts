@@ -75,7 +75,8 @@ const OPEN = 1
 
 const repeats = (body: AppCall) => !!messageId(body) || (body.op === 'interrupt' && !!body.stop) || body.op === 'took_back'
 
-const messageId = (body?: AppCall) => (body?.op === 'send' || body?.op === 'create_thread' ? body.client_id : undefined)
+const messageId = (body?: AppCall) =>
+  body?.op === 'send' || body?.op === 'create_thread' || body?.op === 'create_manager' ? body.client_id : undefined
 
 export interface ConnSocket {
   readonly readyState: number

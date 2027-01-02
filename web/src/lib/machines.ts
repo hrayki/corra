@@ -2,6 +2,7 @@ import { call } from './transport'
 import { state } from './state'
 import { paired } from './catalog'
 import { agoText } from './format'
+import { homeName, isManager } from './managers'
 import type { AgentKind } from '../proto/AgentKind'
 import type { Machine } from '../proto/Machine'
 import type { MachineStatus } from '../proto/MachineStatus'
@@ -43,7 +44,8 @@ export const isPhone = (m: Machine) => m.kind === 'android'
 
 export function machineTitle(m: Machine): string {
   if (isPhone(m)) return 'Android phone'
-  const project = m.project && !paired(m.provider) ? state.projects[m.project]?.name : undefined
+  const of = m.project && !paired(m.provider) ? state.projects[m.project] : undefined
+  const project = of?.trusted ? homeName(of.id) : of?.name
   if (!project) return m.name
   return m.ephemeral ? `${project} (temporary)` : project
 }
@@ -59,13 +61,14 @@ export function projectOf(thread: string): Project | undefined {
   return t ? state.projects[t.project] : undefined
 }
 
-export const projectLabel = (id: string): string | undefined => (state.projects[id] ?? state.deletedProjects[id])?.name
+export const projectLabel = (id: string): string | undefined =>
+  state.projects[id]?.trusted ? 'Manager' : (state.projects[id] ?? state.deletedProjects[id])?.name
 
 export function nowhereToRun(t: Thread): string | undefined {
   if (state.projects[t.project]) {
     const m = t.machine ? state.machines[t.machine] : undefined
     const removed = m && paired(m.provider) && (m.status === 'destroyed' || m.status === 'destroying')
-    return removed ? `${m.name} was removed from Corra, so this thread has nowhere to run.` : undefined
+    return removed ? `${m.name} was removed from Corra, so this ${isManager(t) ? 'manager' : 'thread'} has nowhere to run.` : undefined
   }
   const gone = state.deletedProjects[t.project]
   return gone && `${gone.name} was deleted, so this thread has nowhere to run.`
@@ -124,6 +127,7 @@ export function tildePath(path: string, home: string | undefined): string {
 }
 
 export function ownFolder(t: Thread): string | undefined {
+  if (isManager(t)) return undefined
   if (t.worktree) return 'worktree'
   const p = state.projects[t.project]
   const cwd = t.cwd.trim().replace(/\/+$/, '')

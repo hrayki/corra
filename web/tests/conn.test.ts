@@ -104,7 +104,7 @@ test('a message still waiting for the hub can be taken back; one that already we
   mock.timers.reset()
 })
 
-test('a send or new thread in flight when the connection drops goes again with the same id; other calls fail', async () => {
+test('a send, new thread or new manager in flight when the connection drops goes again with the same id; other calls fail', async () => {
   mock.timers.enable({ apis: ['setTimeout'] })
   FakeSocket.all = []
   const conn = new Conn(
@@ -115,6 +115,7 @@ test('a send or new thread in flight when the connection drops goes again with t
   latest().open()
   const sending = conn.call({ op: 'send', thread: 't', input: [], queue: false, client_id: 'c2' } as never)
   const starting = conn.call({ op: 'create_thread', project: 'p', input: [], client_id: 'c3' } as never)
+  const managing = conn.call({ op: 'create_manager', input: [], client_id: 'c4' } as never)
   const stopping = conn.call({ op: 'interrupt', thread: 't' } as never)
   await assert.rejects(
     (async () => {
@@ -131,12 +132,15 @@ test('a send or new thread in flight when the connection drops goes again with t
     [
       ['send', 'c2'],
       ['create_thread', 'c3'],
+      ['create_manager', 'c4'],
     ],
   )
   latest().reply(again[0].id, { queued: true })
   latest().reply(again[1].id, { id: 'c3' })
+  latest().reply(again[2].id, { id: 'c4' })
   assert.deepEqual(await sending, { queued: true })
   assert.deepEqual(await starting, { id: 'c3' })
+  assert.deepEqual(await managing, { id: 'c4' })
   assert.equal(conn.hasUnsent(), false)
   conn.close()
   mock.timers.reset()

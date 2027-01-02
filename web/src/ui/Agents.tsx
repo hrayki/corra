@@ -13,7 +13,7 @@ import { agentInfo, findCall, isAgentCall, kidsOf, runningWork, type AgentInfo, 
 import type { ItemView } from '../lib/timeline'
 import { toolSummary } from '../lib/steps'
 import { Btn } from './controls'
-import { AgentMark, Doing } from './agentmark'
+import { ThreadMark, Doing } from './agentmark'
 import { href } from '../lib/route'
 import { errorText } from '../lib/action'
 import { toastHere } from '../lib/toast'
@@ -241,7 +241,7 @@ export function ThreadRow(props: { started: Started }) {
       title="Open this thread"
     >
       <Show when={t()} fallback={<Face agent />}>
-        {(th) => <AgentMark agent={th().agent} status={liveStatus(th())} size={24} class="mt-1" />}
+        {(th) => <ThreadMark t={th()} status={liveStatus(th())} size={24} class="mt-1" />}
       </Show>
       <span class="min-w-0 flex-1 leading-[1.45]">
         <span class="flex items-baseline gap-2 text-[13px]">

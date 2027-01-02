@@ -105,3 +105,6 @@ export const minutesText = (n: number) => {
   const [count, unit] = n % 60 === 0 ? [n / 60, 'hour'] : [n, 'minute']
   return `${count} ${count === 1 ? unit : `${unit}s`}`
 }
+
+export const listed = (names: string[]) =>
+  names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`

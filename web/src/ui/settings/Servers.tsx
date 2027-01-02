@@ -7,9 +7,9 @@ import { createKept } from '../../lib/kept'
 import { call } from '../../lib/transport'
 import { errorText, useAction } from '../../lib/action'
 import { cpuLabel } from '../../lib/catalog'
-import { clock } from '../../lib/format'
+import { clock, listed } from '../../lib/format'
 import { HOSTS, anHour, costAtMost, costSoFar, hostKey, money, shortList, usualPlan, type Host } from '../../lib/hosts'
-import { machineLook } from '../../lib/machines'
+import { machineLook, projectLabel } from '../../lib/machines'
 import { now } from '../../lib/now'
 import { href } from '../../lib/route'
 import type { Machine } from '../../proto/Machine'
@@ -21,14 +21,14 @@ import { ProviderIcon } from '../icons'
 import { Card, Fold, Problem, Row, Section } from '../kit'
 import { Dot } from '../status'
 import { ExtLink } from '../SignInCode'
-import { code, hasSecret, listed, panelText, refreshKeys, secretsKnown } from './shared'
+import { code, hasSecret, panelText, refreshKeys, secretsKnown } from './shared'
 
 const gb = (mb: number) => Math.round(mb / 1024)
 
 const onServer = (s: Server): Machine[] =>
   Object.values(state.machines).filter((m) => m.provider === 'server' && m.kind === s.id && m.status !== 'destroyed')
 
-const machineProject = (m: Machine) => (m.project ? state.projects[m.project]?.name : undefined) ?? m.name
+const machineProject = (m: Machine) => (m.project && projectLabel(m.project)) || m.name
 
 const machineThread = (m: Machine) => (m.ephemeral ? Object.values(state.threads).find((t) => t.machine === m.id)?.title : undefined)
 

@@ -8,7 +8,7 @@ import { needsYou, working } from '../../lib/status'
 import { modelLabel, offered } from '../../lib/choices'
 import { href } from '../../lib/route'
 import { harnessOf, state } from '../../lib/state'
-import { AgentMark, Doing } from '../agentmark'
+import { ThreadMark, Doing } from '../agentmark'
 
 const FEW = 3
 const WHOLE = 6
@@ -89,7 +89,7 @@ function StartedRow(props: { t: Thread }) {
       data-ui="thread-row"
       class="flex min-w-0 items-start gap-2.5 border-line/60 px-3 py-2.5 [&+&]:border-t"
     >
-      <AgentMark agent={props.t.agent} status={status()} size={24} class="mt-0.5" />
+      <ThreadMark t={props.t} status={status()} size={24} class="mt-0.5" />
       <span class="sr-only">{harnessOf(props.t.agent).name}</span>
       <span class="min-w-0 flex-1">
         <span class="flex items-baseline gap-3">

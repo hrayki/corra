@@ -4,7 +4,8 @@ import type { EnvSecret } from '../../proto/EnvSecret'
 import { AddRow, Btn, InlineConfirm, inputClass, takesFocus } from '../controls'
 import { Card, Fold, Section } from '../kit'
 import { errorText, useAction } from '../../lib/action'
-import { counted, listed } from './shared'
+import { listed } from '../../lib/format'
+import { counted } from './shared'
 
 type Draft = { label: string; var: string; value: string }
 
@@ -90,7 +91,7 @@ export function EnvVars() {
   const [adding, setAdding] = createSignal(false)
   const list = () => envSecrets() ?? []
   return (
-    <Section title="Env vars" hint="Attach them on a project's page.">
+    <Section title="Env vars" hint="Attach them on a project’s or a manager’s page.">
       <Card>
         <Show when={!envSecrets()}>
           <p class="px-4 py-3 text-[13px] text-mute">{envFailed() ? errorText(envFailed()) : 'Loading…'}</p>
@@ -109,7 +110,7 @@ function EnvRow(props: { e: EnvSecret }) {
   const [draft, setDraft] = createSignal(EMPTY)
   const { run, busy, error, clear } = useAction()
   const users = () => usedBy(props.e.key).map((p) => p.name)
-  const used = () => (users().length > 1 ? counted(users().length, 'project') : (users()[0] ?? 'Not used'))
+  const used = () => (users().length > 1 ? counted(users().length, 'place') : (users()[0] ?? 'Not used'))
   const changed = () => draft().label.trim() !== props.e.label || draft().var.trim() !== props.e.var || !!draft().value
   const ready = () => changed() && !!draft().var.trim() && !busy()
   const toggle = () => {
@@ -140,7 +141,7 @@ function EnvRow(props: { e: EnvSecret }) {
             label="Remove"
             kind="danger-ghost"
             class="max-md:h-10"
-            confirmLabel={users().length ? `Remove from ${counted(users().length, 'project')}` : 'Remove'}
+            confirmLabel={users().length ? `Remove from ${counted(users().length, 'place')}` : 'Remove'}
             danger
             detail={
               users().length

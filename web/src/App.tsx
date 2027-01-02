@@ -39,12 +39,14 @@ const Gate = lazy(lazyPart(() => import('./ui/Gate').then((m) => ({ default: m.G
 const UsagePage = lazy(lazyPart(() => import('./ui/usage/UsagePage').then((m) => ({ default: m.UsagePage }))))
 const DesktopSetup = lazy(lazyPart(() => import('./ui/DesktopSetup').then((m) => ({ default: m.DesktopSetup }))))
 const NewProject = lazy(lazyPart(() => import('./ui/NewProject').then((m) => ({ default: m.NewProject }))))
+const NewManager = lazy(lazyPart(() => import('./ui/NewManager').then((m) => ({ default: m.NewManager }))))
+const ManagerPage = lazy(lazyPart(() => import('./ui/ManagerPage').then((m) => ({ default: m.ManagerPage }))))
 const ProjectPage = lazy(lazyPart(() => import('./ui/ProjectPage').then((m) => ({ default: m.ProjectPage }))))
 
 const SOON = [ThreadCard, Settings, CommandPalette, RenameDialog, ProjectPage, UsagePage, NewProject]
 const SOON_MS = 2000
 
-const PAGES = new Set<Route['kind']>(['settings', 'usage', 'project', 'new-project'])
+const PAGES = new Set<Route['kind']>(['settings', 'usage', 'project', 'new-project', 'new-manager', 'manager'])
 
 const savesData = () => !!(navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
 
@@ -239,6 +241,18 @@ function Main() {
             <LazyPane what="New project" backHref={href({ kind: 'home' })}>
               <NewProject />
             </LazyPane>
+          </Match>
+          <Match when={r().kind === 'new-manager'}>
+            <LazyPane what="New manager" backHref={href({ kind: 'home' })}>
+              <NewManager from={(r() as { from?: string }).from} />
+            </LazyPane>
+          </Match>
+          <Match when={r().kind === 'manager' && (r() as { id: string }).id} keyed>
+            {(id) => (
+              <LazyPane what="this manager" backHref={href({ kind: 'home' })}>
+                <ManagerPage id={id} />
+              </LazyPane>
+            )}
           </Match>
           <Match when={r().kind === 'project' && (r() as { id: string }).id} keyed>
             {(id) => (

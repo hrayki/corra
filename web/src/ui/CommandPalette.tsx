@@ -14,6 +14,7 @@ import { from } from '../lib/spot'
 import { state, threadHarness } from '../lib/state'
 import { paletteOpen, setPaletteOpen } from '../lib/dialogs'
 import { projectLabel } from '../lib/machines'
+import { projectList } from '../lib/managers'
 import { go, route } from '../lib/nav'
 import type { Shown } from '../lib/status'
 import { ago } from '../lib/format'
@@ -226,7 +227,7 @@ export function CommandPalette(props: { initial: () => string }) {
       if (out.length >= 40) break
     }
 
-    const projects = Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name))
+    const projects = projectList().sort((a, b) => a.name.localeCompare(b.name))
     for (const p of projects) {
       if (!matches(p.name, ...p.repos.map((r) => r.name))) continue
       out.push({

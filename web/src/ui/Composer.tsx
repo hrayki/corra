@@ -30,7 +30,7 @@ import { call, waitsForHub, withdraw } from '../lib/transport'
 import { rememberPick } from '../lib/hub'
 import { offers } from '../lib/harness'
 import { isLocalThread, textOf } from '../lib/model'
-import { hubNote, readNote } from '../lib/timeline'
+import { hubNote, readNote, senderOf } from '../lib/timeline'
 import { hubDown, state, threadHarness } from '../lib/state'
 import { dropFile, imageType, percent, sendFile, uploadAll, uploadLabel, type Target, type UploadState } from '../lib/upload'
 import { UploadCancelled, type Outgoing, type Uploaded } from '../lib/uploaded'
@@ -1013,6 +1013,9 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
                     </span>
                   </Show>
                   <span class="min-w-0 flex-1 truncate text-[13px] text-ink/85" title={text() || undefined}>
+                    <Show when={senderOf(q.input)}>
+                      {(from) => <span class="font-medium">{state.threads[from().thread]?.title ?? from().title}: </span>}
+                    </Show>
                     {text() || attached()[0]?.name || 'Image'}
                   </span>
                   <Show when={!q.waits_for && !keptHere()}>
@@ -1025,7 +1028,7 @@ function QueueTray(props: { thread: Thread; onEdit: (parts: InputPart[]) => void
                       Send now
                     </button>
                   </Show>
-                  <Show when={hubNote(q.input) === null}>
+                  <Show when={hubNote(q.input) === null && !senderOf(q.input)}>
                     <button
                       data-ui="button"
                       class={`${trayBtn} w-7 max-md:w-9`}

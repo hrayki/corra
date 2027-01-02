@@ -8,6 +8,7 @@ import { About } from './about'
 import { Btn, inputClass } from './controls'
 import { Card, Problem } from './kit'
 import { isPhone, machineLook, projectMachine } from '../lib/machines'
+import { projectList } from '../lib/managers'
 import { toneText } from '../lib/status'
 import { PlaceAndKindPicker, SizePicker, projectPlaces } from './ProjectForm'
 import { SetupLines, type Setup } from './SetupLines'
@@ -100,7 +101,7 @@ const draft = createRoot(() => {
 export function NewProject() {
   const { repos, setRepos, where, setWhere, kindName, setKindName, chosenSize, setChosenSize, chosenDisk, setChosenDisk } = draft
   const { name, setName, setup, setSetup, started, clear } = draft
-  const existing = createMemo(() => Object.values(state.projects).sort((a, b) => a.name.localeCompare(b.name)))
+  const existing = createMemo(() => projectList().sort((a, b) => a.name.localeCompare(b.name)))
   const { run, busy, error } = useAction()
 
   const machineFor = (key?: string) => (key?.startsWith('machine:') ? state.machines[key.slice(8)] : undefined)

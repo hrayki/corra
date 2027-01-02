@@ -5,10 +5,11 @@ import { liveStatus, state, synced } from '../lib/state'
 import { opens } from '../lib/arrived'
 import { lazyPart } from '../lib/version'
 import { panel, panelCovers, panelForAnotherThread, setPanel } from '../lib/panel'
-import { backCloses } from '../lib/nav'
+import { backCloses, go } from '../lib/nav'
 import { threadCwd, threadFacts } from '../lib/threadFacts'
 import { openMove } from '../lib/dialogs'
 import { isAwake, nowhereToRun } from '../lib/machines'
+import { isManager } from '../lib/managers'
 import { dayKey, dayLabel } from '../lib/format'
 import { Composer } from './Composer'
 import { EntryView, TurnBlock } from './Timeline'
@@ -694,6 +695,11 @@ export function ThreadPane(props: { id: string }) {
                 {(why) => (
                   <div class="mx-auto flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-2 px-4 pt-2 pb-5 text-[13px] text-mute sm:px-6">
                     <p class="min-w-0 flex-1 basis-64">{why()}</p>
+                    <Show when={isManager(thread())}>
+                      <Btn class="max-md:h-10" onClick={() => go({ kind: 'manager', id: props.id })}>
+                        Pick another machine
+                      </Btn>
+                    </Show>
                     <Show when={canMove(thread()!)}>
                       <Btn class="max-md:h-10" onClick={() => openMove(thread()!)}>
                         Move to project

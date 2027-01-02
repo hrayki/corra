@@ -16,6 +16,7 @@ import {
   perTurn,
   priceDetail,
   seriesColor,
+  sumTotals,
   upTo,
   withDeletedTogether,
   type FilterKey,
@@ -28,7 +29,7 @@ import type { UsageReport } from '../../proto/UsageReport'
 import type { UsageTotals } from '../../proto/UsageTotals'
 import { Segmented } from '../controls'
 import { AgentIcon } from '../icons'
-import { machineTitle } from '../../lib/machines'
+import { machineTitle, projectLabel } from '../../lib/machines'
 import { Bar } from './parts'
 
 const MOST_THREADS = 10
@@ -67,7 +68,7 @@ type List = {
   note?: string
 }
 
-export const projectName = (id: string) => state.projects[id]?.name ?? 'Deleted project'
+export const projectName = (id: string) => (state.projects[id] && projectLabel(id)) ?? 'Deleted project'
 const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 
 function usageRow(key: string, name: string, t: UsageTotals, byCost: boolean): Row {
@@ -175,7 +176,12 @@ function listOf(view: ViewName, r: UsageReport): List {
       const used = new Set(r.projects.map((g) => g.key))
       const idle = [...beside.keys()].filter((id) => !used.has(id)).map((key): UsageGroup => ({ key, totals: nothing }))
       const all = [...r.projects, ...idle]
-      const { groups, deleted } = withDeletedTogether(all, (id) => !!state.projects[id])
+      const isHome = (g: UsageGroup) => !!state.projects[g.key]?.trusted
+      const homes = all.filter(isHome)
+      const { groups, deleted } = withDeletedTogether(
+        all.filter((g) => !isHome(g)),
+        (id) => !!state.projects[id],
+      )
       const row = (key: string, name: string, t: UsageTotals, ids: string[]): Row => {
         const agents = usageRow(key, name, t, byCost || spent)
         if (!spent) return agents
@@ -194,6 +200,17 @@ function listOf(view: ViewName, r: UsageReport): List {
         pick: 'project',
         gone: !state.projects[g.key],
       }))
+      if (homes.length) {
+        const totals = sumTotals(homes.map((g) => g.totals))
+        rows.push(
+          row(
+            'managers',
+            'Managers',
+            totals,
+            homes.map((g) => g.key),
+          ),
+        )
+      }
       if (deleted) {
         const gone = all.map((g) => g.key).filter((id) => !state.projects[id])
         rows.push({ ...row(deleted.key, deleted.name!, deleted.totals, gone), gone: true })

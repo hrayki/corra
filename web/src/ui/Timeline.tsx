@@ -24,6 +24,7 @@ import { copies, offers, pathItems } from './rightclick'
 import { forkThread } from '../lib/changeThread'
 import {
   hubNote,
+  senderOf,
   readNote,
   isCompactCommand,
   isCompaction,
@@ -58,6 +59,9 @@ import { holdsTurn } from '../lib/status'
 import { go } from '../lib/nav'
 import { href } from '../lib/route'
 import { StatusMark } from './status'
+import { ThreadMark } from './agentmark'
+import { isManager } from '../lib/managers'
+import { projectLabel } from '../lib/machines'
 import { errorText } from '../lib/action'
 
 const isLimit = (text?: string) => !!text && /limit/i.test(text) && /reset/i.test(text)
@@ -237,9 +241,13 @@ export function TurnBlock(props: {
               <Btn
                 small
                 kind="primary"
-                onClick={() => go({ kind: 'new', project: state.projects[state.threads[props.thread]?.project ?? '']?.name })}
+                onClick={() =>
+                  isManager(state.threads[props.thread])
+                    ? go({ kind: 'new-manager' })
+                    : go({ kind: 'new', project: state.projects[state.threads[props.thread]?.project ?? '']?.name })
+                }
               >
-                Start fresh thread
+                {isManager(state.threads[props.thread]) ? 'Start a new manager' : 'Start fresh thread'}
               </Btn>
             </div>
           </Show>
@@ -588,6 +596,70 @@ function Said(props: { parts: InputPart[]; at?: number; note?: string; find?: st
   )
 }
 
+function FromThread(props: {
+  from: Extract<InputPart, { type: 'sender' }>
+  parts: InputPart[]
+  at?: number
+  find?: string
+  children?: JSX.Element
+}) {
+  const t = () => state.threads[props.from.thread]
+  const project = () => (t() ? !isManager(t()) && projectLabel(t().project) : props.from.project)
+  const [whole, setWhole] = createSignal(false)
+  const text = () => said(props.parts)
+  const long = () => text().length > 600 || text().split('\n').length > 12
+  const head = 'flex h-6 min-w-0 items-center gap-2 text-[13px]'
+  const about = () => (
+    <>
+      <span class="min-w-0 truncate font-medium text-ink">{t()?.title ?? props.from.title}</span>
+      <Show when={project()}>{(name) => <span class="max-w-2/5 shrink-0 truncate text-[12.5px] text-mute">{name()}</span>}</Show>
+      <Show when={props.at}>
+        {(at) => (
+          <time class={`num ml-auto shrink-0 text-[11.5px] text-faint ${stamp}`} title={fullTimestamp(at())}>
+            {timeOfDay(at())}
+          </time>
+        )}
+      </Show>
+    </>
+  )
+  return (
+    <div class="mb-4">
+      <div data-ui="thread-message" class="rounded-xl bg-ink/[0.03] px-3.5 pt-2.5 pb-3" ref={(el) => copies(el, 'Copy message', text)}>
+        <Show when={t()} fallback={<p class={head}>{about()}</p>}>
+          {(t) => (
+            <a href={href({ kind: 'thread', id: t().id })} title="Open this thread" class={`group/from relative tap ${head}`}>
+              <ThreadMark t={t()} status="idle" size={18} />
+              {about()}
+              <ArrowUpRight size={14} class="shrink-0 text-faint group-hover/from:text-ink" classList={{ 'ml-auto': !props.at }} />
+            </a>
+          )}
+        </Show>
+        <div
+          ref={(el) => el.addEventListener('unclamp', () => setWhole(true))}
+          data-find={props.find}
+          data-clamp={long() && !whole() ? '' : undefined}
+          class="mt-1 text-[14px] leading-relaxed wrap-anywhere"
+          classList={{
+            'max-h-[9rem] overflow-hidden [mask-image:linear-gradient(to_bottom,black_70%,transparent)]': long() && !whole(),
+          }}
+        >
+          <Markdown text={text()} />
+        </div>
+        <Show when={long()}>
+          <button
+            data-ui="button"
+            class="relative tap mt-1 text-[12.5px] font-medium text-mute hover:text-ink"
+            onClick={() => setWhole(!whole())}
+          >
+            {whole() ? 'Show less' : 'Show more'}
+          </button>
+        </Show>
+      </div>
+      {props.children}
+    </div>
+  )
+}
+
 function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean }) {
   const text = () => props.turn.input.find((p) => p.type === 'text') as Extract<InputPart, { type: 'text' }> | undefined
   const texts = () => props.turn.input.filter((p) => p.type === 'text')
@@ -623,11 +695,24 @@ function UserMessage(props: { thread: string; turn: TurnView; readonly?: boolean
   }
   return (
     <Show
-      when={note() === null}
+      when={note() === null && !senderOf(props.turn.input)}
       fallback={
-        <div class="mb-4">
-          <HubNote text={note()!} find={`${props.turn.id}:input`} />
-        </div>
+        <Show
+          when={senderOf(props.turn.input)}
+          fallback={
+            <div class="mb-4">
+              <HubNote text={note()!} find={`${props.turn.id}:input`} />
+            </div>
+          }
+        >
+          {(from) => (
+            <FromThread from={from()} parts={props.turn.input} at={props.turn.started} find={`${props.turn.id}:input`}>
+              <Show when={props.turn.unread}>
+                <NotRead thread={props.thread} input={props.turn.input} />
+              </Show>
+            </FromThread>
+          )}
+        </Show>
       }
     >
       <div class="relative mb-2 flex flex-col items-end gap-1" classList={{ 'md:mb-7': !confirmRewind() }}>
@@ -873,6 +958,15 @@ function ItemBlock(props: { thread?: string; item: ItemView; kids?: Map<string, 
       </Match>
       <Match when={b().type === 'user_message' && hubNote((b() as { content: InputPart[] }).content) !== null}>
         <HubNote text={hubNote((b() as { content: InputPart[] }).content)!} find={found()} />
+      </Match>
+      <Match when={b().type === 'user_message' && senderOf((b() as { content: InputPart[] }).content)}>
+        {(from) => (
+          <FromThread from={from()} parts={(b() as { content: InputPart[] }).content} at={props.item.at} find={found()}>
+            <Show when={props.item.unread && props.thread}>
+              {(t) => <NotRead thread={t()} input={(b() as { content: InputPart[] }).content} />}
+            </Show>
+          </FromThread>
+        )}
       </Match>
       <Match when={b().type === 'user_message'}>
         <Said parts={(b() as { content: InputPart[] }).content} at={props.item.at} find={found()}>
